@@ -81,7 +81,8 @@ class FileTests(unittest.TestCase):
                 final = control.app_dir(TEST) + "/ctl/pc.json"
                 steps = [r for r in fake.requests if r.startswith(("sync:SND2", "sync:SEND", "shell:"))]
                 self.assertTrue(steps[0].startswith("sync:SND2 " + final + ".tmp") or steps[0].startswith("sync:SEND " + final + ".tmp"))
-                self.assertEqual(steps[-1], f"shell:mv -f {final}.tmp {final}")
+                self.assertEqual(steps[-2:], [f"shell:chmod 644 {final}.tmp", f"shell:mv -f {final}.tmp {final}"])
+                self.assertEqual(fake.modes.get(final + ".tmp"), 0o644)  # the app reads it even where the device's FUSE left it 0660
 
 
 @unittest.skipUnless(importlib.util.find_spec("PySide6"), "the window needs PySide6")
@@ -211,6 +212,17 @@ class LinkTests(unittest.TestCase):
             self.q.changed.emit()
             self.assertEqual(self.link.links, {})
             self.assertEqual(len(fake.requests), before)
+
+    def test_an_unreadable_status_gets_no_writes(self):
+        with FakeAdb(self.root) as fake:
+            inner = files(fake, self.app_side)
+            # a ctl folder made by adb shell (no setgid): the app's status.json is 0660 in its own group, and an older app leaves it so
+            fake.shell = lambda serial, line: (("", f"cat: {line.split()[-1]}: Permission denied\n", 1) if line.startswith("cat ") and line.endswith("/ctl/status.json")
+                                               else inner(serial, line))
+            self.plug(True)
+            self.look()
+            self.assertIsNone(self.written())
+            self.assertFalse(any(r.startswith(("sync:SND2", "sync:SEND", "shell:chmod", "shell:mv", "shell:mkdir")) for r in fake.requests))
 
     def test_nothing_is_written_while_a_game_runs(self):
         with FakeAdb(self.root) as fake:

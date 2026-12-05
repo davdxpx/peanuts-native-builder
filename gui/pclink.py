@@ -127,9 +127,11 @@ def write(transport: str, package: str, doc: dict, local: Path) -> None:
     local.parent.mkdir(parents=True, exist_ok=True)
     local.write_text(json.dumps(doc), encoding="utf-8")
     adb.push(transport, local, tmp)
-    r = adb.shell(transport, f"mv -f {shlex.quote(tmp)} {shlex.quote(final)}")
-    if r.code != 0:
-        raise adb.AdbError((r.out + r.err).strip() or f"mv ended with {r.code}")
+    # readable for all before the rename: a file left 0660 by the device's FUSE is one the app cannot read
+    for cmd in (f"chmod 644 {shlex.quote(tmp)}", f"mv -f {shlex.quote(tmp)} {shlex.quote(final)}"):
+        r = adb.shell(transport, cmd)
+        if r.code != 0:
+            raise adb.AdbError((r.out + r.err).strip() or f"{cmd.split()[0]} ended with {r.code}")
 
 
 # ---- The window's side ----
