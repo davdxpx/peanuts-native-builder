@@ -244,6 +244,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           }
 
+      - name: Make the packer kit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # the 1.3 builder fetches it once (docs/plan/rust.md): the bundle without the window and without the games' tables
+          python .github/scripts/packer_kit.py dist\PeanutsBuilder dist\packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip
+          if ($LASTEXITCODE -ne 0) { throw "packer_kit.py failed" }
+
       - name: Smoke-test GUI launch and capture Windows screenshot
         shell: pwsh
         run: |
@@ -288,6 +296,13 @@ jobs:
             upstream = "${{ needs.check-upstream.outputs.upstream_sha }}"
             files = $hashes
           }
+          # the packer kit the 1.3 builder fetches; 1.2's self-update reads only the keys above
+          $packer = Get-Item dist\packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip
+          $info.packer = [ordered]@{
+            name = $packer.Name
+            sha256 = (Get-FileHash $packer.FullName -Algorithm SHA256).Hash.ToLower()
+            size = $packer.Length
+          }
           if ("${{ needs.check-upstream.outputs.apk_sha }}") {
             $info.peanuts_apk = [ordered]@{
               name = "${{ needs.check-upstream.outputs.apk_name }}"
@@ -317,6 +332,7 @@ jobs:
           path: |
             dist/PeanutsBuilder-Windows-Portable-${{ needs.check-upstream.outputs.builder_version }}.zip
             dist/PeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}.exe
+            dist/packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip
             dist/release.json
             dist/release-notes.md
             dist/release-meta.json
