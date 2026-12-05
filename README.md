@@ -118,7 +118,7 @@ env\python.exe -m unittest discover -s tests -v
 
 ### Rust
 
-1.3 moves the builder to Rust ([docs/plan/rust.md](docs/plan/rust.md)). The Cargo workspace is at the repository root, one crate per job in `crates/`; `pnb-core` holds the data folder, the versions and the files the builder keeps. With Rust stable installed ([rustup](https://rustup.rs)):
+1.3 moves the builder to Rust ([docs/plan/rust.md](docs/plan/rust.md)). The Cargo workspace is at the repository root, one crate per job in `crates/`; `base` holds the data folder, the versions and the files the builder keeps. With Rust stable installed ([rustup](https://rustup.rs)):
 
 ```bat
 cargo build
@@ -127,7 +127,7 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-The tests of `pnb-core` read files the Python builder wrote, in `crates/pnb-core/tests/fixtures/`. After a change to what the Python builder writes, run `python crates/pnb-core/tests/fixtures/make_fixtures.py` with PySide6 installed to write them again.
+The tests of `base` read files the Python builder wrote, in `crates/base/tests/fixtures/`. After a change to what the Python builder writes, run `python crates/base/tests/fixtures/make_fixtures.py` with PySide6 installed to write them again.
 
 ## Roadmap
 

@@ -34,12 +34,12 @@ A Cargo workspace at the repository root replaces `gui/`. Each crate does one jo
 
 | Crate | Job |
 |---|---|
-| `pnb-core` | data folder, versions, settings, the library, the task list, storage |
-| `pnb-adb` | the adb server's protocol and the app's control interface, never the adb program |
-| `pnb-devices` | the hub, inventory, copies, saves, problem reports, set up, the PC link |
-| `pnb-kits` | the packer kit and the build kits: fetch, check, place, remove |
-| `pnb-build` | reading game files with the importer, builds through the packer kit, watched folders |
-| `pnb-app` | the window in Slint, in the Peanuts look: the colours and type of `Look.qml`, the drifting peanuts, the cracking peanut, the turning ring and the motion settings |
+| `base` | data folder, versions, settings, the library, the task list, storage |
+| `adb` | the adb server's protocol and the app's control interface, never the adb program |
+| `devices` | the hub, inventory, copies, saves, problem reports, set up, the PC link |
+| `kits` | the packer kit and the build kits: fetch, check, place, remove |
+| `build` | reading game files with the importer, builds through the packer kit, watched folders |
+| `app` | the window in Slint, in the Peanuts look: the colours and type of `Look.qml`, the drifting peanuts, the cracking peanut, the turning ring and the motion settings |
 
 ## Nothing is lost on the way
 
@@ -49,12 +49,12 @@ A Cargo workspace at the repository root replaces `gui/`. Each crate does one jo
 
 ## Order of landing
 
-1. **Foundation:** the workspace, `pnb-core`, the data folder read as 1.2 writes it, CI building and testing the Rust program, and the release workflow writing the new file names.
+1. **Foundation:** the workspace, `base`, the data folder read as 1.2 writes it, CI building and testing the Rust program, and the release workflow writing the new file names.
 2. Then four changes side by side, each with its tests:
-   - `pnb-adb` with `pnb-devices`;
-   - `pnb-kits`;
-   - `pnb-build`;
-   - `pnb-app`.
+   - `adb` with `devices`;
+   - `kits`;
+   - `build`;
+   - `app`.
 3. **The switch:** the release that ships the Rust builder, the packer kit and the move from 1.2. `gui/` leaves the repository with it.
 
 ## Not in 1.3
