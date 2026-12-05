@@ -5,3 +5,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+pnb-core = { path = "../pnb-core" }
+serde.workspace = true
+serde_json.workspace = true
+# the kits release's signatures: ECDSA P-256 over SHA-256, DER, as openssl writes them
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "pem", "std"] }
+sha2 = "0.11"
+ureq = "3"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
