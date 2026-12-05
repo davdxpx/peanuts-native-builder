@@ -1,0 +1,31 @@
+{
+  "0100F2C0115B6000-20261204-234004": {
+    "title_id": "0100F2C0115B6000",
+    "name": "Zelda: Tränen",
+    "ended_as": "native",
+    "ended": 1764888124,
+    "app": {
+      "version": "0.1.12",
+      "commit": "719d4f7b6ffd"
+    },
+    "version": 65536,
+    "pack": "/storage/emulated/0/Peanut Roms/Zelda ü/0100F2C0115B6000-work/android-pack",
+    "folders": [
+      "/storage/emulated/0/Peanut Roms/Zelda ü"
+    ],
+    "gathered": true
+  },
+  "0100152000022000-20261205-101500": {
+    "title_id": "0100152000022000",
+    "name": "Kart",
+    "ended_as": "stopped",
+    "ended": 1764926100,
+    "app": {
+      "version": "0.1.12",
+      "commit": ""
+    },
+    "version": null,
+    "pack": "",
+    "folders": []
+  }
+}

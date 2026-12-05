@@ -470,6 +470,13 @@ impl PcLink {
         }
     }
 
+    /// pc.json is written at the next look, whatever changed.
+    pub fn write_soon(&mut self, serial: &str) {
+        if let Some(link) = self.links.get_mut(serial) {
+            link.dirty = true;
+        }
+    }
+
     /// One look at the device; pc.json is written when it is due, the bar changed or a request was taken. `look: false`: only when a
     /// write is due (a task started or ended). `package`: the device's app ("" for none: nothing happens).
     pub fn cycle(

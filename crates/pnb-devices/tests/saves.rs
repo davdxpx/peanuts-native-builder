@@ -578,7 +578,8 @@ fn no_backup_and_no_restore_while_a_game_runs_or_the_app_builds() {
     let d = Device::new("busy");
     d.backup().unwrap();
     let chosen = saves::backups(&d.data, TID)[0].id.clone();
-    let cases: [(&str, Box<dyn Fn(&Device)>, bool); 4] = [
+    type Make = Box<dyn Fn(&Device)>;
+    let cases: [(&str, Make, bool); 4] = [
         (
             "its game runs",
             Box::new(|d: &Device| d.app.set(|a| a.game = true)),

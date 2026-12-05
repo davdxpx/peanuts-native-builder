@@ -474,7 +474,7 @@ fn removing_only_what_was_confirmed() {
     std::fs::write(c.fake.path(&png), b"changed since").unwrap();
     assert_eq!(
         transfers::remove(&adb, SERIAL, TEST, &confirmed, None).unwrap(),
-        [nup.clone()]
+        std::slice::from_ref(&nup)
     );
     assert!(!c.fake.path(&nup).exists());
     assert!(
