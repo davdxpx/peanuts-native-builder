@@ -1,0 +1,365 @@
+// Developed by @davdxpx
+// Settings: the look, devices, saves, the build, the kits, the library's watched folders, updates and about.
+
+import { AboutSlint } from "std-widgets.slint";
+import { Look, Words, Card, Section, Setting, Toggle, Segmented, Choice, Pick, Push } from "parts.slint";
+import { App, AppPage } from "shell.slint";
+
+// The settings 1.2 keeps (~/.peanuts_builder_win.json), as the window shows them.
+export global Prefs {
+    in property <string> theme: "System";
+    in property <string> motion: "System";
+    in property <string> on-connect: "Show what it needs";
+    in property <string> backup-saves: "on";
+    in property <string> continue-saves: "on";
+    in property <string> live-log: "off";
+    in property <string> jobs;
+    in property <string> output;
+    // the prod.keys in use: the chosen one, or the one found where 1.2 looks
+    in property <string> keys-file;
+    callback set(string, string);
+    callback keys-wanted();
+    callback output-wanted();
+    // releases, project
+    callback open(string);
+}
+
+export global Updates {
+    // "", checking, downloading, unpacking, starting, ready, waiting, failed
+    in property <string> state;
+    in property <string> message;
+    in property <string> last;
+    in property <string> release-builder;
+    in property <bool> on-start;
+    callback check();
+    callback set-on-start(bool);
+}
+
+export struct Folder {
+    path: string,
+    words: string,
+}
+
+export global Watched {
+    in property <[Folder]> folders;
+    callback add-wanted();
+    callback watch-downloads();
+    callback remove(string);
+}
+
+export global SavesSummary {
+    in property <string> words;
+}
+
+export struct Kit {
+    id: string,
+    name: string,
+    size: string,
+    notes: string,
+}
+
+// The packer kit and the build kits on this PC.
+export global Kits {
+    // whether the user was asked "Allow kit downloads?" yet, and what they said
+    in property <bool> asked;
+    in property <bool> allowed;
+    // "" while the packer is not on this PC
+    in property <string> packer-size;
+    in property <string> packer-notes;
+    in property <[Kit]> kits;
+    in property <string> kits-size;
+    callback allow(bool);
+    callback remove(string);
+    callback import();
+}
+
+component Updates-Card inherits Card {
+    pad: 6px;
+    Setting {
+        live: false;
+        pic: "update";
+        title: "Version " + (App.builder-version != "" ? App.builder-version : "unknown");
+        warn: Updates.state == "" && Updates.message != "";
+        value: Updates.state == "checking" ? "Looking for updates…"
+            : Updates.state == "ready" || Updates.state == "waiting" ? "Builder " + Updates.release-builder + " is ready. Update it on the Build page."
+            : Updates.message != "" && Updates.state != "failed" ? Updates.message
+            : Updates.last;
+        Push {
+            text: "Look for updates";
+            kind: "soft";
+            height: 38px;
+            enabled: Updates.state != "checking" && Updates.state != "downloading" && Updates.state != "unpacking" && Updates.state != "starting";
+            clicked => { Updates.check(); }
+        }
+    }
+    Toggle {
+        pic: "search";
+        title: "Look for updates on start";
+        on: Updates.on-start;
+        on-text: "At most once a day. Only GitHub is asked, and nothing is sent.";
+        off-text: "Only when you look.";
+        flipped(to) => { Updates.set-on-start(to); }
+    }
+}
+
+// Settings › Library › Watched folders: the folders whose new game files are offered, Add folder, Remove, and Downloads in one tap.
+component Watched-Card inherits Card {
+    pad: 6px;
+    Setting {
+        live: false;
+        pic: "search";
+        title: "Watched folders";
+        value: Watched.folders.length > 0 ? "A game file that lands here is offered to build, and an update to the devices that have the game."
+             : "None yet. A game file you download is offered once its folder is watched.";
+        Push { text: "Add folder"; kind: "soft"; pic: "add"; height: 38px; clicked => { Watched.add-wanted(); } }
+    }
+    if Watched.folders.length == 0: Setting {
+        live: false;
+        sub: true;
+        pic: "download";
+        title: "Downloads";
+        value: "The folder your browser saves to.";
+        Push { text: "Watch Downloads"; kind: "tonal"; height: 38px; clicked => { Watched.watch-downloads(); } }
+    }
+    for f in Watched.folders: Setting {
+        live: false;
+        sub: true;
+        pic: "folder";
+        title: f.path;
+        value: f.words;
+        Push {
+            text: "Remove";
+            kind: "quiet";
+            height: 38px;
+            accessible-label: "Remove " + f.path;
+            clicked => { Watched.remove(f.path); }
+        }
+    }
+}
+
+// Settings › Kits: the packer and the build kits on this PC, their size and notes, Remove, and whether kits may be fetched.
+component Kits-Card inherits Card {
+    pad: 6px;
+    Toggle {
+        pic: "download";
+        title: "Allow kit downloads";
+        on: Kits.allowed;
+        on-text: "The packer (110 MB, once) and a game's build kit (a few hundred KB) are fetched from GitHub when a build needs them.";
+        off-text: Kits.asked ? "Nothing is fetched. Builds use the kits already on this PC, or kits you import."
+            : "Asked before the first build that needs a kit. Nothing is fetched before that.";
+        flipped(to) => { Kits.allow(to); }
+    }
+    Setting {
+        live: false;
+        pic: "build";
+        title: "Packer";
+        value: Kits.packer-size == "" ? "Not on this PC yet. It is fetched before the first build."
+            : Kits.packer-size + (Kits.packer-notes != "" ? "  ·  " + Kits.packer-notes : "");
+    }
+    Setting {
+        live: false;
+        pic: "layers";
+        title: "Build kits";
+        value: Kits.kits.length == 0 ? "None yet. A game's kit comes before its first build."
+            : (Kits.kits.length == 1 ? "1 kit, " : Kits.kits.length + " kits, ") + Kits.kits-size + ". Removing a kit never touches a pack you built.";
+        Push { text: "Import kits"; kind: "soft"; pic: "folder"; height: 38px; clicked => { Kits.import(); } }
+    }
+    for k in Kits.kits: Setting {
+        live: false;
+        sub: true;
+        pic: "game";
+        title: k.name;
+        value: k.size + (k.notes != "" ? "  ·  " + k.notes : "");
+        Push {
+            text: "Remove";
+            kind: "quiet";
+            height: 38px;
+            accessible-label: "Remove the kit of " + k.name;
+            clicked => { Kits.remove(k.id); }
+        }
+    }
+}
+
+export component SettingsPage inherits AppPage {
+    property <length> left-width: self.wide ? round((self.usable - 24px) * 0.6 / 1px) * 1px : self.usable;
+    content-height: self.wide ? max(left.preferred-height, right.preferred-height) : left.preferred-height + 12px + right.preferred-height;
+
+    left := VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.left-width;
+        height: self.preferred-height;
+        spacing: 12px;
+        alignment: start;
+
+        Section { text: "Look"; first: true; }
+        Card {
+            pad: 6px;
+            Setting {
+                live: false;
+                pic: "sun";
+                title: "Theme";
+                value: Prefs.theme == "System" ? "Follows Windows." : "Always " + (Prefs.theme == "Dark" ? "dark" : "light") + ".";
+                Segmented { width: 270px; choices: ["System", "Light", "Dark"]; picked: Prefs.theme; pick(c) => { Prefs.set("theme", c); } }
+            }
+            Setting {
+                live: false;
+                pic: "play";
+                title: "Motion";
+                value: Prefs.motion == "System" ? "Follows the animation setting of Windows." : "Fades and progress only. The peanuts stand still.";
+                Segmented { width: 270px; choices: ["System", "Reduced"]; picked: Prefs.motion; pick(c) => { Prefs.set("motion", c); } }
+            }
+        }
+
+        Section { text: "Devices"; }
+        Card {
+            pad: 6px;
+            Setting {
+                live: false;
+                pic: "companion";
+                title: "When a device connects";
+                value: Prefs.on-connect == "Do nothing" ? "It shows up on the Devices tab, nothing more."
+                    : Prefs.on-connect == "Bring it up to date without asking" ? "What its plan ticks starts by itself once the device is read."
+                    : "A panel comes over the window and says what the device needs.";
+                Choice {
+                    title: "When a device connects";
+                    choices: [
+                        { key: "Show what it needs", label: "Show what it needs" },
+                        { key: "Bring it up to date without asking", label: "Bring it up to date without asking" },
+                        { key: "Do nothing", label: "Do nothing" },
+                    ];
+                    picked: Prefs.on-connect;
+                    picked-label: Prefs.on-connect;
+                    pick(k) => { Prefs.set("onConnect", k); }
+                }
+            }
+            Toggle {
+                pic: "copies";
+                title: "Back up saves when a device connects";
+                on: Prefs.backup-saves != "off";
+                on-text: "The saves that changed are copied to this PC once the device is read, and again after a game is closed.";
+                off-text: "A device's save is backed up only before another save is put on it.";
+                flipped(to) => { Prefs.set("backupSaves", to ? "on" : "off"); }
+            }
+            Toggle {
+                pic: "terminal";
+                title: "Show the device's live log";
+                on: Prefs.live-log == "on";
+                on-text: "While a device is connected, its view on the Devices tab shows what Peanuts Native and its game write, as it comes.";
+                off-text: "For testers: what Peanuts Native and its game write on the device, as it comes.";
+                flipped(to) => { Prefs.set("liveLog", to ? "on" : "off"); }
+            }
+        }
+
+        Section { text: "Saves"; }
+        Card {
+            pad: 6px;
+            Setting {
+                live: false;
+                pic: "storage";
+                title: "Save backups on this PC";
+                value: SavesSummary.words != "" ? SavesSummary.words : "Counting";
+            }
+            Setting {
+                live: false;
+                pic: "layers";
+                title: "What is kept";
+                value: "Every backup of the last 7 days, then one a day up to 30 days, then one a month. Backups stay on this PC and are never uploaded.";
+            }
+            Toggle {
+                pic: "companion";
+                title: "Offer to continue on another device";
+                on: Prefs.continue-saves != "off";
+                on-text: "When a device connects whose save of a game is older than another device's, the PC asks whether to put the newer one on it. It never puts a save without asking.";
+                off-text: "The PC does not ask. Saves go on a device only from Devices › a device › Saves.";
+                flipped(to) => { Prefs.set("continueSaves", to ? "on" : "off"); }
+            }
+            Setting {
+                live: false;
+                pic: "game";
+                title: "Going back to a save";
+                value: "Devices › a device › Saves next to a game. The device's own save is backed up before another one replaces it.";
+            }
+        }
+
+        Section { text: "Build"; }
+        Card {
+            pad: 6px;
+            Setting {
+                live: false;
+                pic: "cores";
+                title: "Shader workers";
+                value: "How many shaders are made at the same time. Fewer leave more of the PC for other things.";
+                Choice {
+                    title: "Shader workers";
+                    choices: [
+                        { key: "", label: "Automatic" },
+                        { key: "2", label: "2" },
+                        { key: "4", label: "4" },
+                        { key: "6", label: "6" },
+                        { key: "8", label: "8" },
+                        { key: "12", label: "12" },
+                        { key: "16", label: "16" },
+                    ];
+                    picked: Prefs.jobs;
+                    picked-label: Prefs.jobs == "" ? "Automatic" : Prefs.jobs;
+                    pick(k) => { Prefs.set("jobs", k); }
+                }
+            }
+            Setting {
+                pic: "key";
+                title: "prod.keys";
+                value: Prefs.keys-file != "" ? Prefs.keys-file : "Not chosen. Your own prod.keys open your game files.";
+                warn: Prefs.keys-file == "";
+                chevron: true;
+                chosen => { Prefs.keys-wanted(); }
+            }
+            Setting {
+                pic: "folder";
+                title: "Save to";
+                value: Prefs.output != "" ? Prefs.output : "Beside the game file";
+                chevron: true;
+                chosen => { Prefs.output-wanted(); }
+                if Prefs.output != "": Push { text: "Reset"; kind: "quiet"; height: 38px; clicked => { Prefs.set("output", ""); } }
+            }
+        }
+
+        Section { text: "Kits"; }
+        Kits-Card { }
+
+        Section { text: "Library"; }
+        Watched-Card { }
+    }
+
+    right := VerticalLayout {
+        x: root.wide ? root.left-width + 24px : 0;
+        y: root.wide ? 0 : left.preferred-height + 12px;
+        width: root.wide ? root.usable - root.left-width - 24px : root.usable;
+        height: self.preferred-height;
+        spacing: 12px;
+        alignment: start;
+
+        Section { text: "Updates"; first: true; }
+        Updates-Card { }
+        Section { text: "About"; }
+        Card {
+            pad: 6px;
+            Setting {
+                live: false;
+                pic: "build";
+                title: "Peanuts Native Builder " + App.builder-version;
+                value: App.version != "" ? "Based on Peanuts Native " + App.version + (App.profiles-sha != "" ? " (" + App.profiles-sha + ")" : "") : "";
+            }
+            Setting { pic: "info"; title: "Builder releases"; value: "New versions of this builder."; chevron: true; chosen => { Prefs.open("releases"); } }
+            Setting { pic: "link"; title: "Peanuts Native"; value: "The app, its guides and its supported games."; chevron: true; chosen => { Prefs.open("project"); } }
+        }
+        // the attribution the Slint Royalty-free licence asks for
+        Card {
+            pad: 12px;
+            HorizontalLayout {
+                alignment: center;
+                AboutSlint { max-width: 220px; }
+            }
+        }
+    }
+}

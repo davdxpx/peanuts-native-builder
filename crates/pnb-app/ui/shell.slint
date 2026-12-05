@@ -1,0 +1,190 @@
+// Developed by @davdxpx
+// The window's frame: the bar with the app's mark, name and tabs, and the page under it.
+
+import { Look, Ease, Words, Tap, Strip } from "parts.slint";
+import { Nut } from "peanut.slint";
+
+// What the whole window shows, from the builder.
+export global App {
+    in property <string> builder-version;
+    // the Peanuts Native version its scripts and profiles are from
+    in property <string> version;
+    in property <string> profiles-sha;
+    in-out property <string> page: "build";
+    // "", reading, ready, building, done, failed, stopped
+    in property <string> state;
+    in property <string> game-name;
+    in property <float> overall;
+    in property <int> percent;
+    // a short word about what happened
+    in property <string> toast;
+    in property <bool> toast-shown;
+}
+
+// The window's bar: the app's mark and name, the pages as the app's tabs, and a running build when another page is open.
+export component TopBar inherits Rectangle {
+    height: 64px;
+    background: Look.bg;
+
+    brand := HorizontalLayout {
+        x: Look.gutter;
+        width: self.preferred-width;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Image { width: 36px; height: 36px; source: @image-url("art/mark.svg"); accessible-role: none; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Words { text: "Peanuts Native Builder"; style: "heading"; font-size: 17px; wrap: no-wrap; }
+            // the builder's own version
+            if App.builder-version != "": Words {
+                text: App.builder-version;
+                style: "chip";
+                font-size: 11px;
+                font-weight: 700;
+                color: Look.accent;
+                wrap: no-wrap;
+                accessible-label: "Version " + self.text + (App.version != "" ? ", based on Peanuts Native " + App.version : "");
+            }
+        }
+    }
+
+    HorizontalLayout {
+        x: brand.x + brand.width + 40px;
+        width: self.preferred-width;
+        for t[i] in [
+            { key: "build", label: "Build" },
+            { key: "library", label: "Library" },
+            { key: "devices", label: "Devices" },
+            { key: "games", label: "Games" },
+            { key: "tools", label: "Tools" },
+            { key: "settings", label: "Settings" },
+        ]: Tap {
+            property <bool> on: App.page == t.key;
+            width: label.preferred-width + 32px;
+            background: transparent;
+            border-radius: 10px;
+            dips: false;
+            text: t.label;
+            accessible-role: tab;
+            accessible-item-selectable: true;
+            accessible-item-selected: self.on;
+            accessible-item-index: i;
+            accessible-item-count: 6;
+            clicked => { App.page = t.key; }
+            Rectangle {
+                y: 12px;
+                height: parent.height - 24px;
+                border-radius: 10px;
+                background: parent.down ? Look.press : Look.hover;
+                opacity: parent.hovered && !parent.on ? 1 : 0;
+                animate opacity { duration: Look.snap; }
+            }
+            Rectangle {
+                y: parent.height - 3px;
+                height: 3px;
+                width: parent.on ? parent.width - 20px : 0;
+                border-radius: 1.5px;
+                background: Look.accent;
+                animate width { duration: Ease.on ? Look.enter : 0; easing: cubic-bezier(0.2, 0, 0, 1); }
+            }
+            label := Words {
+                text: t.label;
+                style: "label";
+                color: parent.on ? Look.accent : parent.hovered ? Look.text : Look.text2;
+                font-weight: parent.on ? 700 : 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // The running build, from any other page
+    if App.state == "building" && App.page != "build": Tap {
+        x: root.width - Look.gutter - self.width;
+        y: (root.height - self.height) / 2;
+        height: 44px;
+        width: running.preferred-width + 28px;
+        border-radius: 22px;
+        fill: Look.card;
+        edge: Look.card-stroke;
+        text: "Building " + App.game-name + ", " + App.percent + " %";
+        clicked => { App.page = "build"; }
+        running := HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Nut { width: 30px; height: 30px; border-width: 2px; open: App.overall; knocks: true; }
+            }
+            Words { text: "Building"; style: "label"; font-size: 14px; vertical-alignment: center; accessible-role: none; }
+            VerticalLayout {
+                alignment: center;
+                Strip { width: 90px; fraction: App.overall; }
+            }
+            Words { text: App.percent + " %"; style: "label"; font-size: 14px; vertical-alignment: center; accessible-role: none; }
+        }
+    }
+
+    Rectangle { y: parent.height - 1px; height: 1px; background: Look.card-stroke; }
+}
+
+// A page under the window's bar: a column across the whole width that scrolls, faded in when it is picked.
+// The page lays out its own columns in the content's width and says how high they are.
+export component AppPage inherits Rectangle {
+    in property <bool> shown;
+    in property <length> content-height;
+    out property <length> usable: min(self.width - 2 * Look.gutter, 1560px);
+    // two columns on a wide window, the right one under the left on a narrow one
+    out property <bool> wide: usable >= 980px;
+
+    visible: self.opacity > 0;
+    opacity: shown ? 1 : 0;
+    animate opacity { duration: Look.enter; }
+
+    flick := Flickable {
+        content-height: root.content-height + 48px;
+        content-width: self.width;
+        content := Rectangle {
+            x: (flick.width - root.usable) / 2;
+            y: root.shown ? 22px : 30px;
+            animate y { duration: Ease.on ? Look.enter : 0; easing: cubic-bezier(0.2, 0, 0, 1); }
+            width: root.usable;
+            height: root.content-height;
+            @children
+        }
+    }
+    // what scrolls under the bar fades, it is not cut
+    Rectangle {
+        height: 18px;
+        y: 0;
+        opacity: min(1, -flick.content-y / 18px);
+        background: @linear-gradient(180deg, Look.bg 0%, Look.bg.with-alpha(0) 100%);
+    }
+    // the scroller: thin, shown while the page is longer than the window
+    if flick.content-height > flick.height: Rectangle {
+        property <float> seen: flick.height / flick.content-height;
+        x: root.width - 10px;
+        width: 6px;
+        height: max(60px, flick.height * self.seen - 8px);
+        y: 4px + (flick.height - 8px - self.height) * (-flick.content-y / max(1px, flick.content-height - flick.height));
+        border-radius: 3px;
+        background: Look.text2;
+        opacity: drag.pressed ? 0.8 : drag.has-hover ? 0.55 : 0.35;
+        animate opacity { duration: Look.enter; }
+        drag := TouchArea {
+            property <length> from;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    self.from = flick.content-y;
+                }
+            }
+            moved => {
+                flick.content-y = max(flick.height - flick.content-height, min(0, self.from - (self.mouse-y - self.pressed-y) / max(0.01, parent.seen)));
+            }
+        }
+    }
+}

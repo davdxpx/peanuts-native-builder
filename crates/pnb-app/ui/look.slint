@@ -1,0 +1,56 @@
+// Developed by @davdxpx
+// The look of Peanuts Native (Classic): the app's bn_* colours by day and by night, its type, corners and motion (Ui.java, Motion.java).
+
+export global Look {
+    in property <bool> dark;
+    // reduced motion keeps the fades and drops everything that moves
+    in property <bool> still;
+
+    out property <color> bg: dark ? #17120C : #FFF6E0;
+    out property <color> card: dark ? #241C14 : #FFFDF6;
+    out property <color> card-stroke: dark ? #3A2E20 : #F1DFAE;
+    out property <color> tint: dark ? #3A2D17 : #FFF0C2;
+    out property <color> banana: #FFD43B;
+    out property <color> banana-deep: #F2B705;
+    out property <color> banana-ink: #3B2611;
+    out property <color> text: dark ? #FFF1D2 : #3B2A1A;
+    out property <color> text2: dark ? #CDB48C : #7A6347;
+    out property <color> accent: dark ? #FFD43B : #9A6400;
+    out property <color> leaf: dark ? #7FC79A : #1E5B3A;
+    out property <color> leaf-ink: dark ? #10241A : #FFF6E0;
+    out property <color> danger: dark ? #FF9670 : #B83A12;
+    out property <color> danger-tint: dark ? #3D2016 : #FDE3D8;
+    out property <color> warn-tint: dark ? #3F3014 : #FFE7B0;
+    out property <color> hover: text.with-alpha(0.06);
+    out property <color> press: text.with-alpha(0.12);
+
+    out property <string> display: "Segoe UI Variable Display";
+    out property <string> sans: "Segoe UI Variable Text";
+    out property <string> mono: "Cascadia Mono";
+
+    out property <length> card-radius: 20px;
+    out property <length> button-radius: 14px;
+    out property <length> gutter: 28px;
+
+    // Motion: a duration for each kind of event, one easing
+    out property <duration> snap: 90ms;
+    out property <duration> enter: 180ms;
+    out property <duration> emphasis: 320ms;
+    out property <duration> progress: 300ms;
+
+    // the first letter of a name, as a big capital; "?" for no name
+    pure callback initial(string) -> string;
+}
+
+// Text in the app's styles: title, name, heading, label, body, small, section, chip.
+export component Words inherits Text {
+    in property <string> style: "body";
+
+    font-size: style == "title" ? 24px : style == "name" ? 22px : style == "heading" ? 18px : style == "small" ? 13px : style == "section" || style == "chip" ? 12px : 15px;
+    font-weight: style == "title" || style == "name" ? 800 : style == "heading" || style == "section" ? 700 : style == "label" || style == "chip" ? 600 : 400;
+    font-family: style == "title" || style == "name" || style == "heading" ? Look.display : Look.sans;
+    letter-spacing: style == "section" ? 1px : style == "title" || style == "name" ? -0.2px : 0;
+    color: style == "small" || style == "section" || style == "chip" ? Look.text2 : Look.text;
+    wrap: word-wrap;
+    accessible-role: AccessibleRole.text;
+}

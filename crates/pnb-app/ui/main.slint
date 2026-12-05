@@ -1,0 +1,59 @@
+// Developed by @davdxpx
+// The builder's window: the drifting peanuts, the bar with its tabs, the pages, and the short word about what happened.
+
+import { Palette } from "std-widgets.slint";
+import { Look, Ease, Words } from "parts.slint";
+import { Backdrop, Drift, Crack } from "backdrop.slint";
+import { App, TopBar, AppPage } from "shell.slint";
+import { SettingsPage, Prefs, Updates, Watched, SavesSummary, Kits, Kit, Folder } from "settings.slint";
+
+export { Look, Drift, Crack, App, Prefs, Updates, Watched, SavesSummary, Kits, Kit, Folder }
+
+export component MainWindow inherits Window {
+    title: App.state == "building" ? App.percent + " % " + App.game-name : "Peanuts Native Builder";
+    icon: @image-url("art/icon.svg");
+    min-width: 900px;
+    min-height: 600px;
+    preferred-width: 1280px;
+    preferred-height: 840px;
+    background: Look.bg;
+    default-font-family: Look.sans;
+
+    // Slint's own widgets (About) in the same light or dark
+    property <bool> dark: Look.dark;
+    init => {
+        Palette.color-scheme = Look.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    changed dark => {
+        Palette.color-scheme = Look.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    Backdrop { }
+
+    bar := TopBar { y: 0; width: root.width; }
+
+    Rectangle {
+        y: bar.height;
+        height: root.height - bar.height;
+        AppPage { shown: App.page == "build"; }
+        AppPage { shown: App.page == "library"; }
+        AppPage { shown: App.page == "devices"; }
+        AppPage { shown: App.page == "games"; }
+        AppPage { shown: App.page == "tools"; }
+        SettingsPage { shown: App.page == "settings"; }
+    }
+
+    // ---- A short word about what happened ----
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 24px - self.height;
+        width: note.preferred-width + 40px;
+        height: 44px;
+        border-radius: 22px;
+        background: Look.text;
+        opacity: App.toast-shown ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: Look.enter; }
+        note := Words { text: App.toast; style: "label"; font-size: 14px; color: Look.bg; wrap: no-wrap; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}

@@ -1,0 +1,109 @@
+// Developed by @davdxpx
+// The app's drifting peanuts (BananaBackgroundView): a tilted grid that moves 9 across and 6 down a second. A click on one cracks it open and
+// it comes back a little later. It stands still with reduced motion and while the window is not in front.
+
+import { Look, Ease } from "parts.slint";
+import { Peanut } from "peanut.slint";
+
+// A peanut cracked by a click: where it is on the grid, how it leans, and when (the animation tick) it was cracked.
+export struct Crack {
+    x: length,
+    y: length,
+    tilt: angle,
+    born: duration,
+}
+
+export global Drift {
+    // whether the window is in front
+    in property <bool> active: true;
+    in property <[Crack]> cracks;
+    callback crack(length, length, angle, duration);
+}
+
+export component Backdrop inherits Rectangle {
+    property <bool> runs: Ease.on && Drift.active;
+    property <length> step-x: 124px;
+    property <length> step-y: 192px;
+    property <float> faint: Look.dark ? 40 / 255 : 72 / 255;
+    property <length> side: sqrt(self.width * self.width / 1px / 1px + self.height * self.height / 1px / 1px) * 1px;
+    property <float> secs: runs ? animation-tick() / 1s : 0;
+    // where the tiles start on the grid
+    property <length> tiles-x: -step-x + mod(secs * 9px, step-x);
+    property <length> tiles-y: -step-y + mod(secs * 6px, step-y);
+
+    clip: true;
+
+    grid := Rectangle {
+        width: ceil(root.side / root.step-x + 1) * root.step-x;
+        height: ceil(root.side / root.step-y + 1) * root.step-y;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+
+        Image {
+            transform-rotation: -14deg;
+            transform-origin: { x: grid.width / 2 - self.x, y: grid.height / 2 - self.y };
+            x: root.tiles-x;
+            y: root.tiles-y;
+            width: parent.width + root.step-x;
+            height: parent.height + root.step-y;
+            source: @image-url("art/tile.svg");
+            horizontal-tiling: repeat;
+            vertical-tiling: repeat;
+            image-fit: fill;
+            opacity: root.faint;
+            accessible-role: none;
+        }
+        for c in Drift.cracks: Rectangle {
+            property <float> t: (animation-tick() - c.born) / 1ms;
+            x: c.x + 9px * min(t, 5400) / 1000;
+            y: c.y + 6px * min(t, 5400) / 1000;
+            width: 0;
+            height: 0;
+            // covers the drawn peanut until it comes back
+            Rectangle {
+                x: -30px;
+                y: -30px;
+                width: 60px;
+                height: 60px;
+                border-radius: 30px;
+                background: Look.bg;
+                opacity: t < 4630 ? 1 : max(0, 1 - (t - 4630) / 380);
+            }
+            Peanut {
+                x: -33px;
+                y: -33px;
+                width: 66px;
+                height: 66px;
+                transform-rotation: c.tilt;
+                // InOutQuad over 630 ms
+                property <float> f: min(1, t / 630);
+                open: f < 0.5 ? 2 * f * f : 1 - 2 * (1 - f) * (1 - f);
+                opacity: root.faint * (t < 495 ? 1 : max(0, 1 - (t - 495) / 405));
+            }
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            if !root.runs {
+                return;
+            }
+            // the click on the grid: turned back by the grid's tilt around its centre
+            let dx = self.mouse-x - root.width / 2;
+            let dy = self.mouse-y - root.height / 2;
+            let gx = grid.width / 2 + dx * cos(14deg) - dy * sin(14deg);
+            let gy = grid.height / 2 + dx * sin(14deg) + dy * cos(14deg);
+            // the two peanuts of a tile: where the tile draws them, and how they lean
+            root.hit(gx, gy, 62px, 48px, 28deg);
+            root.hit(gx, gy, 0, 144px, -8deg);
+        }
+    }
+
+    function hit(gx: length, gy: length, nx: length, ny: length, tilt: angle) {
+        let x = root.tiles-x + nx + round((gx - root.tiles-x - nx) / root.step-x) * root.step-x;
+        let y = root.tiles-y + ny + round((gy - root.tiles-y - ny) / root.step-y) * root.step-y;
+        if (gx - x) * (gx - x) / 1px / 1px + (gy - y) * (gy - y) / 1px / 1px <= 34 * 34 {
+            Drift.crack(x, y, tilt, animation-tick());
+        }
+    }
+}

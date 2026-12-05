@@ -31,12 +31,22 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+      - name: What Slint's window needs on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: The pictures of the window draw offscreen
+        run: cargo build -p pnb-app --example pictures --features pictures
+      - name: The size of the builder
+        shell: bash
+        run: |
+          cargo build --release -p pnb-app
+          ls -l target/release/PeanutsBuilder* | grep -v '\.d$'
 
   check-upstream:
     runs-on: ubuntu-latest

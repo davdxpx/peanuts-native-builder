@@ -125,6 +125,13 @@ cargo build
 cargo test
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
+cargo run -p pnb-app
+```
+
+The window is `crates/pnb-app` (Slint). Its pictures in `docs/rust-preview/` are drawn offscreen, without a window:
+
+```bat
+cargo run -p pnb-app --example pictures --features pictures
 ```
 
 The tests of `pnb-core` read files the Python builder wrote, in `crates/pnb-core/tests/fixtures/`. After a change to what the Python builder writes, run `python crates/pnb-core/tests/fixtures/make_fixtures.py` with PySide6 installed to write them again.
@@ -137,6 +144,9 @@ planned is in [docs/plan](docs/plan/README.md).
 ## Credits and licence
 
 - The window is made with [Qt for Python](https://doc.qt.io/qtforpython-6/), licensed under the LGPL-3.0.
+- The Rust builder's window (1.3) is made with [Slint](https://slint.dev), under the [Slint Royalty-free Desktop, Mobile, and Web Applications License](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md). Settings › About shows Slint's About.
+
+  <a href="https://slint.dev"><img alt="Made with Slint" src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" height="60"></a>
 - The icons and the peanut come from [Peanuts Native](https://github.com/igawa6/peanuts-native).
 - The builder is released under the [MIT License](LICENSE), copyright 2026 Alliance-Sky.
 

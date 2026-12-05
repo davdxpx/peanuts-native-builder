@@ -5,3 +5,27 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "PeanutsBuilder"
+path = "src/main.rs"
+
+[features]
+# the pictures of every page, drawn offscreen (examples/pictures.rs); not part of the program
+pictures = ["slint/renderer-software", "slint/software-renderer-path", "slint/software-renderer-systemfonts", "dep:png"]
+
+[dependencies]
+pnb-core = { path = "../pnb-core" }
+# Slint under its Royalty-free Desktop, Mobile and Web Applications License: Settings › About shows AboutSlint, as it asks
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility", "unstable-winit-030"] }
+png = { version = "0.18", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+slint-build = "~1.19"
+
+[[example]]
+name = "pictures"
+required-features = ["pictures"]

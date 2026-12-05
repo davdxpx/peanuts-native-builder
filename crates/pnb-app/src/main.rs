@@ -1,4 +1,7 @@
 // Developed by @davdxpx
-//! The window, in the Peanuts look.
+//! Peanuts Native Builder.
+#![windows_subsystem = "windows"]
 
-fn main() {}
+fn main() -> Result<(), slint::PlatformError> {
+    pnb_app::run()
+}

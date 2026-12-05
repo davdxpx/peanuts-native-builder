@@ -1,0 +1,123 @@
+// Developed by @davdxpx
+// The app's peanut (dev.peanuts.ui.PeanutArt, 108 units across): a crack runs down it, then its halves swing apart and show the kernels.
+
+import { Look, Ease } from "parts.slint";
+
+component Half inherits Path {
+    // the shell is 70 of the 108 units high: 108 / 1.16 units across the element, centred on (54, 55)
+    viewbox-x: 54 - 46.55;
+    viewbox-y: 55 - 46.55;
+    viewbox-width: 93.1;
+    viewbox-height: 93.1;
+}
+
+export component Peanut inherits Rectangle {
+    in property <float> open;
+    property <float> crack: min(1, open / 0.4);
+    property <float> swing: max(0, (open - 0.4) / 0.6);
+    property <angle> turn: 30deg * swing * swing * (3 - 2 * swing);
+    property <length> unit: min(self.width, self.height) / 93.1;
+    // where the halves turn: (54, 90)
+    property <Point> hinge: { x: (54 - 54 + 46.55) * unit, y: (90 - 55 + 46.55) * unit };
+
+    accessible-role: none;
+
+    // a part of the crack: from (x0, y0) to (x1, y1), as far down as `end`
+    pure function seg(x0: float, y0: float, x1: float, y1: float, end: float) -> string {
+        if end <= y0 {
+            return "";
+        }
+        if end >= y1 {
+            return " L \{x1} \{y1}";
+        }
+        return " L \{x0 + (x1 - x0) * (end - y0) / (y1 - y0)} \{end}";
+    }
+
+    // the kernels, once the shell opens
+    if root.swing > 0: Half {
+        width: 100%;
+        height: 100%;
+        opacity: min(1, root.swing * 2);
+        fill: #B5532A;
+        commands: "M 45 39 A 9 12 0 1 0 63 39 A 9 12 0 1 0 45 39 Z M 44 71 A 10 13 0 1 0 64 71 A 10 13 0 1 0 44 71 Z";
+    }
+    if root.swing > 0: Half {
+        width: 100%;
+        height: 100%;
+        opacity: min(1, root.swing * 2);
+        fill: #D9825A;
+        commands: "M 49 35 A 2.5 5 0 1 0 54 35 A 2.5 5 0 1 0 49 35 Z M 48 67.5 A 3 5.5 0 1 0 54 67.5 A 3 5.5 0 1 0 48 67.5 Z";
+    }
+
+    // still closed: one shell, so no hairline shows between two halves
+    if root.swing <= 0: Rectangle {
+        Half { fill: #D9A066; commands: "M54 20C65 20 71 29 69 39C68 46 62 50 58 54C62 58 69 62 70 71C72 82 65 90 54 90C43 90 36 82 38 71C39 62 46 58 50 54C46 50 40 46 39 39C37 29 43 20 54 20Z"; }
+        Half { fill: #C08A52; commands: "M58 54C62 58 69 62 70 71C72 82 65 90 54 90C49 90 45 88 42 85C50 85 59 80 61 70C63 62 60 56 58 54Z"; }
+        Half {
+            stroke: #8C5A2B;
+            stroke-width: 2 * root.unit;
+            commands: "M54 20C65 20 71 29 69 39C68 46 62 50 58 54C62 58 69 62 70 71C72 82 65 90 54 90C43 90 36 82 38 71C39 62 46 58 50 54C46 50 40 46 39 39C37 29 43 20 54 20Z";
+        }
+        Half { fill: #8C5A2B; commands: "M 48 30 A 2.2 2.8 0 1 0 52.4 30 A 2.2 2.8 0 1 0 48 30 Z M 60 33 A 1.8 2.3 0 1 0 63.6 33 A 1.8 2.3 0 1 0 60 33 Z M 46 68 A 1.8 2.3 0 1 0 49.6 68 A 1.8 2.3 0 1 0 46 68 Z M 59 75 A 2.2 2.8 0 1 0 63.4 75 A 2.2 2.8 0 1 0 59 75 Z"; }
+    }
+
+    // open: the two halves, each turning on the hinge at its foot
+    if root.swing > 0: Rectangle {
+        transform-origin: root.hinge;
+        transform-rotation: -root.turn;
+        Half { fill: #D9A066; commands: "M54 20 L57 27 L51 36 L57 45 L52 54 L57 63 L51 72 L56 81 L54 90 C43 90 36 82 38 71 C39 62 46 58 50 54 C46 50 40 46 39 39 C37 29 43 20 54 20 Z"; }
+        Half { fill: #C08A52; commands: "M54 90 C49 90 45 88 42 85 C47 85 52 85 55 84.5 Z"; }
+        Half {
+            stroke: #8C5A2B;
+            stroke-width: 2 * root.unit;
+            commands: "M54 90 C43 90 36 82 38 71 C39 62 46 58 50 54 C46 50 40 46 39 39 C37 29 43 20 54 20";
+        }
+        Half { fill: #8C5A2B; commands: "M 48 30 A 2.2 2.8 0 1 0 52.4 30 A 2.2 2.8 0 1 0 48 30 Z M 46 68 A 1.8 2.3 0 1 0 49.6 68 A 1.8 2.3 0 1 0 46 68 Z"; }
+    }
+    if root.swing > 0: Rectangle {
+        transform-origin: root.hinge;
+        transform-rotation: root.turn;
+        Half { fill: #D9A066; commands: "M54 20 C65 20 71 29 69 39 C68 46 62 50 58 54 C62 58 69 62 70 71 C72 82 65 90 54 90 L56 81 L51 72 L57 63 L52 54 L57 45 L51 36 L57 27 Z"; }
+        Half { fill: #C08A52; commands: "M58 54 C62 58 69 62 70 71 C72 82 65 90 54 90 L55 84.5 C58.5 81 60.5 76 61 70 C63 62 60 56 58 54 Z"; }
+        Half {
+            stroke: #8C5A2B;
+            stroke-width: 2 * root.unit;
+            commands: "M54 20 C65 20 71 29 69 39 C68 46 62 50 58 54 C62 58 69 62 70 71 C72 82 65 90 54 90";
+        }
+        Half { fill: #8C5A2B; commands: "M 60 33 A 1.8 2.3 0 1 0 63.6 33 A 1.8 2.3 0 1 0 60 33 Z M 59 75 A 2.2 2.8 0 1 0 63.4 75 A 2.2 2.8 0 1 0 59 75 Z"; }
+    }
+
+    // the crack running down, fading as the halves part
+    if root.crack > 0 && root.swing < 1: Half {
+        opacity: 1 - root.swing;
+        stroke: #5E3A17;
+        stroke-width: 1.8 * root.unit;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 54.67 20" + root.seg(54.67, 20, 57, 27, 20 + 70 * root.crack) + root.seg(57, 27, 51, 36, 20 + 70 * root.crack) + root.seg(51, 36, 57, 45, 20 + 70 * root.crack) + root.seg(57, 45, 52, 54, 20 + 70 * root.crack) + root.seg(52, 54, 57, 63, 20 + 70 * root.crack) + root.seg(57, 63, 51, 72, 20 + 70 * root.crack) + root.seg(51, 72, 56, 81, 20 + 70 * root.crack) + root.seg(56, 81, 54.36, 90, 20 + 70 * root.crack);
+    }
+}
+
+// The peanut on its round card. It cracks as `open` goes up, and knocks twice every turn while something runs.
+export component Nut inherits Rectangle {
+    in property <float> open;
+    in property <bool> knocks;
+    property <float> shown: open;
+    property <float> clock: knocks && Ease.on ? mod(animation-tick() / 1ms, 1600) / 1600 * 6.2832 : 0;
+
+    animate shown { duration: Ease.on ? 500ms : 0; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    border-radius: self.width / 2;
+    background: Look.card;
+    border-color: Look.banana-deep;
+    border-width: 3px;
+    accessible-role: none;
+    Peanut {
+        x: parent.width * 0.04;
+        y: parent.height * 0.04;
+        width: parent.width * 0.92;
+        height: parent.height * 0.92;
+        open: root.shown;
+        transform-origin: { x: self.width / 2, y: self.height * 0.86 };
+        transform-rotation: sin(root.clock * 3 * 1rad) * max(0, sin(root.clock * 1rad)) * 3.5deg;
+    }
+}
