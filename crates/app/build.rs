@@ -1,7 +1,8 @@
 // Developed by @davdxpx
 //! The QObjects, the C++ part, and gui/qml compiled into the program as Qt resources (`qrc:/qml/`), so no QML folder ships.
 
-use cxx_qt_build::{CxxQtBuilder, QResource, QResourceFile, QResources};
+use cxx_qt_build::{CxxQtBuilder, QResource, QResources};
+use qt_build_utils::QResourceFile;
 use std::path::{Path, PathBuf};
 
 fn files(dir: &Path, root: &Path, out: &mut Vec<QResourceFile>) {
