@@ -113,6 +113,7 @@ struct World {
     files: Files,
     log: Log,
     signer: SigningKey,
+    pem: String,
 }
 
 struct Tmp(PathBuf);
@@ -150,6 +151,7 @@ impl World {
             files,
             log,
             signer,
+            pem,
         };
         w.publish(&kit(ID, &[]));
         w
@@ -161,19 +163,24 @@ impl World {
 
     /// The kits release: this kit, and the manifest, index and history naming it, signed.
     fn publish(&self, zip: &[u8]) -> String {
+        self.publish_for(APP, zip)
+    }
+
+    /// The same for another Peanuts Native version.
+    fn publish_for(&self, app: &str, zip: &[u8]) -> String {
         let h = sha(zip);
         let file = format!("kit-{ID}-{}.zip", &h[..12]);
         let manifest = format!(
-            "# build kits\tformat 1\tapp {APP}\tcommit 663e598b3c93\n# title ID\tversion\tfile\tsize\tsha256\n{ID}\t1.3.2\t{file}\t{}\t{h}\n",
+            "# build kits\tformat 1\tapp {app}\tcommit 663e598b3c93\n# title ID\tversion\tfile\tsize\tsha256\n{ID}\t1.3.2\t{file}\t{}\t{h}\n",
             zip.len()
         );
-        let index = format!("# build kit index\tformat 1\tapp {APP}\n{ID}\tA game\t1\t2\t3\n");
+        let index = format!("# build kit index\tformat 1\tapp {app}\n{ID}\tA game\t1\t2\t3\n");
         let history = format!(
-            "# build kit history\tformat 1\nversion\t{ID}\t-\t1.3.2\t2026-11-28\t{APP}\nnote\t{ID}\t-\t1.3.2\tfixed\tIt no longer flickers.\tigawa6\n"
+            "# build kit history\tformat 1\nversion\t{ID}\t-\t1.3.2\t2026-11-28\t{app}\nnote\t{ID}\t-\t1.3.2\tfixed\tIt no longer flickers.\tigawa6\n"
         );
         for (name, text) in [
-            (format!("kits-{APP}.tsv"), manifest),
-            (format!("kits-index-{APP}.tsv"), index),
+            (format!("kits-{app}.tsv"), manifest),
+            (format!("kits-index-{app}.tsv"), index),
             ("kits-history.tsv".into(), history),
         ] {
             self.put(&format!("{name}.sig"), &sign(&self.signer, text.as_bytes()));
@@ -331,11 +338,15 @@ fn nothing_is_fetched_without_the_users_yes() {
     let p = Packer {
         dir: w.tmp.0.join("packer"),
         settings: w.kits.settings.clone(),
+        base: w.kits.base.clone(),
     };
     let pk = PackerKit {
         name: "packer-663e598b.zip".into(),
         sha256: "0".repeat(64),
         size: 1,
+        format: kits::PACKER_FORMAT,
+        peanuts: String::new(),
+        upstream: String::new(),
     };
     assert!(matches!(
         p.ensure(&pk, "http://127.0.0.1:1/x", &mut go),
@@ -449,11 +460,15 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
     let p = Packer {
         dir: w.tmp.0.join("packer"),
         settings: w.kits.settings.clone(),
+        base: w.kits.base.clone(),
     };
     let kit = PackerKit {
         name: "packer-663e598b.zip".into(),
         sha256: sha(&zip),
         size: zip.len() as u64,
+        format: kits::PACKER_FORMAT,
+        peanuts: APP.into(),
+        upstream: "663e598b".into(),
     };
     assert_eq!(kit.commit(), Some("663e598b"));
 
@@ -498,4 +513,112 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
         ..kit
     };
     assert!(p.ensure(&bad, &url, &mut go).is_err());
+}
+
+fn entry(app: &str, commit: &str, zip: &[u8], format: u32) -> PackerKit {
+    PackerKit {
+        name: format!("packer-{commit}.zip"),
+        sha256: sha(zip),
+        size: zip.len() as u64,
+        format,
+        peanuts: app.into(),
+        upstream: commit.into(),
+    }
+}
+
+fn packer(w: &World) -> Packer {
+    Packer {
+        dir: w.tmp.0.join("packer"),
+        settings: w.kits.settings.clone(),
+        base: w.kits.base.clone(),
+    }
+}
+
+#[test]
+fn the_builder_follows_the_newest_packer_kit_it_drives() {
+    let w = World::new("follow", true);
+    let zip = packer_zip();
+    // 0.1.12 is signed; 0.1.13 needs a newer builder; 0.1.14 has no signed manifest
+    w.publish_for("0.1.12", &kit(ID, &[]));
+    let floor = entry(APP, "11111111", &zip, kits::PACKER_FORMAT);
+    let all = [
+        entry(APP, "22222222", &zip, kits::PACKER_FORMAT),
+        entry("0.1.12", "33333333", &zip, kits::PACKER_FORMAT),
+        entry("0.1.13", "44444444", &zip, kits::PACKER_FORMAT + 1),
+        entry("0.1.14", "55555555", &zip, kits::PACKER_FORMAT),
+    ];
+    w.put("packers.json", &serde_json::to_vec(&all).unwrap());
+    for k in &all {
+        w.put(&k.name, &zip);
+    }
+    let p = packer(&w);
+    let make = |v: &str| {
+        Kits::with(
+            w.kits.dir.clone(),
+            w.kits.settings.clone(),
+            &w.kits.base,
+            v,
+            &w.pem,
+        )
+        .unwrap()
+    };
+
+    let f = p.follow(floor.clone(), "http://floor/", &make);
+    assert_eq!(f.kit, all[1]);
+    assert_eq!(f.url, format!("{}packer-33333333.zip", w.kits.base));
+    assert!(f.update_needed, "0.1.13 needs a newer builder");
+    // that version's manifest is the one in hand
+    assert_eq!(make("0.1.12").manifest().unwrap()[ID].version, "1.3.2");
+    assert!(make("0.1.14").manifest().is_none());
+
+    // a bad SHA-256 is refused
+    let bad = PackerKit {
+        sha256: "0".repeat(64),
+        ..f.kit.clone()
+    };
+    assert!(matches!(
+        p.ensure(&bad, &f.url, &mut go),
+        Err(Error::Refused(_))
+    ));
+    p.ensure(&f.kit, &f.url, &mut go).unwrap();
+
+    // offline, and with downloads turned off: what is on the PC
+    w.files.lock().unwrap().clear();
+    assert_eq!(p.follow(floor.clone(), "http://floor/", &make), f);
+    kits::set_allowed(&w.kits.settings, false).unwrap();
+    let before = w.requests().len();
+    assert_eq!(p.follow(floor.clone(), "http://floor/", &make), f);
+    assert_eq!(w.requests().len(), before);
+
+    // the packer kit gone from the PC: the floor
+    fs::remove_dir_all(p.path(&f.kit).unwrap()).unwrap();
+    assert_eq!(p.follow(floor.clone(), "http://floor/", &make).kit, floor);
+}
+
+#[test]
+fn a_newer_floor_wins_over_older_published_kits() {
+    let w = World::new("floor", true);
+    let zip = packer_zip();
+    w.put(
+        "packers.json",
+        &serde_json::to_vec(&[entry("0.1.10", "22222222", &zip, 1)]).unwrap(),
+    );
+    w.publish_for("0.1.10", &kit(ID, &[]));
+    let p = packer(&w);
+    let make = |v: &str| {
+        Kits::with(
+            w.kits.dir.clone(),
+            w.kits.settings.clone(),
+            &w.kits.base,
+            v,
+            &w.pem,
+        )
+        .unwrap()
+    };
+    let floor = entry(APP, "11111111", &zip, kits::PACKER_FORMAT);
+    let f = p.follow(floor.clone(), "http://floor/", &make);
+    assert_eq!(
+        (f.kit, f.url.as_str(), f.update_needed),
+        (floor, "http://floor/", false)
+    );
 }
