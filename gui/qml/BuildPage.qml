@@ -13,6 +13,8 @@ AppPage {
     readonly property bool forced: backend.options.anyVersion
     readonly property bool buildable: game.support === "ready" || game.support === "version" && forced
     readonly property bool queueing: backend.upNext.waiting > 0   // games wait: a new one goes on the list
+    readonly property bool unsupported: game.support === "version" && !forced
+    readonly property var found: backend.more.found || ({})   // an update the page found by itself
 
     signal filesWanted()
     signal folderWanted()
@@ -113,6 +115,7 @@ AppPage {
         // ---- The game ----
         Card {
             id: hero
+            objectName: "hero"
             width: parent.width
             visible: !page.empty
             radius: 24
@@ -140,10 +143,12 @@ AppPage {
                 }
                 Column {
                     id: words
+                    objectName: "heroWords"
                     anchors.left: art.right
                     anchors.leftMargin: 22
                     anchors.right: parent.right
-                    anchors.verticalCenter: implicitHeight < art.height ? art.verticalCenter : undefined
+                    // beside the cover while it is shorter, from the top once it is taller: the card grows with it
+                    y: Math.max(0, (art.height - implicitHeight) / 2)
                     spacing: 12
 
                     Column {
@@ -174,6 +179,26 @@ AppPage {
                             Words { width: parent.width; topPadding: 3; style: "label"; text: page.verdict()[0] }
                             Words { width: parent.width; style: "small"; text: page.verdict()[1]; visible: text !== "" }
                             Push { visible: page.game.tight === true; kind: "quiet"; pic: "storage"; text: "Free space in Tools › Storage"; onClicked: page.storageWanted() }
+                            // Add update or DLC: what the picked files are, why some did not join, an update found by itself
+                            Words { visible: backend.more.checking === true; width: parent.width; style: "small"; text: "Reading the picked files" }
+                            Repeater {
+                                model: backend.more.refused || []
+                                Words { required property var modelData; width: parent.width; style: "small"; color: Look.danger; text: modelData; wrapMode: Text.WrapAnywhere }
+                            }
+                            Column {
+                                visible: page.found.file !== undefined
+                                width: parent.width
+                                topPadding: 6
+                                spacing: 6
+                                Words {
+                                    width: parent.width
+                                    style: "small"
+                                    color: Look.text
+                                    text: "Update " + (page.found.label || "") + " found " + (page.found.where || "") + ": " + (page.found.name || "")
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Push { text: "Add it"; kind: "primary"; pic: "add"; implicitHeight: 38; enabled: backend.busy === ""; onClicked: backend.addFound() }
+                            }
                         }
                     }
                     Flow {
@@ -199,7 +224,16 @@ AppPage {
                             big: true
                             onClicked: backend.upNext.addCurrent()
                         }
-                        Push { visible: page.game.support === "version" && !page.forced; text: "Build anyway"; big: true; pic: "build"; onClicked: backend.setOption("anyVersion", true) }
+                        Push {
+                            visible: page.game.kind === "files"
+                            text: "Add update or DLC"
+                            kind: page.found.file !== undefined ? "tonal" : page.unsupported ? "primary" : "quiet"
+                            pic: "add"
+                            big: true
+                            enabled: backend.busy === "" && backend.more.checking !== true
+                            onClicked: backend.moreWanted()
+                        }
+                        Push { visible: page.unsupported; text: "Build anyway"; big: true; pic: "build"; onClicked: backend.setOption("anyVersion", true) }
                         Push {
                             visible: page.game.support === "profile"
                             text: "Update profiles"
@@ -319,6 +353,45 @@ AppPage {
                     ToolTip.delay: 500
                     ToolTip.text: text
                     contentItem: Item { Pic { anchors.centerIn: parent; name: "close"; size: 18 } }
+                }
+            }
+        }
+        // ---- What is in the game: each file, and a way to take one out ----
+        Card {
+            id: parts
+            property bool open: false
+            width: parent.width
+            visible: page.at === "ready" && page.game.kind === "files" && (page.game.parts || []).length > 0
+            pad: 6
+            Setting {
+                pic: "layers"
+                title: "In this game"
+                value: page.game.contents || ""
+                onChosen: parts.open = !parts.open
+                trailing: Pic { name: "chevron-down"; size: 18; ink: Look.text2; rotation: parts.open ? 180 : 0; anchors.verticalCenter: parent ? parent.verticalCenter : undefined }
+            }
+            Repeater {
+                model: parts.open ? page.game.parts : []
+                Setting {
+                    required property var modelData
+                    sub: true
+                    live: false
+                    pic: modelData.base ? "game" : modelData.words.indexOf("Update") === 0 ? "update" : "layers"
+                    title: modelData.name
+                    value: modelData.words
+                    trailing: Tap {
+                        visible: !modelData.base && page.game.parts.length > 1
+                        enabled: backend.busy === ""
+                        implicitWidth: 38
+                        implicitHeight: 38
+                        radius: 19
+                        text: "Remove " + modelData.name
+                        onClicked: backend.removeFile(modelData.file)
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: "Remove from this game"
+                        contentItem: Item { Pic { anchors.centerIn: parent; name: "close"; size: 18; ink: Look.text2 } }
+                    }
                 }
             }
         }
@@ -585,8 +658,11 @@ AppPage {
             return ["This game has no profile yet", "Update the game profiles. If it is still missing, the game is not supported yet."]
         if (game.support === "phone")
             return ["This game has to be built on the device", "A step of it only works in the Peanuts app. Copy the game files there and use Build."]
-        if (game.support === "version" && !forced)
-            return ["This version is not supported yet", "Supported: " + game.supported + ". Add that update to the files."]
+        if (game.support === "version" && !forced) {
+            const wanted = game.wanted && game.wanted.version !== undefined
+            const how = !wanted ? "" : game.kind === "files" ? " Add it with Add update or DLC." : " Build it from the game files with that update."
+            return ["This version is not supported yet", (game.needs || "Supported: " + game.supported + ".") + how]
+        }
         if (game.tight)
             return ["Space is tight", "The import needs about " + game.need + ", " + game.free + " is free."]
         if (game.support === "version")

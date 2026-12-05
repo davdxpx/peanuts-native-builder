@@ -43,6 +43,8 @@ It has two files; take one:
 - **Drop a game.** Drop `.nsp`, `.xci`, `.nsz`, `.xcz` or `.nup` files, or a dump folder, on the window.
 - **See it before you build.** Its picture, version and DLC, whether that version is supported and whether there is
   enough space.
+- **The update it is missing.** When a version is not supported, the Build page names the update it needs and
+  finds it next to the game, in your watched folders or in the library. **Add update or DLC** adds it by hand.
 - **Several in a row.** Drop five games, or a folder of them, and they build one after another in **Tasks**. The list
   is still there after a restart.
 - **Library.** Every pack you built, with what made it and whether it is out of date. Copy, export or build it again
