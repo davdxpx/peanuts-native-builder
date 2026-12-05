@@ -5,3 +5,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+pnb-core = { path = "../pnb-core" }
+pnb-adb = { path = "../pnb-adb" }
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+regex = "1"
+sha2 = "0.10"
+fs4 = { version = "0.13", features = ["sync"] }
+
+[dev-dependencies]
+pnb-adb = { path = "../pnb-adb", features = ["fake"] }
