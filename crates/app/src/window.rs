@@ -2,24 +2,36 @@
 //! What the QObjects show and do. Only the Qt thread touches them; the crates' work runs on threads and is taken in by a timer.
 
 use crate::qobject::{
-    self, Backend, BuildQueue, Entries, Hub, Library, LiveLines, Log, Moves, QHash_i32_QByteArray, QList_QVariant, QMap_QString_QVariant,
-    QModelIndex, QString, QStringList, QVariant, Reports, Saves, Setup, Storage, Updates, Watch, Watched,
+    self, Backend, BuildQueue, Entries, Hub, Library, LiveLines, Log, Moves, QHash_i32_QByteArray,
+    QList_QVariant, QMap_QString_QVariant, QModelIndex, QString, QStringList, QVariant, Reports,
+    Saves, Setup, Storage, Updates, Watch, Watched,
 };
 use base::Settings;
+use build::builder::{Builder, Setup};
+use build::game::{ImporterExe, Packer};
 use core::pin::Pin;
 use cxx_qt_lib::{QByteArray, QUrl};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
-use build::builder::{Builder, Setup};
-use build::game::{ImporterExe, Packer};
 
 pub const RELEASES_URL: &str = "https://github.com/davdxpx/peanuts-native-builder/releases";
 pub const PROJECT_URL: &str = "https://github.com/igawa6/peanuts-native";
 
 /// The settings the window keeps (builder_app.PREFS), in 1.2's keys.
-const PREFS: [&str; 10] = ["theme", "motion", "keys", "output", "jobs", "window", "onConnect", "backupSaves", "continueSaves", "liveLog"];
+const PREFS: [&str; 10] = [
+    "theme",
+    "motion",
+    "keys",
+    "output",
+    "jobs",
+    "window",
+    "onConnect",
+    "backupSaves",
+    "continueSaves",
+    "liveLog",
+];
 
 // ---- Values for the QML ----
 
@@ -68,9 +80,16 @@ fn obj(v: Value) -> QMap_QString_QVariant {
 
 /// What a dialog or a drop names, as a local path: a file:// URL, or the path itself.
 pub fn local_path(v: &QVariant) -> String {
-    let text = v.value::<QUrl>().map(|u| u.to_local_file().to_string()).filter(|s| !s.is_empty());
+    let text = v
+        .value::<QUrl>()
+        .map(|u| u.to_local_file().to_string())
+        .filter(|s| !s.is_empty());
     text.or_else(|| v.value::<QString>().map(|s| s.to_string()))
-        .map(|s| s.strip_prefix("file:///").map(|p| p.replace('/', std::path::MAIN_SEPARATOR_STR)).unwrap_or(s))
+        .map(|s| {
+            s.strip_prefix("file:///")
+                .map(|p| p.replace('/', std::path::MAIN_SEPARATOR_STR))
+                .unwrap_or(s)
+        })
         .unwrap_or_default()
 }
 
@@ -86,9 +105,17 @@ struct State {
 /// What the builder release says about itself (`release.json` beside the program): the Peanuts Native version it is based on and the
 /// packer kit it needs. A copy without it (run from source) has neither.
 pub fn release() -> (String, Option<kits::PackerKit>) {
-    let Some(Ok(info)) = base::read_json::<Value>(&base::app_root().join("release.json")) else { return (String::new(), None) };
-    let peanuts = info.get("peanuts").and_then(Value::as_str).unwrap_or_default().to_string();
-    let packer = info.get("packer").and_then(|v| serde_json::from_value(v.clone()).ok());
+    let Some(Ok(info)) = base::read_json::<Value>(&base::app_root().join("release.json")) else {
+        return (String::new(), None);
+    };
+    let peanuts = info
+        .get("peanuts")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let packer = info
+        .get("packer")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
     (peanuts, packer)
 }
 
@@ -96,12 +123,22 @@ pub fn release() -> (String, Option<kits::PackerKit>) {
 /// bundle, or a copy run from source).
 fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
     let (peanuts, kit) = release();
-    let root = kit.and_then(|k| kits::Packer::default().path(&k)).unwrap_or_else(base::app_root);
-    let python = if cfg!(windows) { root.join("env").join("python.exe") } else { root.join("env").join("bin").join("python3") };
+    let root = kit
+        .and_then(|k| kits::Packer::default().path(&k))
+        .unwrap_or_else(base::app_root);
+    let python = if cfg!(windows) {
+        root.join("env").join("python.exe")
+    } else {
+        root.join("env").join("bin").join("python3")
+    };
     let repo = root.join("upstream");
     let peanuts = Some(peanuts)
         .filter(|v| !v.is_empty())
-        .or_else(|| std::fs::read_to_string(repo.join("peanuts").join("VERSION")).ok().map(|v| v.trim().to_string()))
+        .or_else(|| {
+            std::fs::read_to_string(repo.join("peanuts").join("VERSION"))
+                .ok()
+                .map(|v| v.trim().to_string())
+        })
         .unwrap_or_default();
     let data = base::data_dir();
     Builder::new(Setup {
@@ -130,7 +167,9 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 fn backend() -> Option<Pin<&'static mut Backend>> {
     // SAFETY: the backend is made before window_ready and dropped after window_closed, which clears the pointer; only the Qt thread
     // runs this
-    with(|s| s.backend).filter(|p| !p.is_null()).map(|p| unsafe { Pin::new_unchecked(&mut *p) })
+    with(|s| s.backend)
+        .filter(|p| !p.is_null())
+        .map(|p| unsafe { Pin::new_unchecked(&mut *p) })
 }
 
 fn child<T>(p: *mut T) -> Option<Pin<&'static mut T>> {
@@ -153,9 +192,17 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     let backend_ptr = unsafe { backend.get_unchecked_mut() as *mut Backend };
     let builder = engine(&keys_file(&settings.keys), &settings.output, &settings.jobs);
     let version = builder.peanuts.clone();
-    STATE.with(|s| *s.borrow_mut() = Some(State { settings_file, settings, backend: backend_ptr, builder }));
+    STATE.with(|s| {
+        *s.borrow_mut() = Some(State {
+            settings_file,
+            settings,
+            backend: backend_ptr,
+            builder,
+        })
+    });
     let Some(mut b) = self::backend() else { return };
-    b.as_mut().set_builder_version(qs(&base::builder_version(&base::app_root())));
+    b.as_mut()
+        .set_builder_version(qs(&base::builder_version(&base::app_root())));
     b.as_mut().set_version(qs(&version));
     show_watched();
     show_prefs(b.as_mut());
@@ -181,10 +228,22 @@ pub fn drain(_backend: Pin<&mut Backend>) {
 
 /// Settings › Library › Watched folders, and the notice of game files that landed in one.
 fn show_watched() {
-    let Some((rows, notice)) = with(|s| (s.builder.watched.folder_rows(), s.builder.watched.notice.clone())) else { return };
+    let Some((rows, notice)) = with(|s| {
+        (
+            s.builder.watched.folder_rows(),
+            s.builder.watched.notice.clone(),
+        )
+    }) else {
+        return;
+    };
     let Some(b) = backend() else { return };
-    let Some(mut w) = child(*b.watched()) else { return };
-    let folders: Vec<Value> = rows.iter().map(|r| serde_json::json!({ "path": r.path, "words": r.words })).collect();
+    let Some(mut w) = child(*b.watched()) else {
+        return;
+    };
+    let folders: Vec<Value> = rows
+        .iter()
+        .map(|r| serde_json::json!({ "path": r.path, "words": r.words }))
+        .collect();
     w.as_mut().set_folders(qlist(&folders));
     w.as_mut().set_notice(obj(notice.map(|n| serde_json::json!({ "title": n.title, "detail": n.detail, "copy": n.copy, "count": n.count })).unwrap_or(Value::Null)));
     w.changed();
@@ -234,11 +293,17 @@ fn keys_file(saved: &str) -> String {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| base::home().join(".switch").join("prod.keys"));
-    if found.is_file() { found.to_string_lossy().into_owned() } else { String::new() }
+    if found.is_file() {
+        found.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    }
 }
 
 fn show_prefs(mut b: Pin<&mut Backend>) {
-    let Some(mut s) = with(|s| s.settings.clone()) else { return };
+    let Some(mut s) = with(|s| s.settings.clone()) else {
+        return;
+    };
     if !["System", "Light", "Dark"].contains(&s.theme.as_str()) {
         s.theme = "System".into();
     }
@@ -309,7 +374,10 @@ pub struct BackendRust {
 impl qobject::Backend {
     pub fn set_pref(self: Pin<&mut Self>, name: QString, value: QVariant) {
         let name = name.to_string();
-        let value = value.value::<QString>().map(|v| v.to_string()).unwrap_or_default();
+        let value = value
+            .value::<QString>()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         let saved = with(|s| {
             if let Some(field) = pref(&mut s.settings, &name) {
                 *field = value;
@@ -331,7 +399,11 @@ impl qobject::Backend {
     pub fn set_option(self: Pin<&mut Self>, _name: QString, _value: QVariant) {}
 
     pub fn open(self: Pin<&mut Self>, link: QString) {
-        qobject::open_url(&qs(if link.to_string() == "releases" { RELEASES_URL } else { PROJECT_URL }));
+        qobject::open_url(&qs(if link.to_string() == "releases" {
+            RELEASES_URL
+        } else {
+            PROJECT_URL
+        }));
     }
 
     pub fn choose_keys(self: Pin<&mut Self>, url: QVariant) {
@@ -497,7 +569,14 @@ pub struct MovesRust {
 }
 
 impl qobject::Moves {
-    pub fn start(self: Pin<&mut Self>, _serial: QString, _name: QString, _app: QString, _games: QList_QVariant) {}
+    pub fn start(
+        self: Pin<&mut Self>,
+        _serial: QString,
+        _name: QString,
+        _app: QString,
+        _games: QList_QVariant,
+    ) {
+    }
     pub fn answer(self: Pin<&mut Self>, _remove: bool) {}
 }
 
@@ -586,28 +665,40 @@ pub struct WatchRust;
 impl qobject::Watch {
     pub fn look(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
     pub fn drain(_backend: Pin<&mut Backend>) {
-    let events = with(|s| s.builder.drain()).unwrap_or_default();
-    for e in events {
-        match e {
-            build::builder::Event::Toast(words) => toast(&words),
-            build::builder::Event::Changed => show_watched(),
-            _ => {}
+        let events = with(|s| s.builder.drain()).unwrap_or_default();
+        for e in events {
+            match e {
+                build::builder::Event::Toast(words) => toast(&words),
+                build::builder::Event::Changed => show_watched(),
+                _ => {}
+            }
         }
     }
-}
 
-/// Settings › Library › Watched folders, and the notice of game files that landed in one.
-fn show_watched() {
-    let Some((rows, notice)) = with(|s| (s.builder.watched.folder_rows(), s.builder.watched.notice.clone())) else { return };
-    let Some(b) = backend() else { return };
-    let Some(mut w) = child(*b.watched()) else { return };
-    let folders: Vec<Value> = rows.iter().map(|r| serde_json::json!({ "path": r.path, "words": r.words })).collect();
-    w.as_mut().set_folders(qlist(&folders));
-    w.as_mut().set_notice(obj(notice.map(|n| serde_json::json!({ "title": n.title, "detail": n.detail, "copy": n.copy, "count": n.count })).unwrap_or(Value::Null)));
-    w.changed();
-}
+    /// Settings › Library › Watched folders, and the notice of game files that landed in one.
+    fn show_watched() {
+        let Some((rows, notice)) = with(|s| {
+            (
+                s.builder.watched.folder_rows(),
+                s.builder.watched.notice.clone(),
+            )
+        }) else {
+            return;
+        };
+        let Some(b) = backend() else { return };
+        let Some(mut w) = child(*b.watched()) else {
+            return;
+        };
+        let folders: Vec<Value> = rows
+            .iter()
+            .map(|r| serde_json::json!({ "path": r.path, "words": r.words }))
+            .collect();
+        w.as_mut().set_folders(qlist(&folders));
+        w.as_mut().set_notice(obj(notice.map(|n| serde_json::json!({ "title": n.title, "detail": n.detail, "copy": n.copy, "count": n.count })).unwrap_or(Value::Null)));
+        w.changed();
+    }
 
-pub fn look_again(self: Pin<&mut Self>, _serial: QString) {}
+    pub fn look_again(self: Pin<&mut Self>, _serial: QString) {}
     pub fn clean_up(self: Pin<&mut Self>, _serial: QString, _paths: QList_QVariant) {}
 }
 
@@ -623,9 +714,17 @@ fn space_words(size: u64, backups: usize, games: usize) -> String {
     if backups == 0 {
         return "No backups yet".into();
     }
-    let size = if size >= 1 << 30 { format!("{:.1} GB", size as f64 / (1u64 << 30) as f64) } else { format!("{} MB", (size as f64 / (1u64 << 20) as f64).round()) };
+    let size = if size >= 1 << 30 {
+        format!("{:.1} GB", size as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MB", (size as f64 / (1u64 << 20) as f64).round())
+    };
     let s = |n: usize| if n != 1 { "s" } else { "" };
-    format!("{size} · {backups} backup{} of {games} game{}", s(backups), s(games))
+    format!(
+        "{size} · {backups} backup{} of {games} game{}",
+        s(backups),
+        s(games)
+    )
 }
 
 impl qobject::Saves {
@@ -634,15 +733,31 @@ impl qobject::Saves {
     pub fn count(mut self: Pin<&mut Self>) {
         // a short walk of the store, as 1.2's thread did; it is small and runs once a window opens
         let got = devices::saves::space(&base::data_dir());
-        let mut map = serde_json::to_value(&got).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
-        map.insert("words".into(), Value::String(space_words(got.size, got.backups, got.games)));
+        let mut map = serde_json::to_value(&got)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        map.insert(
+            "words".into(),
+            Value::String(space_words(got.size, got.backups, got.games)),
+        );
         self.as_mut().set_summary(qmap(&map));
         self.changed();
     }
-    pub fn for_game(self: Pin<&mut Self>, _serial: QString, _title_id: QString) -> QMap_QString_QVariant {
+    pub fn for_game(
+        self: Pin<&mut Self>,
+        _serial: QString,
+        _title_id: QString,
+    ) -> QMap_QString_QVariant {
         QMap_QString_QVariant::default()
     }
-    pub fn ask(self: Pin<&mut Self>, _serial: QString, _title_id: QString, _ident: QString, _name: QString) -> QString {
+    pub fn ask(
+        self: Pin<&mut Self>,
+        _serial: QString,
+        _title_id: QString,
+        _ident: QString,
+        _name: QString,
+    ) -> QString {
         QString::default()
     }
     pub fn put(self: Pin<&mut Self>, _serial: QString, _title_id: QString, _ident: QString) {}
@@ -728,14 +843,20 @@ mod tests {
         for name in PREFS {
             *pref(&mut s, name).unwrap() = format!("{name}!");
         }
-        assert_eq!((s.on_connect.as_str(), s.live_log.as_str()), ("onConnect!", "liveLog!"));
+        assert_eq!(
+            (s.on_connect.as_str(), s.live_log.as_str()),
+            ("onConnect!", "liveLog!")
+        );
         assert!(pref(&mut s, "nothing").is_none());
     }
 
     #[test]
     fn the_saves_line_reads_as_in_1_2() {
         assert_eq!(space_words(0, 0, 0), "No backups yet");
-        assert_eq!(space_words(18_350_080, 7, 3), "18 MB · 7 backups of 3 games");
+        assert_eq!(
+            space_words(18_350_080, 7, 3),
+            "18 MB · 7 backups of 3 games"
+        );
         assert_eq!(space_words(3 << 30, 1, 1), "3.0 GB · 1 backup of 1 game");
     }
 }

@@ -301,7 +301,13 @@ pub mod qobject {
         #[qsignal]
         fn changed(self: Pin<&mut Moves>);
         #[qinvokable]
-        fn start(self: Pin<&mut Moves>, serial: QString, name: QString, app: QString, games: QList_QVariant);
+        fn start(
+            self: Pin<&mut Moves>,
+            serial: QString,
+            name: QString,
+            app: QString,
+            games: QList_QVariant,
+        );
         #[qinvokable]
         fn answer(self: Pin<&mut Moves>, remove: bool);
 
@@ -413,9 +419,19 @@ pub mod qobject {
         #[qinvokable]
         fn count(self: Pin<&mut Saves>);
         #[qinvokable]
-        fn for_game(self: Pin<&mut Saves>, serial: QString, title_id: QString) -> QMap_QString_QVariant;
+        fn for_game(
+            self: Pin<&mut Saves>,
+            serial: QString,
+            title_id: QString,
+        ) -> QMap_QString_QVariant;
         #[qinvokable]
-        fn ask(self: Pin<&mut Saves>, serial: QString, title_id: QString, ident: QString, name: QString) -> QString;
+        fn ask(
+            self: Pin<&mut Saves>,
+            serial: QString,
+            title_id: QString,
+            ident: QString,
+            name: QString,
+        ) -> QString;
         #[qinvokable]
         fn put(self: Pin<&mut Saves>, serial: QString, title_id: QString, ident: QString);
 
@@ -495,5 +511,8 @@ pub mod qobject {
     impl cxx_qt::Threading for Backend {}
 }
 
-use crate::window::{BackendRust, BuildQueueRust, EntriesRust, HubRust, LibraryRust, LogRust, MovesRust, ReportsRust, SavesRust, SetupRust, StorageRust, UpdatesRust, WatchRust, WatchedRust};
+use crate::window::{
+    BackendRust, BuildQueueRust, EntriesRust, HubRust, LibraryRust, LogRust, MovesRust,
+    ReportsRust, SavesRust, SetupRust, StorageRust, UpdatesRust, WatchRust, WatchedRust,
+};
 use crate::window::{cover_file, drain, look_again, picture_pages, window_closed, window_ready};
