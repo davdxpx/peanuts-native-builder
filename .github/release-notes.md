@@ -13,9 +13,16 @@ Windows 10 or 11, 64-bit. The space a game needs is shown before a build starts.
 
 The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.
 
-## New in 1.2.1
+## New in 1.2.2
 
-- Updates by itself to the next version, whose files carry the version in their names. Install this one so the step after it comes by itself.
+| The update a game is missing | Continue on another device |
+|---|---|
+| ![An update found next to the game, with Add it](https://raw.githubusercontent.com/davdxpx/peanuts-native-builder/main/docs/builder-update-found.png) | ![Continue a game where you left it on another device](https://raw.githubusercontent.com/davdxpx/peanuts-native-builder/main/docs/builder-continue.png) |
+
+- **The update a game is missing.** Chose only the base game? The Build page names the update the game needs, finds it next to the file, in your watched folders or in the library, and adds it with one click. **Add update or DLC** adds one by hand, and **In this game** shows every file and takes one out again.
+- **Continue on another device.** Played on one device and plugged in another? The builder offers to put the newer save on it, and asks which one when both changed. Nothing is put without your yes, and the device's own save is backed up first.
+- **The PC link.** While a device is plugged in, the builder tells its Peanuts Native what the PC is doing for it and which games it can fetch from the PC, once the app supports it.
+- **File names with the version**, such as `PeanutsBuilder-Setup-1.2.2.exe`. Release titles are just the builder's version.
 
 ## New in 1.2
 
