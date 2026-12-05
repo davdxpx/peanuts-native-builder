@@ -60,6 +60,7 @@ dependencies = [
  "devices",
  "embed-resource",
  "kits",
+ "qt-build-utils",
  "serde_json",
 ]
 
