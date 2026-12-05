@@ -5,8 +5,9 @@
     python .github/scripts/publish_release.py <run id> --dry-run # check and show what would be published
 
 The run must have succeeded and carry the artifact release-<version> (zip, Setup.exe, release.json, release-notes.md,
-release-meta.json). Every file is checked against release.json's SHA-256 before anything is published, the tag must not
-exist yet, and the release points at the commit the run built. Needs the GitHub CLI (gh), signed in.
+release-meta.json, and the packer kit packer-<upstream commit>.zip when release.json names one). Every file is checked
+against release.json's SHA-256 before anything is published, the tag must not exist yet, and the release points at the
+commit the run built. Needs the GitHub CLI (gh), signed in.
 """
 from __future__ import annotations
 
@@ -56,6 +57,15 @@ def check_files(folder: Path) -> tuple[dict, dict]:
             raise Refused(f"{name} is not in the artifact")
         if sha256(folder / name) != want:
             raise Refused(f"{name} does not match its SHA-256 in release.json")
+    packer = info.get("packer")
+    if packer is not None:
+        name = f"packer-{info.get('upstream')}.zip"
+        if not isinstance(packer, dict) or packer.get("name") != name:
+            raise Refused(f"release.json's packer is not {name}")
+        if not (folder / name).is_file():
+            raise Refused(f"{name} is not in the artifact")
+        if (folder / name).stat().st_size != packer.get("size") or sha256(folder / name) != packer.get("sha256"):
+            raise Refused(f"{name} does not match its size and SHA-256 in release.json")
     if not (folder / "release-notes.md").is_file() or "{" in (folder / "release-notes.md").read_text(encoding="utf-8-sig").split("```")[0]:
         raise Refused("release-notes.md is missing or still has a {placeholder}")
     return meta, info
@@ -63,7 +73,8 @@ def check_files(folder: Path) -> tuple[dict, dict]:
 
 def create_command(folder: Path, meta: dict, info: dict) -> list[str]:
     return ["release", "create", meta["tag"], "--target", meta["commit"], "--title", meta["title"],
-            "--notes-file", str(folder / "release-notes.md"), *(str(folder / n) for n in (*files(info["builder"]), "release.json"))]
+            "--notes-file", str(folder / "release-notes.md"),
+            *(str(folder / n) for n in (*files(info["builder"]), *([info["packer"]["name"]] if info.get("packer") else []), "release.json"))]
 
 
 def main(argv: list[str] | None = None) -> int:
