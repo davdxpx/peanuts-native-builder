@@ -17,10 +17,24 @@
 
 ## Updating
 
-- Installed copy (`unins000.exe` next to `PeanutsBuilder.exe`): download `PeanutsBuilder-Setup-<version>.exe` (up to 1.2.1 `PeanutsBuilder-Setup.exe`) into `update/` in `core.data_dir()`, check its SHA-256 against `release.json`, start it with `/SILENT /SUPPRESSMSGBOXES /NORESTART`, close the window. The installer starts the builder again when it is done (an `[Run]` entry for silent installs).
-- Portable copy: download the zip, check it, unpack it next to the program folder, then a small helper waits for the builder to close, swaps the old folder for the new one (the old one kept as `<folder>.old` until the new one starts) and starts the new builder. Settings live outside the program folder and stay.
+- Installed copy (`unins000.exe` next to `PeanutsBuilder.exe`): download `PeanutsBuilder-Setup-<version>.exe` (up to 1.2.1 `PeanutsBuilder-Setup.exe`) into `update/` in the data folder (`pnb_core::data_dir()`), check its SHA-256 against `release.json`, start it with `/SILENT /SUPPRESSMSGBOXES /NORESTART`, close the window. The installer starts the builder again when it is done (an `[Run]` entry for silent installs).
+- Portable copy: download the zip, check it, unpack it next to the program folder, then a small helper (`gui/update_swap.ps1`) waits for the builder to close, swaps the old folder for the new one (the old one kept as `<folder>.old` until the new one starts) and starts the new builder. Settings live outside the program folder and stay.
 - Download progress in the notice (MB of MB), with **Cancel**. A download is resumed when possible and is deleted after the update or when it fails its check.
 - A failed check or a failed start changes nothing: the old builder keeps running and says what happened.
+
+## After an update
+
+At its start the builder tidies up (`pnb_core::update::tidy`):
+
+- the old portable folder `<folder>.old` the swap left;
+- the downloads in `update/` of versions not newer than its own;
+- coming from 1.2, the Python builder's own folders in the program folder: `env` (Python, with Qt for Python), `gui` and `upstream`, each only when it holds the file only 1.2 put there (`python.exe`, `peanuts_gui_win.py`, `.builder_upstream.json`) and only when the program folder has a `VERSION`, so a copy run from source is left alone. The setup removes the same folders when it installs over 1.2.
+
+The data folder is never touched, also when it sits inside the program folder (the installed copy's `data`). The packer the builder fetched lives in the data folder (`packer/`), not in the program folder.
+
+## From 1.2 to 1.3
+
+1.2.2's self-update takes 1.3 as any other release: `release.json` names the two files with the version, and the new `packer` entry is not one it checks. The setup has the same `AppId` and installs over 1.2; the portable zip has `PeanutsBuilder.exe` at its top, which 1.2's unpack step looks for.
 
 ## Done when
 

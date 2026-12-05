@@ -17,10 +17,13 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [InstallDelete]
+; 1.2's Python builder (env, gui, upstream) and the program's own folders, so nothing of an older version stays
 Type: filesandordirs; Name: "{app}\upstream"
 Type: filesandordirs; Name: "{app}\gui"
 Type: filesandordirs; Name: "{app}\tools"
 Type: filesandordirs; Name: "{app}\env"
+Type: filesandordirs; Name: "{app}\qml"
+Type: filesandordirs; Name: "{app}\plugins"
 
 [Files]
 Source: "..\dist\PeanutsBuilder\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
