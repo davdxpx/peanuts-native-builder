@@ -1,0 +1,7 @@
+# Developed by @davdxpx
+[package]
+name = "pnb-kits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
