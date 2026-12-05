@@ -182,9 +182,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # STAND-IN (reverted next commit): Qt's own QML runtime instead of the app, to measure the Qt part of the download
-          "app exe on dev: $((Get-Item dist\PeanutsBuilder\PeanutsBuilder.exe).Length) bytes" | Add-Content $env:GITHUB_STEP_SUMMARY
-          Copy-Item -Force "$env:QT_ROOT_DIR\bin\qml.exe" dist\PeanutsBuilder\PeanutsBuilder.exe
           windeployqt --release --qmldir gui\qml --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime dist\PeanutsBuilder\PeanutsBuilder.exe
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
           # the Visual C++ runtime the program and Qt link, beside them (app-local), so no redistributable has to be installed
@@ -288,7 +285,6 @@ jobs:
           $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 
       - name: Smoke-test the window and capture a screenshot
-        continue-on-error: true  # STAND-IN (reverted next commit): qml.exe without a file is not the window
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
