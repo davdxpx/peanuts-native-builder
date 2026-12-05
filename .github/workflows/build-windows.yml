@@ -31,12 +31,52 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+      - name: Qt 6.8.3, for the window (crates/app)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: ${{ runner.os == 'Windows' && 'win64_msvc2022_64' || 'linux_gcc_64' }}
+          cache: true
+      - name: What Qt needs to link on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libfontconfig1-dev
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: The pages, drawn offscreen
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PEANUTS_BUILDER_DATA: ${{ runner.temp }}/pnb-data
+          USERPROFILE: ${{ runner.temp }}/pnb-home
+        run: |
+          mkdir -p "$USERPROFILE"
+          cargo build -p app
+          cp -r "$QT_ROOT_DIR/bin/"*.dll target/debug/ 2>/dev/null || true
+          PATH="$QT_ROOT_DIR/bin:$PATH" target/debug/PeanutsBuilder --pictures pictures
+          ls pictures
+      - name: The pictures
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-qml-pictures
+          path: pictures
+      - name: The size of the builder with Qt
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release -p app
+          mkdir -p deploy
+          cp target/release/PeanutsBuilder.exe deploy/
+          "$QT_ROOT_DIR/bin/windeployqt.exe" --release --qmldir gui/qml --no-translations --no-system-d3d-compiler --no-opengl-sw deploy/PeanutsBuilder.exe > /dev/null
+          (cd deploy && 7z a -tzip -mx=9 ../deploy.zip . > /dev/null)
+          echo "program: $(du -h target/release/PeanutsBuilder.exe | cut -f1)"
+          echo "deployed folder: $(du -sh deploy | cut -f1)"
+          echo "zip: $(du -h deploy.zip | cut -f1)"
 
   check-upstream:
     runs-on: ubuntu-latest

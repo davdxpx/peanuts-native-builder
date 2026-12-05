@@ -1,0 +1,469 @@
+// Developed by @davdxpx
+#include "window.h"
+
+#include <QtCore/QByteArray>
+#include <QtCore/QDir>
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QFile>
+#include <QtCore/QTimer>
+#include <QtGui/QFont>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QIcon>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtGui/QPixmap>
+#include <QtGui/QClipboard>
+#include <QtGui/QDesktopServices>
+#include <QtGui/QStyleHints>
+#include <QtCore/QStandardPaths>
+#include <QtQml/QQmlApplicationEngine>
+#include <QtQml/QQmlContext>
+#include <QtQuick/QQuickImageProvider>
+#include <QtQuick/QQuickWindow>
+#include <QtSvg/QSvgRenderer>
+
+#include "app/src/qobjects.cxxqt.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <dwmapi.h>
+#endif
+
+namespace {
+
+// A path of absolute M, C and Z commands.
+QPainterPath pathOf(const QString& data)
+{
+    QPainterPath path;
+    QString d = data;
+    d.replace(QLatin1String("Z"), QLatin1String("|Z")).replace(QLatin1String("M"), QLatin1String("|M")).replace(QLatin1String("C"), QLatin1String("|C"));
+    for (const QString& part : d.split(QLatin1Char('|'), Qt::SkipEmptyParts)) {
+        QList<qreal> n;
+        for (const QString& v : part.mid(1).split(QLatin1Char(' '), Qt::SkipEmptyParts))
+            n.append(v.toDouble());
+        if (part.startsWith(QLatin1Char('M')))
+            path.moveTo(n[0], n[1]);
+        else if (part.startsWith(QLatin1Char('C')))
+            path.cubicTo(n[0], n[1], n[2], n[3], n[4], n[5]);
+        else if (part.startsWith(QLatin1Char('Z')))
+            path.closeSubpath();
+    }
+    return path;
+}
+
+const QPointF ZIG[] = { { 54, 18 }, { 57, 27 }, { 51, 36 }, { 57, 45 }, { 52, 54 }, { 57, 63 }, { 51, 72 }, { 56, 81 }, { 54, 92 } };
+
+QImage drawSvg(const QByteArray& data, QSize size)
+{
+    QImage image(size, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    QSvgRenderer(data).render(&p);
+    return image;
+}
+
+QByteArray resource(const QString& path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+// image://icon/<name>/<ink>/<kernel>: an icon of qml/icons, its shell in the ink and its kernel in the kernel colour.
+class Icons : public QQuickImageProvider
+{
+public:
+    Icons() : QQuickImageProvider(QQuickImageProvider::Image) { }
+    QImage requestImage(const QString& id, QSize*, const QSize& requested) override
+    {
+        const QStringList parts = id.split(QLatin1Char('/'));
+        if (parts.size() != 3)
+            return QImage();
+        QString svg = QString::fromUtf8(resource(QStringLiteral(":/qml/icons/%1.svg").arg(parts[0])));
+        svg.replace(QLatin1String("var(--pi-kernel, currentColor)"), QLatin1Char('#') + parts[2]).replace(QLatin1String("currentColor"), QLatin1Char('#') + parts[1]);
+        return drawSvg(svg.toUtf8(), requested.width() > 0 ? requested : QSize(24, 24));
+    }
+};
+
+// image://art/<name>: a drawing of qml/art; image://art/tile/<alpha>: the background's repeating tile of peanuts.
+class Art : public QQuickImageProvider
+{
+public:
+    Art() : QQuickImageProvider(QQuickImageProvider::Image) { }
+    QImage requestImage(const QString& id, QSize*, const QSize& requested) override
+    {
+        const QString name = id.section(QLatin1Char('/'), 0, 0), alpha = id.section(QLatin1Char('/'), 1);
+        if (name != QLatin1String("tile"))
+            return drawSvg(resource(QStringLiteral(":/qml/art/%1.svg").arg(name)), requested.width() > 0 ? requested : QSize(108, 108));
+        const qreal w = 124, h = 192, peanut = 76;  // one step across, two rows down: BananaGrid's STEP_DP and 2 x ROW_DP
+        const qreal scale = requested.width() > 0 ? requested.width() / w : 1.0;
+        QImage image(qRound(w * scale), qRound(h * scale), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QSvgRenderer renderer(resource(QStringLiteral(":/qml/art/peanut.svg")));
+        QPainter p(&image);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.scale(scale, scale);
+        p.setOpacity(alpha.toInt() / 255.0);
+        const qreal half = peanut / 2;
+        // every peanut also as its neighbour tiles draw it, so the edges meet
+        const struct { qreal y, shift, tilt; } rows[] = { { h / 4, w / 2, 28 }, { 3 * h / 4, 0, -8 } };
+        for (const auto& row : rows)
+            for (qreal dx : { -w, 0.0, w })
+                for (qreal dy : { -h, 0.0, h }) {
+                    p.save();
+                    p.translate(row.shift + dx, row.y + dy);
+                    p.rotate(row.tilt);
+                    renderer.render(&p, QRectF(-half, -half, 2 * half, 2 * half));
+                    p.restore();
+                }
+        return image;
+    }
+};
+
+// image://cover/<key>/<radius> and image://shelf/<app>/<number>/<radius>: a game's picture with round corners (the corners in thousandths
+// of its side). Which file a key names is the builder's to say.
+class Covers : public QQuickImageProvider
+{
+public:
+    explicit Covers(bool shelf) : QQuickImageProvider(QQuickImageProvider::Image), m_shelf(shelf) { }
+    QImage requestImage(const QString& id, QSize*, const QSize& requested) override
+    {
+        const int side = qMax(1, requested.width());
+        QImage out(side, side, QImage::Format_ARGB32_Premultiplied);
+        out.fill(Qt::transparent);
+        const QStringList parts = id.split(QLatin1Char('/'));
+        const QString key = m_shelf ? QStringLiteral("shelf:") + parts.value(0) : parts.value(0);
+        const QImage picture(cover_file(key));
+        if (picture.isNull())
+            return out;
+        const qreal radius = side * parts.last().toInt() / 1000.0;
+        QPainterPath path;
+        path.addRoundedRect(QRectF(0, 0, side, side), radius, radius);
+        QPainter p(&out);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(QBrush(picture.scaled(side, side, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)));
+        p.setPen(Qt::NoPen);
+        p.drawPath(path);
+        return out;
+    }
+
+private:
+    bool m_shelf;
+};
+
+// The title bar in the window's own colours (Windows 11; older ones keep theirs).
+void colourTitleBar(QQuickWindow* window, const QColor& background, const QColor& text)
+{
+#ifdef _WIN32
+    if (QGuiApplication::platformName() != QLatin1String("windows"))
+        return;
+    const QColor colours[] = { background, text };
+    const DWORD attributes[] = { 35, 36 };  // DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR
+    for (int i = 0; i < 2; ++i) {
+        const COLORREF value = RGB(colours[i].red(), colours[i].green(), colours[i].blue());
+        DwmSetWindowAttribute(reinterpret_cast<HWND>(window->winId()), attributes[i], &value, sizeof value);
+    }
+#else
+    Q_UNUSED(window) Q_UNUSED(background) Q_UNUSED(text)
+#endif
+}
+
+struct Window
+{
+    QQmlApplicationEngine engine;
+    Backend* backend = nullptr;
+    QQuickWindow* window = nullptr;
+};
+
+// The engine with the builder's objects and the pictures, and Main.qml loaded.
+bool open(Window& w)
+{
+    QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
+    qmlRegisterType<Peanut>("PeanutsBuilder", 1, 0, "Peanut");
+    qmlRegisterType<Ring>("PeanutsBuilder", 1, 0, "Ring");
+    w.backend = new Backend(&w.engine);
+    // the objects backend holds, each with the names 1.2's QML reads
+    Backend* b = w.backend;
+    b->setLog(new Log(b));
+    auto* queue = new BuildQueue(b);
+    queue->setModel(new Entries(queue));
+    b->setUpNext(queue);
+    auto* library = new Library(b);
+    library->setMoves(new Moves(library));
+    b->setLibrary(library);
+    b->setStorage(new Storage(b));
+    auto* updates = new Updates(b);
+    QObject::connect(updates, &Updates::leave, b, &Backend::leaveWanted);
+    b->setUpdates(updates);
+    b->setHub(new Hub(b));
+    b->setWatch(new Watch(b));
+    b->setSaves(new Saves(b));
+    auto* reports = new Reports(b);
+    reports->setLive(new LiveLines(reports));
+    b->setReports(reports);
+    b->setWatched(new Watched(b));
+    b->setSetup(new Setup(b));
+    QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, b, [b] { look_again(*b); });
+    w.engine.addImageProvider(QStringLiteral("icon"), new Icons);
+    w.engine.addImageProvider(QStringLiteral("art"), new Art);
+    w.engine.addImageProvider(QStringLiteral("cover"), new Covers(false));
+    w.engine.addImageProvider(QStringLiteral("shelf"), new Covers(true));
+    w.engine.rootContext()->setContextProperty(QStringLiteral("backend"), w.backend);
+    w.engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
+    if (w.engine.rootObjects().isEmpty())
+        return false;
+    w.window = qobject_cast<QQuickWindow*>(w.engine.rootObjects().first());
+    return w.window != nullptr;
+}
+
+void makeApp(QGuiApplication& app)
+{
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("Peanuts Native Builder"));
+    QFont::insertSubstitution(QStringLiteral("Segoe UI Variable Display"), QStringLiteral("Segoe UI"));  // Windows 10
+    QFont::insertSubstitution(QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI"));
+    QFont::insertSubstitution(QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas"));
+    QIcon icon;
+    for (int side : { 16, 20, 24, 32, 40, 48, 64, 256 }) {
+        const QString art = side <= 24 ? QStringLiteral("icon-small") : QStringLiteral("icon");  // the badge is not readable below 32
+        icon.addPixmap(QPixmap::fromImage(drawSvg(resource(QStringLiteral(":/qml/art/%1.svg").arg(art)), QSize(side, side))));
+    }
+    app.setWindowIcon(icon);
+}
+
+}  // namespace
+
+// ---- What C++ does for the Rust side ----
+
+bool system_dark()
+{
+    return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+}
+
+void set_color_scheme(int scheme)
+{
+    QGuiApplication::styleHints()->setColorScheme(scheme == 1 ? Qt::ColorScheme::Light : scheme == 2 ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
+}
+
+bool system_animations()
+{
+#ifdef _WIN32
+    BOOL on = TRUE;
+    SystemParametersInfoW(0x1042, 0, &on, 0);  // SPI_GETCLIENTAREAANIMATION
+    return on != FALSE;
+#else
+    return true;
+#endif
+}
+
+void open_url(const QString& url)
+{
+    QDesktopServices::openUrl(url.contains(QLatin1String("://")) ? QUrl(url) : QUrl::fromLocalFile(url));
+}
+
+QString downloads_folder()
+{
+    return QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
+}
+
+void copy_text(const QString& text)
+{
+    QGuiApplication::clipboard()->setText(text);
+}
+
+// ---- Peanut ----
+
+Peanut::Peanut(QQuickItem* parent) : QQuickPaintedItem(parent)
+{
+    setAntialiasing(true);
+    m_shell = pathOf(QStringLiteral("M54 20C65 20 71 29 69 39C68 46 62 50 58 54C62 58 69 62 70 71C72 82 65 90 54 90C43 90 36 82 38 71"
+                                    "C39 62 46 58 50 54C46 50 40 46 39 39C37 29 43 20 54 20Z"));
+    m_shade = pathOf(QStringLiteral("M58 54C62 58 69 62 70 71C72 82 65 90 54 90C49 90 45 88 42 85C50 85 59 80 61 70C63 62 60 56 58 54Z"));
+    m_left.moveTo(0, 0);
+    m_right.moveTo(108, 0);
+    for (const QPointF& z : ZIG) {
+        m_left.lineTo(z);
+        m_right.lineTo(z);
+    }
+    m_left.lineTo(0, 108);
+    m_right.lineTo(108, 108);
+    m_left.closeSubpath();
+    m_right.closeSubpath();
+}
+
+void Peanut::setOpen(qreal value)
+{
+    value = qBound(0.0, value, 1.0);
+    if (value != m_open) {
+        m_open = value;
+        Q_EMIT openChanged();
+        update();
+    }
+}
+
+void Peanut::paint(QPainter* p)
+{
+    const qreal side = qMin(width(), height());
+    p->setRenderHint(QPainter::Antialiasing);
+    p->translate(width() / 2, height() / 2);
+    p->scale(side / 108 * 1.16, side / 108 * 1.16);  // the shell is 70 of the 108 units high
+    p->translate(-54, -55);
+    const qreal crack = qMin(1.0, m_open / 0.4), swing = qMax(0.0, (m_open - 0.4) / 0.6);
+    const qreal angle = 30 * swing * swing * (3 - 2 * swing);
+    if (swing <= 0) {
+        shell(p);  // still closed: one shell, so no hairline shows between two clipped halves
+    } else {
+        p->save();
+        p->setOpacity(p->opacity() * qMin(1.0, swing * 2));
+        const QRectF kernels[2][2] = { { { 45, 27, 18, 24 }, { 49, 30, 5, 10 } }, { { 44, 58, 20, 26 }, { 48, 62, 6, 11 } } };
+        for (const auto& k : kernels) {
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(0xB5, 0x53, 0x2A));
+            p->drawEllipse(k[0]);
+            p->setBrush(QColor(0xD9, 0x82, 0x5A));
+            p->drawEllipse(k[1]);
+        }
+        p->restore();
+        const std::pair<const QPainterPath*, qreal> halves[] = { { &m_left, -angle }, { &m_right, angle } };
+        for (const auto& [half, turn] : halves) {
+            p->save();
+            p->translate(54, 90);
+            p->rotate(turn);
+            p->translate(-54, -90);
+            p->setClipPath(*half);
+            shell(p);
+            p->restore();
+        }
+    }
+    if (crack > 0 && swing < 1) {
+        p->save();
+        p->setClipPath(m_shell);
+        p->setOpacity(p->opacity() * (1 - swing));
+        p->setPen(QPen(QColor(0x5E, 0x3A, 0x17), 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p->setBrush(Qt::NoBrush);
+        p->drawPath(seam(18 + (92 - 18) * crack));
+        p->restore();
+    }
+}
+
+QPainterPath Peanut::seam(qreal end) const
+{
+    QPainterPath seam(ZIG[0]);
+    for (size_t i = 1; i < std::size(ZIG); ++i) {
+        const QPointF a = ZIG[i - 1], b = ZIG[i];
+        if (b.y() > end) {
+            const qreal f = (end - a.y()) / (b.y() - a.y());
+            seam.lineTo(a.x() + (b.x() - a.x()) * f, end);
+            break;
+        }
+        seam.lineTo(b);
+    }
+    return seam;
+}
+
+void Peanut::shell(QPainter* p) const
+{
+    p->setPen(Qt::NoPen);
+    p->setBrush(QColor(0xD9, 0xA0, 0x66));
+    p->drawPath(m_shell);
+    p->setBrush(QColor(0xC0, 0x8A, 0x52));
+    p->drawPath(m_shade);
+    p->setPen(QPen(QColor(0x8C, 0x5A, 0x2B), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p->setBrush(Qt::NoBrush);
+    p->drawPath(m_shell);
+    p->setPen(Qt::NoPen);
+    p->setBrush(QColor(0x8C, 0x5A, 0x2B));
+    for (const QRectF& r : { QRectF(48, 27.2, 4.4, 5.6), QRectF(60, 30.7, 3.6, 4.6), QRectF(46, 65.7, 3.6, 4.6), QRectF(59, 72.2, 4.4, 5.6) })
+        p->drawEllipse(r);
+}
+
+// ---- Ring ----
+
+Ring::Ring(QQuickItem* parent) : QQuickPaintedItem(parent)
+{
+    setAntialiasing(true);
+    connect(this, &Ring::changed, this, [this] { update(); });
+}
+
+void Ring::paint(QPainter* p)
+{
+    const qreal inset = m_thickness / 2 + 0.5;
+    const QRectF box(inset, inset, width() - 2 * inset, height() - 2 * inset);
+    p->setRenderHint(QPainter::Antialiasing);
+    p->setPen(QPen(m_track, m_thickness));
+    p->drawEllipse(box);
+    p->setPen(QPen(m_colour, m_thickness, Qt::SolidLine, Qt::RoundCap));
+    p->drawArc(box, 90 * 16, int(-m_span * 16));
+}
+
+// ---- The window ----
+
+int run_window()
+{
+    int argc = 1;
+    char name[] = "PeanutsBuilder";
+    char* argv[] = { name, nullptr };
+    qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+#ifdef _WIN32
+    SetCurrentProcessExplicitAppUserModelID(L"Peanuts.NativeBuilder");
+#endif
+    QGuiApplication app(argc, argv);
+    makeApp(app);
+    Window w;
+    if (!open(w))
+        return 1;
+    QQuickWindow* window = w.window;
+    Backend* backend = w.backend;
+    auto titleBar = [window, backend] {
+        colourTitleBar(window, window->color(), QColor(backend->property("dark").toBool() ? 0xFFF1D2 : 0x3B2A1A));
+    };
+    titleBar();
+    QObject::connect(window, &QQuickWindow::colorChanged, window, titleBar);
+    QObject::connect(backend, &Backend::finished, window, [window] { QGuiApplication::alert(window, 0); });
+    window_ready(*backend);
+    // what the builder's threads did, taken in every 80 ms (as 1.2)
+    auto* drainer = new QTimer(backend);
+    drainer->setInterval(80);
+    QObject::connect(drainer, &QTimer::timeout, backend, [backend] { drain(*backend); });
+    drainer->start();
+    QObject::connect(backend, &Backend::leaveWanted, window, &QWindow::close);
+    const int code = app.exec();
+    window_closed(*backend);
+    return code;
+}
+
+int draw_pictures(const QString& folder)
+{
+    int argc = 1;
+    char name[] = "PeanutsBuilder";
+    char* argv[] = { name, nullptr };
+    qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+    QGuiApplication app(argc, argv);
+    makeApp(app);
+    Window w;
+    if (!open(w))
+        return 1;
+    window_ready(*w.backend);
+    drain(*w.backend);
+    QDir().mkpath(folder);
+    auto settle = [](int ms) {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < ms)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    };
+    const QStringList pages = picture_pages();
+    for (const QString& theme : { QStringLiteral("Light"), QStringLiteral("Dark") }) {
+        QMetaObject::invokeMethod(w.backend, "setPref", Q_ARG(QString, QStringLiteral("theme")), Q_ARG(QVariant, theme));
+        for (const QString& page : pages) {
+            w.window->setProperty("page", page);
+            for (const QSize size : { QSize(1440, 900), QSize(900, 860) }) {
+                w.window->resize(size);
+                settle(700);
+                const QString file = QStringLiteral("%1/builder-%2%3%4.png").arg(folder, page, theme == QLatin1String("Dark") ? QStringLiteral("-dark") : QString(),
+                                                                                  size.width() == 900 ? QStringLiteral("-900") : QString());
+                w.window->grabWindow().save(file);
+            }
+        }
+    }
+    return 0;
+}
