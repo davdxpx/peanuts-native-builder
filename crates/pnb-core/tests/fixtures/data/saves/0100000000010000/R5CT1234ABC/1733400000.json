@@ -1,0 +1,30 @@
+{
+ "title_id": "0100000000010000",
+ "serial": "R5CT1234ABC",
+ "package": "dev.peanuts.native",
+ "made": 1733400000.75,
+ "changed": 1733399000,
+ "why": "",
+ "files": {
+  "0100000000010000/save.bin": {
+   "sha256": "abababababababababababababababababababababababababababababababab",
+   "size": 4096,
+   "time": 1733399000
+  },
+  "0100000000010000_device/\u00d6.dat": {
+   "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+   "size": 0,
+   "time": 1733390000
+  }
+ },
+ "future": {
+  "from": "a newer builder",
+  "list": [
+   1,
+   2.5,
+   null,
+   true
+  ],
+  "\u00fc": "\u00f6"
+ }
+}

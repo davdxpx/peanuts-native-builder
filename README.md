@@ -116,6 +116,19 @@ env\python.exe gui\peanuts_gui_win.py
 env\python.exe -m unittest discover -s tests -v
 ```
 
+### Rust
+
+1.3 moves the builder to Rust ([docs/plan/rust.md](docs/plan/rust.md)). The Cargo workspace is at the repository root, one crate per job in `crates/`; `pnb-core` holds the data folder, the versions and the files the builder keeps. With Rust stable installed ([rustup](https://rustup.rs)):
+
+```bat
+cargo build
+cargo test
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+```
+
+The tests of `pnb-core` read files the Python builder wrote, in `crates/pnb-core/tests/fixtures/`. After a change to what the Python builder writes, run `python crates/pnb-core/tests/fixtures/make_fixtures.py` with PySide6 installed to write them again.
+
 ## Roadmap
 
 1.3 brings a much smaller download, with the game data the builder needs fetched only when a game needs it. What is

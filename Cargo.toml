@@ -1,0 +1,15 @@
+# Developed by @davdxpx
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "1.3.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+# preserve_order: a file written back keeps its keys in the order it had
+serde_json = { version = "1", features = ["preserve_order"] }

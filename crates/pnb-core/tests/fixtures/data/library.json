@@ -1,0 +1,61 @@
+{
+  "packs": [
+    {
+      "app": "0100000000010000",
+      "name": "S\u00fcper Game \u2122",
+      "version": "1.2.0",
+      "kind": "files",
+      "inputs": [
+        "D:\\Games\\game.nsp",
+        "D:\\Games\\update.nsp"
+      ],
+      "pack": "D:\\Packs\\0100000000010000-work\\android-pack",
+      "game": "D:\\Packs\\0100000000010000.nup",
+      "options": {
+        "anyVersion": false,
+        "jobs": 4
+      },
+      "took": 812.5,
+      "finished": "2026-11-30T21:04:11",
+      "builder": "1.2.1",
+      "peanuts": "0.1.12",
+      "dlc": 2,
+      "id": "5f0c6a1e2b7d4c3a9e8f1a2b3c4d5e6f",
+      "profile": "ab12cd34",
+      "size": null,
+      "stamp": null,
+      "future": {
+        "from": "a newer builder",
+        "list": [
+          1,
+          2.5,
+          null,
+          true
+        ],
+        "\u00fc": "\u00f6"
+      }
+    },
+    {
+      "app": "0100F2C0115B6000",
+      "name": "Second",
+      "version": "v131072",
+      "kind": "dump",
+      "inputs": [],
+      "pack": "E:\\x\\android-pack",
+      "game": "",
+      "options": {},
+      "took": null,
+      "finished": "",
+      "builder": "1.0.0",
+      "peanuts": "0.1.11",
+      "dlc": 0,
+      "id": "0a",
+      "profile": "",
+      "size": 123456789012,
+      "stamp": [
+        1733000000.25,
+        17
+      ]
+    }
+  ]
+}
