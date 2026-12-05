@@ -447,6 +447,12 @@ pub struct LogRust {
     pub lines: Vec<(String, String)>,
 }
 
+#[derive(Default)]
+pub struct LiveLinesRust {
+    count: i32,
+    pub lines: Vec<(String, String)>,
+}
+
 fn log_data(lines: &[(String, String)], index: &QModelIndex, role: i32) -> QVariant {
     match (lines.get(index.row() as usize), role - USER_ROLE) {
         (Some((line, _)), 1) => QVariant::from(&qs(line)),

@@ -198,7 +198,7 @@ pub mod qobject {
         #[qobject]
         #[base = QAbstractListModel]
         #[qproperty(i32, count)]
-        type LiveLines = super::LogRust;
+        type LiveLines = super::LiveLinesRust;
 
         #[cxx_override]
         #[cxx_name = "rowCount"]
@@ -512,7 +512,7 @@ pub mod qobject {
 }
 
 use crate::window::{
-    BackendRust, BuildQueueRust, EntriesRust, HubRust, LibraryRust, LogRust, MovesRust,
-    ReportsRust, SavesRust, SetupRust, StorageRust, UpdatesRust, WatchRust, WatchedRust,
+    BackendRust, BuildQueueRust, EntriesRust, HubRust, LibraryRust, LiveLinesRust, LogRust,
+    MovesRust, ReportsRust, SavesRust, SetupRust, StorageRust, UpdatesRust, WatchRust, WatchedRust,
 };
 use crate::window::{cover_file, drain, look_again, picture_pages, window_closed, window_ready};
