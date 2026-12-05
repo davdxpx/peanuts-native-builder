@@ -34,12 +34,12 @@ A Cargo workspace at the repository root replaces the Python in `gui/`; the QML 
 
 | Crate | Job |
 |---|---|
-| `pnb-core` | data folder, versions, settings, the library, the task list, storage |
-| `pnb-adb` | the adb server's protocol and the app's control interface, never the adb program |
-| `pnb-devices` | the hub, inventory, copies, saves, problem reports, set up, the PC link |
-| `pnb-kits` | the packer kit and the build kits: fetch, check, place, remove |
-| `pnb-build` | reading game files with the importer, builds through the packer kit, watched folders |
-| `pnb-app` | the program: it loads the Qt Quick window of `gui/qml` through cxx-qt and gives it the objects 1.2's Python gave it, so the look, `Look.qml` and the motion stay as they are |
+| `base` | data folder, versions, settings, the library, the task list, storage |
+| `adb` | the adb server's protocol and the app's control interface, never the adb program |
+| `devices` | the hub, inventory, copies, saves, problem reports, set up, the PC link |
+| `kits` | the packer kit and the build kits: fetch, check, place, remove |
+| `build` | reading game files with the importer, builds through the packer kit, watched folders |
+| `app` | the program: it loads the Qt Quick window of `gui/qml` through cxx-qt and gives it the objects 1.2's Python gave it, so the look, `Look.qml` and the motion stay as they are |
 
 ## Nothing is lost on the way
 
@@ -49,12 +49,12 @@ A Cargo workspace at the repository root replaces the Python in `gui/`; the QML 
 
 ## Order of landing
 
-1. **Foundation:** the workspace, `pnb-core`, the data folder read as 1.2 writes it, CI building and testing the Rust program, and the release workflow writing the new file names.
+1. **Foundation:** the workspace, `base`, the data folder read as 1.2 writes it, CI building and testing the Rust program, and the release workflow writing the new file names.
 2. Then four changes side by side, each with its tests:
-   - `pnb-adb` with `pnb-devices`;
-   - `pnb-kits`;
-   - `pnb-build`;
-   - `pnb-app`.
+   - `adb` with `devices`;
+   - `kits`;
+   - `build`;
+   - `app`.
 3. **The switch:** the release that ships the Rust builder, the packer kit and the move from 1.2. The Python files of `gui/` and their tests leave the repository with it; `gui/qml` stays.
 
 ## Not in 1.3

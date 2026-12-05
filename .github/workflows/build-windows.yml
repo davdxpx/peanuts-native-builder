@@ -166,15 +166,16 @@ jobs:
           $ErrorActionPreference = 'Stop'
           rustup toolchain install stable --profile minimal
           rustup default stable
-          cargo build --release --locked -p pnb-app --message-format=json-render-diagnostics > build.jsonl
+          cargo build --release --locked -p app --message-format=json-render-diagnostics > build.jsonl
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-          # the program of pnb-app, whatever its target is called
+          # the bin target of crates/app, whatever it is called
+          $manifest = (Resolve-Path crates\app\Cargo.toml).Path
           $exe = Get-Content build.jsonl | ForEach-Object { $_ | ConvertFrom-Json } |
-            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -ne 'build-script-build' -and $_.executable -and $_.package_id -match 'pnb-app' } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.kind -contains 'bin' -and $_.executable -and $_.manifest_path -eq $manifest } |
             Select-Object -Last 1 -ExpandProperty executable
-          if (-not $exe) { throw "pnb-app built no program" }
+          if (-not $exe) { throw "crates/app built no program" }
           Copy-Item -Force $exe dist\PeanutsBuilder\PeanutsBuilder.exe
-          # the version this build gets; pnb_core::builder_version() reads it beside the program
+          # the version this build gets; base::builder_version() reads it beside the program
           Set-Content -NoNewline -Encoding ascii dist\PeanutsBuilder\VERSION "${{ needs.check-upstream.outputs.builder_version }}"
 
       - name: Deploy the Qt runtime beside it

@@ -109,12 +109,12 @@ at the repository root, one crate per job in `crates/`:
 
 | Path | What it is |
 |---|---|
-| `crates/pnb-core` | The data folder, the versions, the settings and the files the builder keeps. |
-| `crates/pnb-adb` | The adb server's protocol and the app's control interface. |
-| `crates/pnb-devices` | Devices, copies, saves, problem reports, set up and the PC link. |
-| `crates/pnb-kits` | The packer kit and the build kits. |
-| `crates/pnb-build` | Reading game files, builds through the packer kit, watched folders. |
-| `crates/pnb-app` | The program: it drives the window in `gui/qml` through cxx-qt. |
+| `crates/base` | The data folder, the versions, the settings and the files the builder keeps. |
+| `crates/adb` | The adb server's protocol and the app's control interface. |
+| `crates/devices` | Devices, copies, saves, problem reports, set up and the PC link. |
+| `crates/kits` | The packer kit and the build kits. |
+| `crates/build` | Reading game files, builds through the packer kit, watched folders. |
+| `crates/app` | The program: it drives the window in `gui/qml` through cxx-qt. |
 | `gui/qml/` | What the window draws. `Look.qml` has the colours, type and motion. |
 | `tests/` | The tests of the release scripts in `.github/scripts`. |
 
@@ -127,7 +127,7 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-The tests of `pnb-core` and `pnb-devices` read files the 1.2 Python builder wrote, kept in their `tests/fixtures/`.
+The tests of `base` and `devices` read files the 1.2 Python builder wrote, kept in their `tests/fixtures/`.
 
 ## Roadmap
 

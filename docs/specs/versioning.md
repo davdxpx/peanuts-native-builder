@@ -16,7 +16,7 @@ CI works out the version of a release:
 1. If no release `v<VERSION>` exists yet, the release is `VERSION`.
 2. Otherwise (a new Peanuts Native base and no new `VERSION` committed), it is the highest existing `v<MAJOR>.<MINOR>.x` with PATCH one higher.
 
-CI writes the result into the bundle's own `VERSION` (`dist/PeanutsBuilder/VERSION`), which `pnb_core::builder_version()` reads beside the program. The repository's `VERSION` is not changed by CI.
+CI writes the result into the bundle's own `VERSION` (`dist/PeanutsBuilder/VERSION`), which `base::builder_version()` reads beside the program. The repository's `VERSION` is not changed by CI.
 
 ## When CI builds, and how a release is published
 
