@@ -138,6 +138,16 @@ Column {
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 4
+                        Push {
+                            visible: row.entry.state === "skipped" && row.entry.reason === "This version is not supported yet" && !!row.entry.game && row.entry.game.kind === "files"
+                            text: "Add update or DLC"
+                            kind: "tonal"
+                            pic: "add"
+                            implicitHeight: 38
+                            enabled: list.idle
+                            anchors.verticalCenter: parent.verticalCenter
+                            onClicked: queue.addTo(row.entry.id)
+                        }
                         Repeater {
                             model: row.waits ? [["Move up", "chevron-down", 180], ["Move down", "chevron-down", 0], ["Remove", "close", 0]]
                                  : row.device && row.entry.state === "running" ? [["Stop", "close", 0]] : []

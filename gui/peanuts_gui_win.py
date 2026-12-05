@@ -366,17 +366,66 @@ def phone_only_reason(repo_dir: Path, app: str) -> str:
     return "Its shaders are packed in a way only the device can read." if oodle else ""
 
 
+def update_title(app: str) -> str:
+    """The title ID of a game's updates: its base title ID with 800 as its last three hex digits."""
+    return app[:-3].upper() + "800" if len(app) == 16 else ""
+
+
 def support(repo_dir: Path, app: str, version: int | None) -> dict:
-    """Whether this version of a game can be built here: ready, version, profile or phone (version None: not known)."""
+    """Whether this version of a game can be built here: ready, version, profile or phone (version None: not known). For version,
+    wanted is the update the profile wants (its newest) and needs says so; both are empty otherwise."""
     builds = profile_builds(repo_dir, app)
     supported = ", ".join(builds.values())
     if not builds:
-        return {"support": "profile", "supported": ""}
+        return {"support": "profile", "supported": "", "wanted": {}, "needs": ""}
     if phone_only_reason(repo_dir, app):
-        return {"support": "phone", "supported": supported}
+        return {"support": "phone", "supported": supported, "wanted": {}, "needs": ""}
     if version is not None and version not in builds:
-        return {"support": "version", "supported": supported}
-    return {"support": "ready", "supported": supported}
+        return {"support": "version", "supported": supported, **wanted_update(builds, app, version)}
+    return {"support": "ready", "supported": supported, "wanted": {}, "needs": ""}
+
+
+def wanted_update(builds: dict[int, str], app: str, version: int) -> dict:
+    """The update a profile wants for a version it does not support, in words: its newest update; when it supports only the base
+    game, the update in the files is too much."""
+    newest = max((v for v in builds if v > 0), default=None)
+    if newest is None:
+        return {"wanted": {}, "needs": f"Only the base game {builds[min(builds)]} is supported. Remove the update from the game's files."}
+    label = builds[newest]
+    return {
+        "wanted": {"version": newest, "label": label, "title": update_title(app)},
+        "needs": f"Needs update {label} (v{newest})." + (f" The files have a newer one, v{version}." if version > newest else ""),
+    }
+
+
+def game_parts(titles: list[dict], app: str, builds: dict[int, str]) -> tuple[list[dict], str]:
+    """What is in each file of a game, base first, then updates, then DLC: [{file, name, words, base}], and all of it in one line
+    (Base v0 · Update 1.2.0 · 2 DLC)."""
+    by: dict[str, list[dict]] = {}
+    for t in titles:
+        if t["app"] == app:
+            by.setdefault(t["file"], []).append(t)
+    parts = []
+    for file, own in by.items():
+        bases = [t for t in own if t["kind"] == "base"]
+        ups = sorted({t["version"] for t in own if t["kind"] == "update"})
+        dlc = len({t["title"] for t in own if t["kind"] not in ("base", "update")})
+        words = [f"Base v{bases[0]['version']}"] if bases else []
+        words += [f"Update {builds.get(v, f'v{v}')}" for v in ups]
+        if dlc:
+            words.append(f"{dlc} DLC" if dlc > 1 else "DLC")
+        order = 0 if bases else 1 if ups else 2
+        parts.append({"file": file, "name": Path(file).name, "words": " · ".join(words), "base": bool(bases), "order": order})
+    parts.sort(key=lambda x: x["order"])
+    base = next((t for t in titles if t["app"] == app and t["kind"] == "base"), None)
+    ups = sorted({t["version"] for t in titles if t["app"] == app and t["kind"] == "update"})
+    dlc = len({t["title"] for t in titles if t["app"] == app and t["kind"] not in ("base", "update")})
+    line = [f"Base v{base['version']}"] if base else []
+    if ups:
+        line.append(("Update " if len(ups) == 1 else "Updates ") + ", ".join(builds.get(v, f"v{v}") for v in ups))
+    if dlc:
+        line.append(f"{dlc} DLC")
+    return [{k: v for k, v in x.items() if k != "order"} for x in parts], " · ".join(line)
 
 
 def describe_game(repo_dir: Path, titles: list[dict]) -> dict:
@@ -394,6 +443,7 @@ def describe_game(repo_dir: Path, titles: list[dict]) -> dict:
     newest = max(updates, default=0)
     builds = profile_builds(repo_dir, app)
     own = [t for t in titles if t["app"] == app and (t["kind"] != "update" or t["version"] == newest)]
+    parts, contents = game_parts(titles, app, builds)
     return {
         "problem": "",
         "app": app,
@@ -405,6 +455,8 @@ def describe_game(repo_dir: Path, titles: list[dict]) -> dict:
         "dlc": len({t["title"] for t in titles if t["kind"] not in ("base", "update") and t["app"] == app}),
         "size": sum(t["size"] for t in own),
         "unpack": sum(t["unpack"] for t in own),
+        "parts": parts,
+        "contents": contents,
         **support(repo_dir, app, newest),
     }
 

@@ -34,7 +34,7 @@ The nightly run reads the base of the latest builder release from its `release.j
 ## What a release carries
 
 - Title: `Peanuts Native Builder <builder>`. The Peanuts Native version it is based on is the text's first line.
-- Files, with unchanged names: `PeanutsBuilder-Setup.exe`, `PeanutsBuilder-Windows-Portable.zip`, and a new small `release.json`:
+- Files: `PeanutsBuilder-Setup-<builder>.exe`, `PeanutsBuilder-Windows-Portable-<builder>.zip` (up to 1.2.1 without the version), and a small `release.json`:
 
 ```json
 {
@@ -42,8 +42,8 @@ The nightly run reads the base of the latest builder release from its `release.j
   "peanuts": "0.1.12",
   "upstream": "abd711af",
   "files": {
-    "PeanutsBuilder-Setup.exe": "<sha256, lower-case hex>",
-    "PeanutsBuilder-Windows-Portable.zip": "<sha256, lower-case hex>"
+    "PeanutsBuilder-Setup-<builder>.exe": "<sha256, lower-case hex>",
+    "PeanutsBuilder-Windows-Portable-<builder>.zip": "<sha256, lower-case hex>"
   },
   "peanuts_apk": {
     "name": "PeanutsNative-0.1.12.apk",

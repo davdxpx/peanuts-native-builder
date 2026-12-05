@@ -13,7 +13,7 @@ spec.loader.exec_module(publish)
 
 def artifact(folder: Path, notes: str = "**Peanuts Native Builder 1.1.0**\n\n```text\nab  x\n```\n", tag: str = "v1.1.0") -> Path:
     files = {}
-    for name in publish.FILES:
+    for name in publish.files("1.1.0"):
         (folder / name).write_bytes(name.encode() * 100)
         files[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
     (folder / "release.json").write_text(json.dumps({"builder": "1.1.0", "peanuts": "0.1.11", "upstream": "abd711af", "files": files}), encoding="utf-8")
@@ -29,14 +29,14 @@ class PublishReleaseTests(unittest.TestCase):
 
     def test_good_files_give_the_gh_command(self) -> None:
         meta, info = publish.check_files(artifact(self.dir))
-        cmd = publish.create_command(self.dir, meta)
+        cmd = publish.create_command(self.dir, meta, info)
         self.assertEqual(cmd[:6], ["release", "create", "v1.1.0", "--target", "c" * 40, "--title"])
-        self.assertEqual([Path(c).name for c in cmd[-3:]], [*publish.FILES, "release.json"])
+        self.assertEqual([Path(c).name for c in cmd[-3:]], [*publish.files("1.1.0"), "release.json"])
         self.assertEqual(info["peanuts"], "0.1.11")
 
     def test_a_changed_file_is_refused(self) -> None:
         artifact(self.dir)
-        (self.dir / publish.FILES[0]).write_bytes(b"changed")
+        (self.dir / publish.files("1.1.0")[0]).write_bytes(b"changed")
         with self.assertRaisesRegex(publish.Refused, "does not match"):
             publish.check_files(self.dir)
 

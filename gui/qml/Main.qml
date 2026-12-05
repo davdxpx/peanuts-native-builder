@@ -61,6 +61,7 @@ Window {
         anchors.bottom: parent.bottom
 
         BuildPage {
+            objectName: "build"
             anchors.fill: parent
             shown: window.page === "build"
             onFilesWanted: files.open()
@@ -137,6 +138,7 @@ Window {
         target: backend
         function onToast(text) { noteText.text = text; note.opacity = 1; noteTimer.restart() }
         function onFinished() { if (backend.state === "done" || backend.state === "failed") note.opacity = 0 }
+        function onMoreWanted() { window.page = "build"; more.open() }
     }
 
     // ---- A device came ----
@@ -221,6 +223,14 @@ Window {
         fileMode: FileDialog.OpenFiles
         nameFilters: ["Game files (*.nsp *.xci *.nsz *.xcz *.nup)", "All files (*)"]
         onAccepted: backend.addFiles(selectedFiles)
+    }
+    FileDialog {
+        id: more
+        title: "Choose the update or DLC of " + (backend.game.name || "the game")
+        fileMode: FileDialog.OpenFiles
+        nameFilters: ["Game files (*.nsp *.xci *.nsz *.xcz)", "All files (*)"]
+        currentFolder: backend.game.baseFolder || ""
+        onAccepted: backend.addMore(selectedFiles)
     }
     FolderDialog { id: folder; title: "Choose a folder with game files, or a dump folder"; onAccepted: backend.addFiles([selectedFolder]) }
     FileDialog { id: keys; title: "Choose prod.keys"; nameFilters: ["Keys (*.keys)", "All files (*)"]; onAccepted: backend.chooseKeys(selectedFile) }

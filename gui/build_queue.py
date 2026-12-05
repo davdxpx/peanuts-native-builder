@@ -388,6 +388,19 @@ class BuildQueue(QObject):
             b._set("game", {})
         b._set("state", state)
 
+    @Slot(str)
+    def addTo(self, ident: str) -> None:
+        """Add update or DLC on a game the list skipped for its version: the game goes back to the Build page and the picker opens."""
+        entry = self.entries.get(ident)
+        if not entry or entry["state"] != "skipped" or (entry.get("game") or {}).get("kind") != "files":
+            return
+        self.openEntry(ident)
+        if self.b._state == "ready":
+            self.entries.take(ident)
+            self.pictures.pop(ident, None)
+            self._changed()
+            self.b.moreWanted.emit()
+
     def _show_game(self, entry: dict) -> None:
         b = self.b
         b._read_number += 1  # a read of the Build page that still runs is not shown over it

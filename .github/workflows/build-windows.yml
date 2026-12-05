@@ -237,10 +237,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Compress-Archive -Path dist\PeanutsBuilder\* -DestinationPath dist\PeanutsBuilder-Windows-Portable.zip -Force
+          Compress-Archive -Path dist\PeanutsBuilder\* -DestinationPath dist\PeanutsBuilder-Windows-Portable-${{ needs.check-upstream.outputs.builder_version }}.zip -Force
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (Test-Path $iscc) {
-            & $iscc "/DMyAppVersion=${{ needs.check-upstream.outputs.builder_version }}" installer\PeanutsBuilder.iss
+            & $iscc "/DMyAppVersion=${{ needs.check-upstream.outputs.builder_version }}" "/FPeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}" installer\PeanutsBuilder.iss
             if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           }
 
@@ -272,7 +272,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $files = Get-ChildItem dist\PeanutsBuilder-Windows-Portable.zip, dist\PeanutsBuilder-Setup.exe
+          $files = Get-ChildItem dist\PeanutsBuilder-Windows-Portable-${{ needs.check-upstream.outputs.builder_version }}.zip, dist\PeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}.exe  # the version in the names: self-update takes them since 1.2.1
           $hashes = [ordered]@{}
           foreach ($f in $files) { $hashes[$f.Name] = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower() }
           $sums = $hashes.Keys | ForEach-Object { "$($hashes[$_])  $_" }
@@ -315,8 +315,8 @@ jobs:
         with:
           name: release-${{ needs.check-upstream.outputs.builder_version }}
           path: |
-            dist/PeanutsBuilder-Windows-Portable.zip
-            dist/PeanutsBuilder-Setup.exe
+            dist/PeanutsBuilder-Windows-Portable-${{ needs.check-upstream.outputs.builder_version }}.zip
+            dist/PeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}.exe
             dist/release.json
             dist/release-notes.md
             dist/release-meta.json

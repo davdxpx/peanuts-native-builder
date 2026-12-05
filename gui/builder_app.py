@@ -52,6 +52,79 @@ def title_id(name: str) -> str:
     return m.group(1).upper() if m else ""
 
 
+def same_file(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
+# ---- Add update or DLC ----
+
+WHERE = {"folder": "next to it", "watched": "in a watched folder", "library": "in the library's files"}
+
+
+def judge_added(read: dict[str, list[dict]], paths: list[str], game: dict) -> tuple[list[str], list[str]]:
+    """Which picked files join the game: (the files, why each other one does not). read: the probe's titles of each file."""
+    ok, refused = [], []
+    app, name = game.get("app", ""), game.get("name") or "this game"
+    for p in paths:
+        titles, file = read.get(p, []), Path(p).name
+        other = next((t for t in titles if t["app"] != app), None)
+        if not titles:
+            refused.append(f"{file} could not be read. Check that it is complete and that prod.keys fits it.")
+        elif other:
+            refused.append(f"{file} belongs to {other['name'] or other['app']}, not to {name}.")
+        elif any(t["kind"] == "base" for t in titles):
+            refused.append(f"{file} is the base game, not an update or DLC of {name}.")
+        else:
+            ok.append(p)
+    return ok, refused
+
+
+def update_candidates(game: dict, inputs: list[str], watched_files: dict, records: list[dict]) -> list[tuple[str, str]]:
+    """Files that may be the update a game needs, with where they are (folder, watched, library): files next to the base file
+    whose name has the update's or the base's title ID, the watched folders' files of the game, and the library's files of the
+    game. Only names and what is recorded are looked at here; nothing is read."""
+    app = (game.get("app") or "").upper()
+    names = (app.lower(), core.update_title(app).lower())
+    have = {same_file(p) for p in inputs}
+    found: dict[str, tuple[str, str]] = {}
+
+    def take(path: str, where: str) -> None:
+        k = same_file(path)
+        if k not in have and k not in found and Path(path).suffix.lower() in core.IMPORT_EXTS and Path(path).is_file():
+            found[k] = (path, where)
+
+    named = lambda n: any(x and x in n.lower() for x in names)  # noqa: E731
+    try:
+        for e in os.scandir(Path(game.get("baseFile", "")).parent):
+            if named(e.name):
+                take(e.path, "folder")
+    except OSError:
+        pass  # the folder is gone, or a drive that is not there now
+    for path, f in watched_files.items():
+        if (f.get("app") or "").upper() == app and f.get("kind") == "update" or named(Path(path).name):
+            take(path, "watched")
+    for r in records:
+        if (r.get("app") or "").upper() == app:
+            for path in r.get("inputs") or []:
+                take(path, "library")
+    return list(found.values())
+
+
+def pick_update(read: dict[str, list[dict]], candidates: list[tuple[str, str]], game: dict, builds: dict[int, str]) -> dict:
+    """The candidate that is an update the profile supports, the one it wants first: {file, name, label, version, where}; {} if none."""
+    app, wanted = game.get("app", ""), (game.get("wanted") or {}).get("version")
+    best = {}
+    for path, where in candidates:
+        for t in read.get(path, []):
+            if t["app"] == app and t["kind"] == "update" and t["version"] in builds:
+                rank = (t["version"] == wanted, t["version"])
+                if not best or rank > best["rank"]:
+                    best = {"file": path, "name": Path(path).name, "label": builds[t["version"]], "version": t["version"],
+                            "where": WHERE[where], "rank": rank}
+    best.pop("rank", None)
+    return best
+
+
 # ---- Pictures ----
 
 
@@ -373,6 +446,8 @@ class Backend(QObject):
     profilesChanged = Signal()
     devicesChanged = Signal()
     busyChanged = Signal()
+    moreChanged = Signal()
+    moreWanted = Signal()  # Add update or DLC: the window opens the picker
     toast = Signal(str)
     finished = Signal()
     packBuilt = Signal("QVariantMap")  # once per pack a build made: the game that was built, see docs/specs/README.md
@@ -396,6 +471,7 @@ class Backend(QObject):
         self._profiles: dict = {"state": "", "message": "", "sha": "", "games": []}
         self._devices: dict = {"state": "", "list": []}
         self._busy = ""
+        self._more: dict = {}  # Add update or DLC: {checking, refused, found}, see docs/specs/build-page.md
         self._log = Log(self)
         self.covers = Covers()
         self._cover_number = 0
@@ -461,6 +537,7 @@ class Backend(QObject):
     profiles = Property("QVariantMap", lambda self: self._profiles, notify=profilesChanged)
     devices = Property("QVariantMap", lambda self: self._devices, notify=devicesChanged)
     busy = Property(str, lambda self: self._busy, notify=busyChanged)  # "": nothing runs; export, check
+    more = Property("QVariantMap", lambda self: self._more, notify=moreChanged)
     log = Property(QObject, lambda self: self._log, constant=True)
     upNext = Property(QObject, lambda self: self._queue, constant=True)
     library = Property(QObject, lambda self: self._library, constant=True)
@@ -596,13 +673,103 @@ class Backend(QObject):
             return
         # More files for the game that is shown (its update, its DLC) join it, unless it is finished
         add = self._state == "ready" and self._game.get("kind") == "files" and all(core.collect_import_files([p]) for p in paths)
-        self._inputs = [*self._inputs, *(p for p in paths if p not in self._inputs)] if add else paths
+        if add:
+            self._join(paths)
+        else:
+            self._inputs = paths
+            self._read_inputs()
+
+    def _join(self, paths: list[str], refused: list[str] | None = None) -> None:
+        """Files join the game that is shown, which is read again with them."""
+        have = {same_file(p) for p in self._inputs}
+        self._inputs = [*self._inputs, *(p for p in paths if same_file(p) not in have)]
         self._read_inputs()
+        if refused:
+            self._set("more", {"refused": refused})
+
+    def _adding(self) -> bool:
+        """Files can join the game that is shown: a game read from its files, and nothing runs."""
+        return self._state == "ready" and self._game.get("kind") == "files" and not self._busy and not self._job
+
+    @Slot("QVariantList")
+    def addMore(self, urls) -> None:
+        """Add update or DLC: the picked files are read, and those that are an update or DLC of this game join it."""
+        paths = [p for p in local_paths(urls) if Path(p).suffix.lower() in core.IMPORT_EXTS]
+        if not paths or not self._adding():
+            return
+        have = {same_file(p) for p in build_queue.sort_inputs(self._inputs)[2]}
+        new = [p for p in paths if same_file(p) not in have]
+        if not new:
+            self._set("more", {**self._more, "refused": ["These files are in this game already."]})
+            return
+        number, game, keys = self._read_number, dict(self._game), self.keysFile
+        self._set("more", {**self._more, "checking": True, "refused": []})
+
+        def then(got) -> None:
+            if number != self._read_number:
+                return  # another game, or the game read again meanwhile
+            if isinstance(got, Exception):
+                got = {}
+            ok, refused = judge_added(got, new, game)
+            if ok:
+                self._join(ok, refused)
+            else:
+                self._set("more", {**self._more, "checking": False, "refused": refused})
+
+        self._work(lambda: self._probe(new, keys), then)
+
+    @Slot()
+    def addFound(self) -> None:
+        """Add it: the update the search found joins the game."""
+        found = self._more.get("found") or {}
+        if found and self._adding():
+            self._join([found["file"]])
+
+    @Slot(str)
+    def removeFile(self, path: str) -> None:
+        """A file leaves the game, which is read again without it. The last file stays: Another game is for that."""
+        if not self._adding():
+            return
+        files = build_queue.sort_inputs(self._inputs)[2]
+        left = [p for p in files if same_file(p) != same_file(path)]
+        if len(left) == len(files) or not left:
+            return
+        self._inputs = left
+        self._read_inputs()
+
+    def _probe(self, files: list[str], keys: str) -> dict[str, list[dict]]:
+        """On a thread: the importer's probe of these files only, {file: its titles}."""
+        import watched  # it builds on this module
+
+        return watched.probe(files, keys)
+
+    def _look_for_update(self) -> None:
+        """A game read without an update its profile supports: the update is looked for next to the base file, in the watched
+        folders and in the library. Only the files whose name or record fits are read; nothing joins without Add it."""
+        game = self._game
+        if game.get("kind") != "files" or game.get("support") != "version" or not game.get("wanted"):
+            return
+        number, inputs, keys, repo = self._read_number, build_queue.sort_inputs(self._inputs)[2], self.keysFile, self.repo_dir
+        watched_files = dict(self._watched._files)
+        records = [dict(r) for r in self._library._records]
+
+        def work() -> dict:
+            candidates = update_candidates(game, inputs, watched_files, records)
+            if not candidates:
+                return {}
+            return pick_update(self._probe([p for p, _ in candidates], keys), candidates, game, core.profile_builds(repo, game["app"]))
+
+        def then(got) -> None:
+            if number == self._read_number and isinstance(got, dict) and got:
+                self._set("more", {**self._more, "found": got})
+
+        self._work(work, then)
 
     @Slot()
     def clearGame(self) -> None:
         self._read_number += 1
         self._inputs = []
+        self._set("more", {})
         self._set("game", {})
         self._set("problem", {})
         self._set("result", {})
@@ -613,6 +780,7 @@ class Backend(QObject):
         self._read_number += 1
         number, inputs, keys = self._read_number, list(self._inputs), self.keysFile
         self._set("problem", {})
+        self._set("more", {})
         self._set("options", {**self._options, "update": ""})
         self._set("state", "reading")
 
@@ -635,9 +803,12 @@ class Backend(QObject):
             self.covers.picture = picture or QImage()
             self._cover_number += 1
             got["cover"] = f"image://cover/{self._cover_number}" if picture else ""
+            if got.get("baseFile"):
+                got["baseFolder"] = QUrl.fromLocalFile(str(Path(got["baseFile"]).parent)).toString()  # where Add update or DLC opens
             self._set("game", got)
             self._refresh_space()
             self._set("state", "ready")
+            self._look_for_update()
 
         self._work(lambda: self._inspect(inputs, keys), then)
 

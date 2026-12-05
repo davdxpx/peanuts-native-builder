@@ -18,7 +18,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-FILES = ("PeanutsBuilder-Windows-Portable.zip", "PeanutsBuilder-Setup.exe")
+def files(version: str) -> tuple[str, str]:
+    """The release's two files, named with the builder's version (self-update takes these names since 1.2.1)."""
+    return f"PeanutsBuilder-Windows-Portable-{version}.zip", f"PeanutsBuilder-Setup-{version}.exe"
 
 
 class Refused(Exception):
@@ -46,7 +48,7 @@ def check_files(folder: Path) -> tuple[dict, dict]:
     info = json.loads((folder / "release.json").read_text(encoding="utf-8-sig"))
     if meta.get("tag") != f"v{info.get('builder')}":
         raise Refused(f"release-meta.json's tag {meta.get('tag')} is not release.json's builder {info.get('builder')}")
-    for name in FILES:
+    for name in files(str(info.get("builder"))):
         want = (info.get("files") or {}).get(name)
         if not want:
             raise Refused(f"release.json names no SHA-256 for {name}")
@@ -59,9 +61,9 @@ def check_files(folder: Path) -> tuple[dict, dict]:
     return meta, info
 
 
-def create_command(folder: Path, meta: dict) -> list[str]:
+def create_command(folder: Path, meta: dict, info: dict) -> list[str]:
     return ["release", "create", meta["tag"], "--target", meta["commit"], "--title", meta["title"],
-            "--notes-file", str(folder / "release-notes.md"), *(str(folder / n) for n in (*FILES, "release.json"))]
+            "--notes-file", str(folder / "release-notes.md"), *(str(folder / n) for n in (*files(info["builder"]), "release.json"))]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -87,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             tags = gh("release", "list", "--limit", "1000", "--json", "tagName", "--jq", ".[].tagName").split()
             if meta["tag"] in tags:
                 raise Refused(f"{meta['tag']} is released already")
-            cmd = create_command(folder, meta)
+            cmd = create_command(folder, meta, info)
             print(f"{meta['title']}\n  commit {meta['commit'][:8]}, Peanuts Native {info['peanuts']} ({info['upstream']})")
             if a.dry_run:
                 print("dry run, would run: gh " + " ".join(cmd))

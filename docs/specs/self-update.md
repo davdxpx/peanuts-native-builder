@@ -17,7 +17,7 @@
 
 ## Updating
 
-- Installed copy (`unins000.exe` next to `PeanutsBuilder.exe`): download `PeanutsBuilder-Setup.exe` into `update/` in `core.data_dir()`, check its SHA-256 against `release.json`, start it with `/SILENT /SUPPRESSMSGBOXES /NORESTART`, close the window. The installer starts the builder again when it is done (an `[Run]` entry for silent installs).
+- Installed copy (`unins000.exe` next to `PeanutsBuilder.exe`): download `PeanutsBuilder-Setup-<version>.exe` (up to 1.2.1 `PeanutsBuilder-Setup.exe`) into `update/` in `core.data_dir()`, check its SHA-256 against `release.json`, start it with `/SILENT /SUPPRESSMSGBOXES /NORESTART`, close the window. The installer starts the builder again when it is done (an `[Run]` entry for silent installs).
 - Portable copy: download the zip, check it, unpack it next to the program folder, then a small helper waits for the builder to close, swaps the old folder for the new one (the old one kept as `<folder>.old` until the new one starts) and starts the new builder. Settings live outside the program folder and stay.
 - Download progress in the notice (MB of MB), with **Cancel**. A download is resumed when possible and is deleted after the update or when it fails its check.
 - A failed check or a failed start changes nothing: the old builder keeps running and says what happened.
