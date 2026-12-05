@@ -30,10 +30,12 @@ fn files(dir: &Path, root: &Path, out: &mut Vec<QResourceFile>) {
 }
 
 fn main() {
+    // not canonicalized: on Windows that gives a \?\ path, which rcc does not read
     let qml = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../gui/qml")
-        .canonicalize()
-        .expect("gui/qml");
+        .join("..")
+        .join("..")
+        .join("gui")
+        .join("qml");
     let mut qrc = Vec::new();
     files(&qml, &qml, &mut qrc);
     println!("cargo::rerun-if-changed={}", qml.display());
