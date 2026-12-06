@@ -161,6 +161,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python .github/scripts/packer_kit.py dist\packer dist\packer-${{ needs.check.outputs.commit }}.zip
           if ($LASTEXITCODE -ne 0) { throw "packer_kit.py failed" }
+          # unpacked as the builder does: the packer finds every module it imports
+          Expand-Archive -Path dist\packer-${{ needs.check.outputs.commit }}.zip -DestinationPath kit-check -Force
+          .\kit-check\env\python.exe kit-check\upstream\scripts\pack_android.py --help > $null
+          if ($LASTEXITCODE -ne 0) { throw "pack_android.py does not start from the packer kit" }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -191,8 +195,8 @@ jobs:
 
       - name: The Linux packer kit, checked
         run: |
-          bash .github/scripts/linux_packer.sh upstream dist/packer "${{ needs.check.outputs.tag }}" "${{ needs.check.outputs.commit }}"
-          python3 .github/scripts/packer_kit.py dist/packer "dist/packer-${{ needs.check.outputs.commit }}-linux-x86_64.zip"
+          bash .github/scripts/linux_packer.sh upstream dist/packer "${{ needs.check.outputs.tag }}" "${{ needs.check.outputs.commit }}" \
+            "dist/packer-${{ needs.check.outputs.commit }}-linux-x86_64.zip"
 
       - uses: actions/upload-artifact@v4
         with:

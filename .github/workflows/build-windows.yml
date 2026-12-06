@@ -333,6 +333,14 @@ jobs:
           $lines
           $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 
+      - name: The packer kit, unpacked as the builder does, has every module the packer imports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -Path dist\packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip -DestinationPath kit-check -Force
+          .\kit-check\env\python.exe kit-check\upstream\scripts\pack_android.py --help > $null
+          if ($LASTEXITCODE -ne 0) { throw "pack_android.py does not start from the packer kit" }
+
       - name: Smoke-test the window and capture a screenshot
         shell: pwsh
         run: |
@@ -399,8 +407,7 @@ jobs:
 
       - name: The Linux packer kit (Python, .NET, the importer, _nxyaz0, _nxaes, the Oodle worker), checked
         run: |
-          bash .github/scripts/linux_packer.sh upstream dist/packer "${{ needs.check-upstream.outputs.app_tag }}" "${{ needs.check-upstream.outputs.upstream_sha }}"
-          python3 .github/scripts/packer_kit.py dist/packer "dist/$KIT"
+          bash .github/scripts/linux_packer.sh upstream dist/packer "${{ needs.check-upstream.outputs.app_tag }}" "${{ needs.check-upstream.outputs.upstream_sha }}" "dist/$KIT"
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4

@@ -9,7 +9,7 @@ Each system has its own listing on the `packer` release and its own kit names (L
 packer-<commit>.zip, which 1.3.0 reads; packers-linux-x86_64.json the Linux kits packer-<commit>-linux-x86_64.zip.
 
 Left out: gui/, the window's Qt for Python (PySide6, shiboken6), and the games' tables in upstream/dm/games, which come
-as build kits. Of each game the kit keeps game.tsv and patches.py, as Peanuts Native's own tools.zip does for build
+as build kits. The packer's own files directly in dm/games (game.py, settings.py and the like) stay. Of each game the kit keeps game.tsv and patches.py, as Peanuts Native's own tools.zip does for build
 kits: a kit never brings code, so the packer's patches.py come from here. Python, .NET, the importer and the tools stay.
 """
 from __future__ import annotations
@@ -38,7 +38,8 @@ def wanted(rel: str) -> bool:
     if rel.startswith(SITE) and rel[len(SITE):].lower().startswith(QT):
         return False
     if rel.startswith("upstream/dm/games/"):
-        return rel.count("/") == 4 and rel.rsplit("/", 1)[1] in ("game.tsv", "patches.py")
+        # the packer's own code beside the games (game.py, settings.py, ...), and of each game its game.tsv and patches.py
+        return rel.count("/") == 3 or (rel.count("/") == 4 and rel.rsplit("/", 1)[1] in ("game.tsv", "patches.py"))
     return True
 
 

@@ -4,7 +4,7 @@
 # the importer, Python 3.14 with upstream's environment, the two modules and the Oodle worker that upstream's Linux builder would
 # otherwise compile, and upstream's tools without the games' tables. Checked the way the Windows kit is checked.
 #
-#   linux_packer.sh <upstream checkout> <kit folder> <upstream ref> <upstream commit>
+#   linux_packer.sh <upstream checkout> <kit folder> <upstream ref> <upstream commit> <packer kit .zip>
 #
 # Needs gcc, g++, cmake, patch and zlib's static library (zlib1g-dev). Writes <kit folder>/tools/nximport_cli, which the
 # AppImage takes too.
@@ -14,6 +14,7 @@ mkdir -p "$2"
 KIT=$(cd "$2" && pwd)
 REF=$3
 SHA=$4
+ZIP=$5
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -101,3 +102,10 @@ done
 du -sh "$KIT"
 echo "=== the largest parts"
 du -m -d 3 "$KIT/env" | sort -n | tail -15
+
+echo "=== the kit, zipped, and unpacked again as the builder does: the packer finds every module it imports"
+python3 "$(dirname "$0")/packer_kit.py" "$KIT" "$ZIP"
+mkdir -p "$WORK/unpacked"
+unzip -q "$ZIP" -d "$WORK/unpacked"
+"$WORK/unpacked/env/bin/python3" "$WORK/unpacked/upstream/scripts/pack_android.py" --help > /dev/null
+echo "ok pack_android.py starts from the zipped kit"
