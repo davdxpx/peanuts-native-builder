@@ -1509,7 +1509,7 @@ fn run_plan(
     plan: &devices::tasks::Plan,
     records: &std::collections::HashMap<String, Map<String, Value>>,
 ) -> Vec<String> {
-    with(|s| {
+    let ids = with(|s| {
         let made = crate::tasks::plan_entries(plan, records, &s.builder.options);
         if made.is_empty() {
             return Vec::new();
