@@ -21,6 +21,7 @@ pub mod objects {
 }
 mod hub;
 mod pages;
+mod prepare;
 mod tasks;
 pub mod window;
 

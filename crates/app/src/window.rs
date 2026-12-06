@@ -266,7 +266,7 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
         })
         .unwrap_or_default();
     let data = base::data_dir();
-    Builder::new(BuildSetup {
+    let mut b = Builder::new(BuildSetup {
         packer: Packer { python, repo },
         importer: ImporterExe::find(&root).map(|i| Arc::new(i) as Arc<dyn build::game::Importer>),
         tools: Some(root.join("tools")),
@@ -277,6 +277,25 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
         jobs: jobs.into(),
         builder_version: base::builder_version(&base::app_root()),
         peanuts,
+    });
+    b.kits = Some(kit_source());
+    b
+}
+
+/// The kits a build needs (prepare.rs), from this release's floor.
+fn kit_source() -> Arc<crate::prepare::KitsPrep> {
+    let (peanuts, floor) = release();
+    let floor_url = floor
+        .as_ref()
+        .map(|k| k.url(&base::builder_version(&base::app_root())))
+        .unwrap_or_default();
+    Arc::new(crate::prepare::KitsPrep {
+        floor,
+        floor_url,
+        peanuts,
+        packers: kits::Packer::default(),
+        kits: Box::new(|app: &str| kits::Kits::new(app)),
+        fallback: crate::prepare::packer_in(&base::app_root()),
     })
 }
 
@@ -1114,6 +1133,54 @@ pub const KITS_QUESTION: &str = "The packer (110 MB) and each game's build kit (
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AfterKits {
     Profiles,
+    /// The Build page's build.
+    Build,
+    /// The Tasks list's Start.
+    List,
+}
+
+/// The kit-download question when a build of these games needs kits that are not on this PC and the user has not allowed kit
+/// downloads; None when it can go on (with what is on the PC, or allowed to fetch).
+fn kits_question(title_ids: &[String]) -> Option<String> {
+    if kits::allowed(&base::settings_file()) == Some(true) {
+        return None;
+    }
+    let (packer, size, count) = kit_source().missing(title_ids)?;
+    Some(crate::prepare::question(packer, size, count))
+}
+
+/// Asks first when the kits are missing and not allowed; `then` runs once the user said yes (now when nothing is to ask).
+fn ask_kits(title_ids: Vec<String>, then: AfterKits) {
+    match kits_question(&title_ids) {
+        Some(words) => {
+            with(|s| s.after_kits = Some(then));
+            if let Some(mut b) = backend() {
+                b.as_mut().set_kits_question(qs(&words));
+            }
+        }
+        None => go_on(then),
+    }
+}
+
+fn go_on(then: AfterKits) {
+    match then {
+        AfterKits::Profiles => refresh_kits(),
+        AfterKits::Build => on_builder(|b| {
+            b.build("");
+        }),
+        AfterKits::List => on_builder(|b| b.start_list()),
+    }
+}
+
+/// The games of the builds that wait on the list.
+fn waiting_games(b: &Builder) -> Vec<String> {
+    b.queue
+        .entries
+        .iter()
+        .filter(|e| e.is_build() && e.state == "waiting")
+        .filter_map(|e| e.game.as_ref().map(|g| g.app.clone()))
+        .filter(|a| !a.is_empty())
+        .collect()
 }
 
 /// The Games page's words for a refresh of the kits (1.2's words for its profile update): its state, the notice, a toast.
@@ -1452,12 +1519,16 @@ fn run_plan(
         // the Build page's own game stays where it is; a build that runs on its own is waited for
         if s.builder.queue.running {
             s.builder.pump();
-        } else {
-            s.builder.start_list();
         }
         ids
     })
-    .unwrap_or_default()
+    .unwrap_or_default();
+    // an idle list starts once, after the kit-download question when it needs one
+    if !ids.is_empty() && with(|s| !s.builder.queue.running).unwrap_or(false) {
+        let games = with(|s| waiting_games(&s.builder)).unwrap_or_default();
+        ask_kits(games, AfterKits::List);
+    }
+    ids
 }
 
 /// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
@@ -2271,9 +2342,8 @@ impl qobject::Backend {
         with(|s| s.cover_number += 1);
     }
     pub fn build(self: Pin<&mut Self>) {
-        on_builder(|b| {
-            b.build("");
-        });
+        let app = with(|s| s.builder.game.app.clone()).unwrap_or_default();
+        ask_kits(vec![app], AfterKits::Build);
     }
     pub fn stop(self: Pin<&mut Self>) {
         on_builder(|b| b.stop());
@@ -2315,14 +2385,28 @@ impl qobject::Backend {
         self.as_mut().set_kits_question(QString::default());
         let then = with(|s| s.after_kits.take()).flatten();
         if !allow {
+            if matches!(then, Some(AfterKits::Build | AfterKits::List)) {
+                // Not now: the build stops, with a line that says why
+                on_builder(|b| {
+                    b.problem = build::queue::Problem {
+                        title: "The kits are not fetched".into(),
+                        advice: "A build needs the packer and the game's build kit. Build again to allow kit downloads, or import kits in Settings › Kits.".into(),
+                        keys: false,
+                        stopped: false,
+                    };
+                    if matches!(b.state, "ready" | "done" | "failed") && !b.game.app.is_empty() {
+                        b.state = "failed";
+                    }
+                });
+                toast("Nothing was built: kit downloads are not allowed");
+            }
             return;
         }
         if kits::set_allowed(&base::settings_file(), true).is_err() {
             toast("The answer could not be kept");
         }
-        match then {
-            Some(AfterKits::Profiles) => refresh_kits(),
-            None => {}
+        if let Some(then) = then {
+            go_on(then);
         }
     }
     /// Tools: the importer, the adb server, and the packer's own check of its Python, .NET and scripts (builder_app.checkTools).
@@ -2523,7 +2607,8 @@ impl BuildQueue {
         on_builder(|b| b.add_to(&id.to_string()));
     }
     pub fn start(self: Pin<&mut Self>) {
-        on_builder(|b| b.start_list());
+        let games = with(|s| waiting_games(&s.builder)).unwrap_or_default();
+        ask_kits(games, AfterKits::List);
     }
     pub fn stop_all(self: Pin<&mut Self>) {
         on_builder(|b| b.stop_all());
@@ -3533,9 +3618,88 @@ impl Watched {
         with(|s| s.builder.watched.remove_folder(&path.to_string(), &[]));
         show_watched();
     }
-    pub fn dismiss(self: Pin<&mut Self>) {}
-    pub fn build_and_copy(self: Pin<&mut Self>) {}
-    pub fn build(self: Pin<&mut Self>) {}
+    /// Not now: these files are not offered again.
+    pub fn dismiss(self: Pin<&mut Self>) {
+        let devices = device_games();
+        with(|s| s.builder.watched.dismiss(&devices));
+        show_pages();
+    }
+    /// Build and copy: Bring it up to date for the devices that need the files; a game no device has is built.
+    pub fn build_and_copy(self: Pin<&mut Self>) {
+        let devices = device_games();
+        let Some((bring, rest)) = with(|s| {
+            if !s.builder.busy.is_empty() {
+                return None;
+            }
+            let groups = s.builder.watched.groups.clone();
+            let mut bring: Vec<String> = groups.iter().flat_map(|g| g.devices.clone()).collect();
+            bring.sort();
+            bring.dedup();
+            Some((bring, groups.iter().any(|g| g.devices.is_empty())))
+        })
+        .flatten() else {
+            toast("Wait until the export or the check is done");
+            return;
+        };
+        // shortcut: the plan judges the watched update as one to build ("old"), which brings it to the devices that have the game;
+        // 1.2 also lifted a game that looks ready on a device (offered); move that into make_plan if a device skips one
+        if !bring.is_empty() {
+            make_plan(bring, false);
+        }
+        if rest {
+            on_builder(|b| b.build_watched(&devices));
+        } else {
+            with(|s| {
+                s.builder.watched.take(&devices);
+            });
+            show_pages();
+        }
+    }
+    /// Build: the new game files read on the Build page and built (watched.build).
+    pub fn build(self: Pin<&mut Self>) {
+        let devices = device_games();
+        on_builder(|b| b.build_watched(&devices));
+    }
+}
+
+/// What each device has, for the watched folders' notice: its games and their versions, from the hub's findings.
+fn device_games() -> Vec<build::watched::DeviceGames> {
+    with(|s| {
+        let h = &s.devices.hub;
+        h.records
+            .iter()
+            .filter_map(|(serial, record)| {
+                let findings = h
+                    .extra
+                    .get(serial)
+                    .and_then(|x| x.findings.clone())
+                    .or_else(|| record.get("inventory").and_then(Value::as_object).cloned())?;
+                let games = findings
+                    .get("games")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|g| {
+                        Some((
+                            g.get("title_id")?.as_str()?.to_uppercase(),
+                            g.get("version").and_then(Value::as_u64),
+                        ))
+                    })
+                    .collect();
+                let name = record
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(serial)
+                    .to_string();
+                Some(build::watched::DeviceGames {
+                    serial: serial.clone(),
+                    name,
+                    games,
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// A folder to watch: it is read at once (watched.addFolder).

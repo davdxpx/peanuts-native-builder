@@ -82,6 +82,19 @@ pub trait Phone: Send + Sync {
     ) -> Result<Copied, CopyError>;
 }
 
+/// The kits a build needs (the packer kit and the game's build kit), as `app` gets them through `kits`.
+pub trait KitSource: Send + Sync {
+    /// On a thread, before a build: makes sure the packer kit and this game's build kit are on the PC, the kit placed where the
+    /// packer reads it, and gives the packer to run. `progress(step, done, total)` for the steps "packer" and "kit"; `stop()` asks
+    /// it to end. The error is what the Build page says: (what happened, what to do).
+    fn prepare(
+        &self,
+        title_id: &str,
+        progress: &dyn Fn(&'static str, u64, u64),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Packer, (String, String)>;
+}
+
 /// Add update or DLC: a check runs, the files that were refused and why, the update found by itself.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct More {
@@ -110,6 +123,8 @@ enum Work {
     Copying(Copying),
     Copied(Result<Copied, CopyError>),
     Exported(Result<PathBuf, String>),
+    KitStep(&'static str, u64, u64),
+    Kits(String, Result<Packer, (String, String)>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -141,6 +156,12 @@ pub struct Builder {
     pub importer: Option<Arc<dyn Importer>>,
     pub tools: Option<PathBuf>,
     pub phone: Option<Arc<dyn Phone>>,
+    /// Where the packer kit and the build kits come from; None runs the packer as it is (tests, a copy run from source).
+    pub kits: Option<Arc<dyn KitSource>>,
+    /// The kits of the build about to start are on the PC.
+    kits_ready: bool,
+    /// The kits are being fetched for a build.
+    preparing: bool,
     pub data: PathBuf,
     pub covers: PathBuf,
     pub keys: String,
@@ -196,6 +217,9 @@ impl Builder {
             importer: setup.importer,
             tools: setup.tools,
             phone: None,
+            kits: None,
+            kits_ready: false,
+            preparing: false,
             data: setup.data,
             covers: setup.covers,
             keys: setup.keys,
@@ -246,7 +270,7 @@ impl Builder {
 
     /// A tool or a copy runs.
     pub fn has_job(&self) -> bool {
-        self.job.is_some() || self.copying
+        self.job.is_some() || self.copying || self.preparing
     }
 
     /// Something of the builder's own runs: storage deletes nothing meanwhile (the list's running covers the moment between two
@@ -356,6 +380,12 @@ impl Builder {
                 }
             }
             Work::Copied(got) => self.copied(got),
+            Work::KitStep(step, done, total) => {
+                if self.preparing {
+                    self.show_step(step, done, total, "");
+                }
+            }
+            Work::Kits(entry, got) => self.kits_done(&entry, got),
             Work::Exported(got) => {
                 self.busy = "";
                 match got {
@@ -656,6 +686,13 @@ impl Builder {
         {
             return false;
         }
+        if let Some(kits) = self.kits.clone()
+            && !self.kits_ready
+        {
+            self.prepare(kits, entry);
+            return true;
+        }
+        self.kits_ready = false;
         let o = self.options.clone();
         let args = BuildArgs {
             inputs: self.inputs.clone(),
@@ -700,16 +737,87 @@ impl Builder {
         });
         self.queue.open_log(&id, &command_line(&cmd));
         self.steps = build::build_steps(self.game.kind == "files", o.no_shaders, o.push);
+        if self.kits.is_some() {
+            // the kits' steps stay on the list, done
+            self.steps.splice(0..0, ["packer", "kit"]);
+        }
         self.importing.clear();
         self.log.clear();
         self.problems.clear();
         self.result = BuildResult::default();
         self.problem = Problem::default();
-        let first = self.steps[0];
+        let first = self.steps[if self.kits.is_some() { 2 } else { 0 }];
         self.show_step(first, 0, 0, "");
         self.set_state("building");
         self.start(&cmd, Running::Build);
         true
+    }
+
+    /// The kits a build needs, fetched on a thread as its first steps; the build goes on once they are on the PC.
+    fn prepare(&mut self, kits: Arc<dyn KitSource>, entry: &str) {
+        let o = &self.options;
+        self.steps = build::build_steps(self.game.kind == "files", o.no_shaders, o.push);
+        self.steps.splice(0..0, ["packer", "kit"]);
+        self.log.clear();
+        self.problems.clear();
+        self.result = BuildResult::default();
+        self.problem = Problem::default();
+        self.preparing = true;
+        self.stopping.store(false, Ordering::SeqCst);
+        self.started = Some(Instant::now());
+        self.show_step("packer", 0, 0, "");
+        self.set_state("building");
+        let (tx, app, stopping, entry) = (
+            self.work.0.clone(),
+            self.game.app.clone(),
+            self.stopping.clone(),
+            entry.to_string(),
+        );
+        std::thread::spawn(move || {
+            let shown = tx.clone();
+            let progress = move |step: &'static str, done: u64, total: u64| {
+                let _ = shown.send(Work::KitStep(step, done, total));
+            };
+            let got = kits.prepare(&app, &progress, &|| stopping.load(Ordering::SeqCst));
+            let _ = tx.send(Work::Kits(entry, got));
+        });
+    }
+
+    fn kits_done(&mut self, entry: &str, got: Result<Packer, (String, String)>) {
+        self.preparing = false;
+        let stopped = self.stopping.load(Ordering::SeqCst);
+        match got {
+            Ok(packer) if !stopped => {
+                self.packer = packer;
+                self.kits_ready = true;
+                self.state = "ready";
+                if !self.build(entry) {
+                    self.kits_ready = false;
+                    self.set_state("ready");
+                }
+            }
+            got => {
+                let (title, advice) = match got {
+                    Err(words) if !stopped => words,
+                    _ => build::explain_problem(&["stopped".into()]),
+                };
+                self.log.add(&format!("[ERROR] {title}. {advice}"), "");
+                self.started = None;
+                self.problem = Problem {
+                    title,
+                    advice,
+                    keys: false,
+                    stopped,
+                };
+                self.set_state("failed");
+                if !entry.is_empty()
+                    && self.queue.get(entry).is_some()
+                    && !self.after_build(entry, Some(1))
+                {
+                    self.events.push(Event::Finished);
+                }
+            }
+        }
     }
 
     fn show_step(&mut self, step: &str, done: u64, total: u64, count: &str) {

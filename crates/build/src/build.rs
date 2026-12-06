@@ -244,7 +244,10 @@ pub fn parse_progress_line(line: &str) -> Option<Hint> {
 
 /// The steps of a build in the app's own words (dev.peanuts.ui.BuildSteps), with the share of the whole each one takes.
 // shortcut: fixed shares, measured times per game would be truer once the builder keeps a history
-pub const STEPS: [(&str, &str, u32); 6] = [
+pub const STEPS: [(&str, &str, u32); 8] = [
+    // with a KitSource: the packer kit and the game's build kit first; they pass at once when they are on the PC
+    ("packer", "Fetching the packer", 3),
+    ("kit", "Fetching the game's kit", 1),
     ("import", "Importing the game", 20),
     ("code", "Converting the game's code", 10),
     ("find", "Finding the shaders", 15),
@@ -263,7 +266,9 @@ pub fn build_steps(needs_import: bool, no_shaders: bool, push: bool) -> Vec<&'st
         .iter()
         .map(|s| s.0)
         .filter(|k| {
-            !(!needs_import && *k == "import"
+            !(*k == "packer"
+                || *k == "kit"
+                || !needs_import && *k == "import"
                 || no_shaders && (*k == "find" || *k == "make")
                 || !push && *k == "copy")
         })
