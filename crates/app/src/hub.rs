@@ -112,3 +112,79 @@ pub fn phones(hub: &Hub) -> Map<String, Value> {
 pub fn events(hub: &mut Hub) -> Vec<HubEvent> {
     hub.take_events()
 }
+
+/// Copy to the phone after a build (`build::builder::Phone`), through the devices' copy: progress, Stop, and the device's own
+/// words when it refuses.
+pub struct PhoneLink {
+    pub adb: Adb,
+    pub data: std::path::PathBuf,
+    pub adb_exe: Option<std::path::PathBuf>,
+}
+
+impl build::builder::Phone for PhoneLink {
+    fn any_ready(&self) -> bool {
+        self.adb
+            .devices()
+            .map(|d| d.iter().any(|c| c.ready))
+            .unwrap_or(false)
+    }
+
+    fn to_phone(
+        &self,
+        serial: &str,
+        pack: &std::path::Path,
+        game: Option<&std::path::Path>,
+        progress: &dyn Fn(build::builder::Copying),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<build::builder::Copied, build::builder::CopyError> {
+        copy(
+            &self.adb,
+            &self.data,
+            serial,
+            pack,
+            game,
+            self.adb_exe.as_deref(),
+            progress,
+            stop,
+        )
+    }
+}
+
+/// A pack (and its game file) to the phone: the build's copy and Library's Copy to the phone.
+#[allow(clippy::too_many_arguments)]
+pub fn copy(
+    adb: &Adb,
+    data: &std::path::Path,
+    serial: &str,
+    pack: &std::path::Path,
+    game: Option<&std::path::Path>,
+    adb_exe: Option<&std::path::Path>,
+    progress: &dyn Fn(build::builder::Copying),
+    stop: &dyn Fn() -> bool,
+) -> Result<build::builder::Copied, build::builder::CopyError> {
+    use build::builder::{Copied, CopyError, Copying};
+    use devices::transfers::{self, CopyOptions};
+    let mut on = |p: &transfers::Progress| {
+        progress(Copying {
+            done: p.done,
+            total: p.total,
+            words: transfers::speed_words(p),
+        })
+    };
+    let opts = CopyOptions {
+        progress: Some(&mut on),
+        stop: Some(stop),
+        ..Default::default()
+    };
+    match transfers::to_phone(adb, data, serial, pack, game, adb_exe, opts) {
+        Ok(c) => Ok(Copied {
+            files: c.files as u64,
+            sent: transfers::size_words(c.sent),
+            took: c.took,
+            note: c.note,
+        }),
+        Err(e) if stop() => Err(CopyError::Stopped(e.to_string())),
+        Err(devices::Error::Transfer(words)) => Err(CopyError::Transfer(words)),
+        Err(e) => Err(CopyError::Other(e.to_string())),
+    }
+}

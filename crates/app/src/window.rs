@@ -1403,8 +1403,72 @@ impl Library {
             b.library.refresh(&repo, &peanuts);
         });
     }
-    // copy to the phone comes with pnb-devices in the next pull request
-    pub fn copy_to_phone(self: Pin<&mut Self>, _id: QString) {}
+    /// Copy to the phone: the pack and its game file to the phone picked (or the one connected), on a thread.
+    pub fn copy_to_phone(mut self: Pin<&mut Self>, id: QString) {
+        let job = with(|s| {
+            let r = s.builder.library.record(&id.to_string())?;
+            let (pack, game) = (
+                build::library::text(r, "pack").to_string(),
+                build::library::text(r, "game").to_string(),
+            );
+            Some((
+                pack,
+                game,
+                s.builder.options.serial.clone(),
+                s.devices.adb.clone(),
+            ))
+        })
+        .flatten();
+        let (Some((pack, game, serial, adb)), Some(qt)) = (job, qt()) else {
+            return;
+        };
+        if !self.busy().is_empty() {
+            return;
+        }
+        self.as_mut().set_busy(qs("copy"));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        std::thread::spawn(move || {
+            let qt2 = qt.clone();
+            let progress = move |c: build::builder::Copying| {
+                let _ = qt2.queue(move |_| {
+                    if let Some(lib) = object!(library) {
+                        lib.set_copying(obj(serde_json::json!({ "done": c.done, "total": c.total, "words": c.words })));
+                    }
+                });
+            };
+            let game = Some(std::path::PathBuf::from(&game))
+                .filter(|g| !g.as_os_str().is_empty() && g.exists());
+            let got = crate::hub::copy(
+                &adb,
+                &base::data_dir(),
+                &serial,
+                std::path::Path::new(&pack),
+                game.as_deref(),
+                devices::devices::bundled_adb(&base::app_root()).as_deref(),
+                &progress,
+                &|| stop.load(std::sync::atomic::Ordering::SeqCst),
+            );
+            let _ = qt.queue(move |_| {
+                if let Some(mut lib) = object!(library) {
+                    lib.as_mut().set_busy(QString::default());
+                    lib.as_mut().set_copying(QMap_QString_QVariant::default());
+                }
+                use build::builder::CopyError;
+                let (line, words) = match got {
+                    Ok(c) => (
+                        format!("Copied {} changed files ({}) in {:.0} s.", c.files, c.sent, c.took),
+                        format!("Copied to the phone{}", if c.note.is_empty() { String::new() } else { format!(". {}", c.note) }),
+                    ),
+                    Err(CopyError::Transfer(e)) => (format!("[ERROR] {e}"), format!("The pack was not copied. {e}")),
+                    Err(CopyError::Other(e) | CopyError::Stopped(e)) => {
+                        (format!("[ERROR] {e}"), "The pack was not copied. Check the cable and that USB debugging is allowed".into())
+                    }
+                };
+                with(|s| s.builder.log.add(&line, ""));
+                toast(&words);
+            });
+        });
+    }
     pub fn export_to(mut self: Pin<&mut Self>, id: QString, url: QVariant) {
         let target = local_path(&url);
         let Some((pack, game)) = with(|s| {
