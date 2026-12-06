@@ -152,6 +152,19 @@ struct State {
     devices: crate::hub::Devices,
     saves: devices::saves::SavesModel,
     reports: Reporting,
+    tasks: Arc<crate::tasks::Shared>,
+    plan: Planning,
+}
+
+/// The plan sheet (Bring it up to date).
+#[derive(Default)]
+struct Planning {
+    /// What the sheet shows (`upNext.planSheet`): busy, auto, title, top, lines, notes; `{}` while closed.
+    sheet: Map<String, Value>,
+    plan: Option<devices::tasks::Plan>,
+    records: std::collections::HashMap<String, Map<String, Value>>,
+    /// Devices whose plan starts by itself once they are read (When a device connects › Bring it up to date without asking).
+    auto: std::collections::HashSet<String>,
 }
 
 /// The problem reports and the live log of the device the Devices tab shows.
@@ -318,6 +331,8 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             devices,
             saves: Default::default(),
             reports: Default::default(),
+            tasks: Default::default(),
+            plan: Default::default(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -420,10 +435,208 @@ pub fn drain(_backend: Pin<&mut Backend>) {
     })
     .unwrap_or(false);
     changed |= tick;
+    changed |= take_task_ends();
     if changed {
         show_pages();
     }
     take_live();
+}
+
+/// The device tasks that ended and the progress of those that run; the list goes on (build_queue's `then`).
+fn take_task_ends() -> bool {
+    let Some((ended, rescans, was, now)) = with(|s| {
+        let shared = s.tasks.clone();
+        let q = &mut s.builder.queue;
+        let was = q.running;
+        let (ended, rescans) = crate::tasks::take_ends(&shared, &mut q.entries, &mut q.run);
+        let moved = crate::tasks::show_progress(&shared, &mut q.entries);
+        if ended {
+            q.save();
+            s.builder.pump();
+        }
+        (ended || moved, rescans, was, s.builder.queue.running)
+    }) else {
+        return false;
+    };
+    for serial in rescans {
+        // the device's games as they are now
+        let look = with(|s| {
+            let d = &mut s.devices;
+            d.watch.look_again(&d.hub, &serial)
+        })
+        .flatten();
+        if let Some(look) = look {
+            read_device(look);
+        }
+    }
+    if was
+        && !now
+        && let Some(b) = backend()
+    {
+        b.finished();
+    }
+    ended
+}
+
+/// {serial: connection} of every device that can take tasks now: plugged in, allowed, its app answering.
+fn update_links() -> bool {
+    with(|s| {
+        let h = &s.devices.hub;
+        let links: std::collections::HashMap<String, String> = h
+            .records
+            .iter()
+            .filter_map(|(serial, record)| {
+                let transport = h.transport(serial);
+                let ready = record
+                    .as_object()
+                    .is_some_and(|r| devices::devices::app_state(r) == "ready");
+                (!transport.is_empty() && ready).then(|| (serial.clone(), transport))
+            })
+            .collect();
+        let mut kept = s.tasks.links.lock().ok()?;
+        let changed = *kept != links;
+        *kept = links;
+        Some(changed)
+    })
+    .flatten()
+    .unwrap_or(false)
+}
+
+// ---- Bring it up to date ----
+
+fn show_plan() {
+    let sheet = with(|s| s.plan.sheet.clone()).unwrap_or_default();
+    if let Some(mut q) = object!(up_next) {
+        q.as_mut().set_plan_sheet(qmap(&sheet));
+        q.plan_changed();
+    }
+}
+
+/// The plan of these devices: made on a thread, then the sheet shows it (or, made by itself, it starts).
+fn make_plan(serials: Vec<String>, auto: bool) {
+    let data = base::data_dir();
+    let Some(found) = with(|s| {
+        let h = &s.devices.hub;
+        serials
+            .iter()
+            .filter_map(|serial| {
+                let record = h.record(serial)?;
+                let findings = h
+                    .extra
+                    .get(serial)
+                    .and_then(|x| x.findings.clone())
+                    .or_else(|| record.get("inventory").and_then(Value::as_object).cloned());
+                crate::tasks::plan_device(
+                    &data,
+                    serial,
+                    record,
+                    findings.as_ref(),
+                    !h.transport(serial).is_empty(),
+                )
+            })
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    if found.is_empty() {
+        if !auto {
+            toast("Plug the device in once so the PC can see what it needs");
+        }
+        return;
+    }
+    let open = with(|s| {
+        s.plan
+            .sheet
+            .get("busy")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || (auto && !s.plan.sheet.is_empty())
+    })
+    .unwrap_or(true);
+    if open {
+        return; // one plan at a time; the sheet that is open stays
+    }
+    let title = if found.len() == 1 {
+        format!("Bring the {} up to date", found[0].name)
+    } else {
+        "Bring all devices up to date".into()
+    };
+    let sheet = serde_json::json!({ "busy": true, "auto": auto, "title": title, "lines": [], "notes": [], "top": "Looking at what is needed" });
+    let Some((library, watched, repo, peanuts)) = with(|s| {
+        s.plan.sheet = sheet.as_object().cloned().unwrap_or_default();
+        (
+            s.builder.library.records.clone(),
+            s.builder.watched.records(),
+            s.builder.packer.repo.clone(),
+            s.builder.peanuts.clone(),
+        )
+    }) else {
+        return;
+    };
+    show_plan();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let plan = devices::tasks::plan(&found, &records);
+        let _ = qt.queue(move |_| {
+            let start = with(|s| {
+                if !s
+                    .plan
+                    .sheet
+                    .get("busy")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    return false; // closed meanwhile
+                }
+                let mut sheet = serde_json::to_value(&plan)
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                sheet.insert("busy".into(), Value::Bool(false));
+                sheet.insert("auto".into(), Value::Bool(auto));
+                sheet.insert("title".into(), Value::String(title));
+                sheet.insert("top".into(), Value::String(devices::tasks::summary(&plan)));
+                s.plan.sheet = sheet;
+                s.plan.records = records
+                    .into_iter()
+                    .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r)))
+                    .collect();
+                s.plan.plan = Some(plan);
+                auto
+            })
+            .unwrap_or(false);
+            show_plan();
+            if start {
+                start_plan();
+            }
+        });
+    });
+}
+
+/// Start: the ticked lines become tasks on the list, and the list runs.
+fn start_plan() {
+    with(|s| {
+        let plan = s.plan.plan.take();
+        s.plan.sheet.clear();
+        let Some(plan) = plan else { return };
+        let made = crate::tasks::plan_entries(&plan, &s.plan.records, &s.builder.options);
+        if made.is_empty() {
+            return;
+        }
+        for e in made {
+            s.builder.queue.push(e);
+        }
+        s.builder.queue.save();
+        // the Build page's own game stays where it is; a build that runs on its own is waited for
+        if s.builder.queue.running {
+            s.builder.pump();
+        } else {
+            s.builder.start_list();
+        }
+    });
+    show_plan();
+    show_pages();
 }
 
 /// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
@@ -657,6 +870,9 @@ fn after_hub() {
                 }
             }
             devices::devices::HubEvent::Found(serial) => {
+                if with(|s| s.plan.auto.remove(&serial)).unwrap_or(false) {
+                    make_plan(vec![serial.clone()], true);
+                }
                 let job = with(|s| {
                     let carry = s.settings.continue_saves != "off";
                     s.saves.found(&s.devices.hub, &serial, carry)
@@ -685,6 +901,10 @@ fn after_hub() {
             }
             devices::devices::HubEvent::Changed => {}
         }
+    }
+    if update_links() {
+        with(|s| s.builder.pump());
+        show_pages();
     }
     show_hub();
 }
@@ -1376,13 +1596,57 @@ impl BuildQueue {
     pub fn stop_all(self: Pin<&mut Self>) {
         on_builder(|b| b.stop_all());
     }
-    // device tasks, the plan sheet and Bring it up to date come with pnb-devices in the next pull request
-    pub fn stop_task(self: Pin<&mut Self>, _id: QString) {}
-    pub fn bring(self: Pin<&mut Self>, _serials: QList_QVariant) {}
-    pub fn bring_all(self: Pin<&mut Self>) {}
-    pub fn tick(self: Pin<&mut Self>, _key: QString, _on: bool) {}
-    pub fn close_plan(self: Pin<&mut Self>) {}
-    pub fn start_plan(self: Pin<&mut Self>) {}
+    /// Stop on a device row: it ends at its next block.
+    pub fn stop_task(self: Pin<&mut Self>, id: QString) {
+        with(|s| {
+            if let Some(stop) = s
+                .tasks
+                .stops
+                .lock()
+                .ok()
+                .and_then(|st| st.get(&id.to_string()).cloned())
+            {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+    /// Bring it up to date, on one device or the ones the panel shows: the plan sheet opens once the plan is made.
+    pub fn bring(self: Pin<&mut Self>, serials: QList_QVariant) {
+        make_plan(serials.iter().map(local_path).collect(), false);
+    }
+    /// Bring all devices up to date: one plan for every known device, plugged in or not.
+    pub fn bring_all(self: Pin<&mut Self>) {
+        let all = with(|s| s.devices.hub.records.keys().cloned().collect()).unwrap_or_default();
+        make_plan(all, false);
+    }
+    pub fn tick(self: Pin<&mut Self>, key: QString, on: bool) {
+        let key = key.to_string();
+        with(|s| {
+            let Some(plan) = s.plan.plan.as_mut() else {
+                return;
+            };
+            for line in plan.lines.iter_mut().filter(|l| l.key == key) {
+                line.ticked = on && line.can;
+            }
+            if let Ok(Value::Array(lines)) = serde_json::to_value(&plan.lines) {
+                s.plan.sheet.insert("lines".into(), Value::Array(lines));
+            }
+            s.plan
+                .sheet
+                .insert("top".into(), Value::String(devices::tasks::summary(plan)));
+        });
+        show_plan();
+    }
+    pub fn close_plan(self: Pin<&mut Self>) {
+        with(|s| {
+            s.plan.sheet.clear();
+            s.plan.plan = None;
+        });
+        show_plan();
+    }
+    pub fn start_plan(self: Pin<&mut Self>) {
+        start_plan();
+    }
 }
 
 #[derive(Default)]
