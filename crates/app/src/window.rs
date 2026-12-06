@@ -405,6 +405,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     }
     show_hub();
     show_reports();
+    load_profiles();
     with(|s| {
         // the device rows of the Tasks list, run by devices
         let output = if s.settings.output.is_empty() {
@@ -537,6 +538,29 @@ fn update_links() -> bool {
     })
     .flatten()
     .unwrap_or(false)
+}
+
+// ---- Games ----
+
+/// The games a profile exists for, and the profiles' commit (builder_app._load_profiles), read on a thread.
+fn load_profiles() {
+    let (Some(packer), Some(qt)) = (with(|s| s.builder.packer.clone()), qt()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let (games, sha) = (packer.list_games(), packer.profile_sha());
+        let _ = qt.queue(move |_| {
+            if let Some(mut b) = backend() {
+                let mut profiles = crate::window::from_qmap(&b.profiles().clone());
+                profiles.insert(
+                    "games".into(),
+                    serde_json::to_value(&games).unwrap_or_default(),
+                );
+                profiles.insert("sha".into(), Value::String(sha));
+                b.as_mut().set_profiles(qmap(&profiles));
+            }
+        });
+    });
 }
 
 // ---- Tools › Storage ----
@@ -889,6 +913,7 @@ pub fn show_pages() {
         lib.as_mut().set_packs(qlist(&got.packs));
     }
     show_watched();
+    show_storage();
 }
 
 // ---- The devices ----
