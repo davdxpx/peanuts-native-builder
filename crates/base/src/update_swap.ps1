@@ -6,8 +6,13 @@ param([int]$Wait = 0, [string]$Root, [string]$New, [int]$Tries = 60)
 $ErrorActionPreference = 'Stop'
 $name = Split-Path -Leaf $Root
 $old = "$Root.old"
+# started by the builder, this process works in the program folder, and Windows renames no folder a process works in: it works
+# beside it instead (this script can sit inside it too, when the data folder does)
+$parent = Split-Path -Parent $Root
+Set-Location -LiteralPath $parent
+[Environment]::CurrentDirectory = $parent
 
-function Start-Builder { $exe = Join-Path $Root 'PeanutsBuilder.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe } }
+function Start-Builder { $exe = Join-Path $Root 'PeanutsBuilder.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -WorkingDirectory $Root } }
 
 if ($Wait) { Wait-Process -Id $Wait -Timeout 120 -ErrorAction SilentlyContinue }
 if (Test-Path -LiteralPath $old) {
