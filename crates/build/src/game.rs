@@ -233,11 +233,80 @@ fn label(builds: &Builds, v: u64) -> String {
     builds.get(&v).cloned().unwrap_or_else(|| format!("v{v}"))
 }
 
-/// The upstream packer: its Python and the folder with its scripts and game tables (the packer kit, or `upstream/` in 1.2).
+/// A game of the signed kit index: its name and the versions its build kit builds, in the index's order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Indexed {
+    pub name: String,
+    pub builds: Builds,
+}
+
+/// Where the game tables come from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Tables {
+    /// The packer folder's own `dm/games` (a copy run from source, a 1.2 bundle).
+    #[default]
+    Packer,
+    /// A release: the games of the signed kit index (`kits-index-<version>.tsv`) by title ID; None while no index is on this PC.
+    Index(Option<std::sync::Arc<BTreeMap<String, Indexed>>>),
+}
+
+/// The games of a kit index of Peanuts Native `app` (`kits`, upstream's `Kits.overlay`); None when it is not one. Each row is a
+/// game's `NX_PROFILES` row: title ID, name, two shader columns, then its builds, `<number> [@<version>] <module>=<build ID> …`
+/// with `;` between them. A row that is not well formed is left out.
+pub fn parse_index(text: &str, app: &str) -> Option<BTreeMap<String, Indexed>> {
+    let mut lines = text.split('\n');
+    let head: Vec<&str> = lines.next()?.split('\t').collect();
+    let want_app = format!("app {app}");
+    if !head.contains(&"# build kit index")
+        || !head.contains(&"format 1")
+        || !head.contains(&want_app.as_str())
+    {
+        return None;
+    }
+    let mut games = BTreeMap::new();
+    for line in lines.filter(|l| !l.starts_with('#')) {
+        let c: Vec<&str> = line.split('\t').collect();
+        let id_ok = c[0].len() == 16
+            && c[0]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b));
+        if c.len() < 5 || !id_ok {
+            continue;
+        }
+        let mut builds = Builds::new();
+        for build in c[4].split(';') {
+            let mut words = build.split(' ');
+            let Some(n) = words
+                .next()
+                .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|n| n.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let version = words
+                .find_map(|w| w.strip_prefix('@'))
+                .filter(|v| !v.is_empty() && *v != "?")
+                .map_or_else(|| format!("v{n}"), String::from);
+            builds.insert(n, version);
+        }
+        games.insert(
+            c[0].to_string(),
+            Indexed {
+                name: c[1].trim().to_string(),
+                builds,
+            },
+        );
+    }
+    Some(games)
+}
+
+/// The upstream packer: its Python and the folder with its scripts and game tables (the packer kit, or `upstream/` in 1.2), and
+/// where the game tables come from.
 #[derive(Clone, Debug, Default)]
 pub struct Packer {
     pub python: PathBuf,
     pub repo: PathBuf,
+    pub tables: Tables,
 }
 
 // shortcut: one Python start per question, as 1.2 imports the script each time; cache per app when it is felt
@@ -298,16 +367,34 @@ impl Packer {
         }
     }
 
-    /// Whether this version of a game can be built here (version None: not known).
+    /// The versions a game builds: in a release the signed kit index's, else its `dm/games/<app>/game.tsv`'s; empty without either.
+    pub fn builds(&self, app: &str) -> Builds {
+        match &self.tables {
+            Tables::Packer => profile_builds(&self.repo, app),
+            Tables::Index(Some(games)) => games
+                .get(&app.to_uppercase())
+                .map(|g| g.builds.clone())
+                .unwrap_or_default(),
+            Tables::Index(None) => Builds::new(),
+        }
+    }
+
+    /// Whether this version of a game can be built here (version None: not known). "kits" while a release has no kit index yet:
+    /// whether the game builds is not known before it is fetched.
     pub fn support(&self, app: &str, version: Option<u64>) -> Support {
-        let builds = profile_builds(&self.repo, app);
+        let builds = self.builds(app);
         let supported = builds.values().cloned().collect::<Vec<_>>().join(", ");
         let mut s = Support {
             supported,
             ..Support::default()
         };
         if builds.is_empty() {
-            s.support = "profile".into();
+            s.support = if self.tables == Tables::Index(None) {
+                "kits"
+            } else {
+                "profile"
+            }
+            .into();
             s.supported.clear();
         } else if !self.phone_only_reason(app).is_empty() {
             s.support = "phone".into();
@@ -322,6 +409,23 @@ impl Packer {
 
     /// Every game with a profile: title ID, name and the versions it supports, by name.
     pub fn list_games(&self) -> Vec<ProfileGame> {
+        if let Tables::Index(games) = &self.tables {
+            let mut list: Vec<ProfileGame> = games
+                .iter()
+                .flat_map(|g| g.iter())
+                .map(|(app, g)| ProfileGame {
+                    app: app.clone(),
+                    name: if g.name.is_empty() {
+                        app.clone()
+                    } else {
+                        g.name.clone()
+                    },
+                    versions: g.builds.values().cloned().collect::<Vec<_>>().join(", "),
+                })
+                .collect();
+            list.sort_by_key(|g| g.name.to_lowercase());
+            return list;
+        }
         let names: BTreeMap<String, String> =
             std::fs::read_to_string(self.repo.join("peanuts").join("games.json"))
                 .ok()
@@ -359,7 +463,8 @@ impl Packer {
                     .map(|m| m[1].trim().to_string())
                     .unwrap_or_else(|| app.clone());
             }
-            let versions = profile_builds(&self.repo, &app)
+            let versions = self
+                .builds(&app)
                 .values()
                 .cloned()
                 .collect::<Vec<_>>()
@@ -408,7 +513,7 @@ impl Packer {
             updates.insert(t.version, t);
         }
         let newest = updates.keys().max().copied().unwrap_or(0);
-        let builds = profile_builds(&self.repo, app);
+        let builds = self.builds(app);
         let own: Vec<&Title> = titles
             .iter()
             .filter(|t| t.app == app && (t.kind != "update" || t.version == newest))
@@ -459,7 +564,7 @@ pub struct ProfileGame {
     pub versions: String,
 }
 
-/// Whether a game can be built here: support is ready, version, profile or phone. For version, wanted is the update the
+/// Whether a game can be built here: support is ready, version, profile, kits or phone. For version, wanted is the update the
 /// profile wants (its newest) and needs says so in words.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Support {
@@ -921,7 +1026,7 @@ impl Reader<'_> {
         let builds = if app.is_empty() {
             Builds::new()
         } else {
-            profile_builds(&self.packer.repo, &app)
+            self.packer.builds(&app)
         };
         Game {
             kind: "nup".into(),
@@ -948,7 +1053,7 @@ impl Reader<'_> {
         let builds = if app.is_empty() {
             Builds::new()
         } else {
-            profile_builds(&self.packer.repo, &app)
+            self.packer.builds(&app)
         };
         let mut numbers: Vec<u64> = std::fs::read_dir(dump.join("updates"))
             .map(|r| {

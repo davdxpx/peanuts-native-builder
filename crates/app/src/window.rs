@@ -268,7 +268,11 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
         .unwrap_or_default();
     let data = base::data_dir();
     let mut b = Builder::new(BuildSetup {
-        packer: Packer { python, repo },
+        packer: Packer {
+            python,
+            repo,
+            tables: game_tables(),
+        },
         importer: ImporterExe::find(&root).map(|i| Arc::new(i) as Arc<dyn build::game::Importer>),
         tools: Some(root.join("tools")),
         covers: data.join("covers"),
@@ -281,6 +285,28 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
     });
     b.kits = Some(kit_source());
     b
+}
+
+/// The game tables the builder reads: in a release, the signed kit index of the Peanuts Native version it follows (None until one
+/// is on this PC: whether a game builds is then not known); a copy without release.json reads its packer folder's own.
+fn game_tables() -> build::game::Tables {
+    let (peanuts, floor) = release();
+    if floor.is_none() {
+        return build::game::Tables::Packer;
+    }
+    let app = followed_app().unwrap_or(peanuts);
+    let index = kits::Kits::new(&app)
+        .index()
+        .and_then(|text| build::game::parse_index(&text, &app));
+    build::game::Tables::Index(index.map(Arc::new))
+}
+
+/// The kit index on this PC may have changed: the builder reads its game tables again (the game shown follows), and the Games
+/// page too.
+fn tables_changed() {
+    let tables = game_tables();
+    on_builder(|b| b.set_tables(tables));
+    load_profiles();
 }
 
 /// The kits a build needs (prepare.rs), from this release's floor.
@@ -434,9 +460,9 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     })));
     b.as_mut()
         .set_tools(obj(serde_json::json!({ "state": "", "rows": [] })));
-    b.as_mut().set_profiles(obj(
-        serde_json::json!({ "state": "", "message": "", "sha": "", "games": [] }),
-    ));
+    b.as_mut().set_profiles(obj(serde_json::json!({
+        "state": "", "message": "", "sha": "", "games": [], "missing": false, "getting": ""
+    })));
     b.as_mut()
         .set_devices(obj(serde_json::json!({ "state": "", "list": [] })));
     b.as_mut()
@@ -1130,13 +1156,23 @@ fn update_app(serial: String) {
 
 // ---- Kits ----
 
-/// The kit-download question (docs/plan/rust.md, Asking first).
-pub const KITS_QUESTION: &str = "The packer (110 MB) and each game's build kit (a few hundred KB) are fetched from GitHub when they are needed. Nothing is fetched before you allow it.";
+/// The kit-download question of Update profiles (docs/plan/rust.md, Asking first): the list of games now, the rest when a build
+/// needs it. `packer`: the packer kit's size, when the builder fetches one.
+pub fn kits_question(packer: Option<u64>) -> String {
+    let packer = packer
+        .map(|n| format!(" ({})", crate::prepare::size_words(n)))
+        .unwrap_or_default();
+    format!(
+        "The list of games Peanuts Native builds comes from GitHub now. The packer{packer} and a game's build kit (a few hundred KB) follow when you build it. Nothing is fetched before you allow it."
+    )
+}
 
 /// What waits for the answer to the kit-download question.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum AfterKits {
     Profiles,
+    /// A game's Get kit on the Games page.
+    Kit(String),
     /// The Build page's build.
     Build,
     /// The Tasks list's Start.
@@ -1145,7 +1181,7 @@ enum AfterKits {
 
 /// The kit-download question when a build of these games needs kits that are not on this PC and the user has not allowed kit
 /// downloads; None when it can go on (with what is on the PC, or allowed to fetch).
-fn kits_question(title_ids: &[String]) -> Option<String> {
+fn build_question(title_ids: &[String]) -> Option<String> {
     if kits::allowed(&base::settings_file()) == Some(true) {
         return None;
     }
@@ -1155,7 +1191,7 @@ fn kits_question(title_ids: &[String]) -> Option<String> {
 
 /// Asks first when the kits are missing and not allowed; `then` runs once the user said yes (now when nothing is to ask).
 fn ask_kits(title_ids: Vec<String>, then: AfterKits) {
-    match kits_question(&title_ids) {
+    match build_question(&title_ids) {
         Some(words) => {
             with(|s| s.after_kits = Some(then));
             if let Some(mut b) = backend() {
@@ -1169,6 +1205,7 @@ fn ask_kits(title_ids: Vec<String>, then: AfterKits) {
 fn go_on(then: AfterKits) {
     match then {
         AfterKits::Profiles => refresh_kits(),
+        AfterKits::Kit(title_id) => fetch_kit(title_id),
         AfterKits::Build => on_builder(|b| {
             b.build("");
         }),
@@ -1232,7 +1269,11 @@ fn refresh_kits() {
             }
             None => (peanuts.clone(), false),
         };
-        let got = kits::Kits::new(&app).refresh().map(|()| update_needed);
+        let kits = kits::Kits::new(&app);
+        let got = kits
+            .refresh()
+            .and_then(|()| kits.update())
+            .map(|_| update_needed);
         let _ = qt.queue(move |_| {
             let (state, message, said) = profiles_result(&got);
             if let Err(e) = &got {
@@ -1251,7 +1292,48 @@ fn refresh_kits() {
             if let Some(words) = said {
                 toast(words);
             }
-            load_profiles();
+            tables_changed();
+            show_kits();
+        });
+    });
+}
+
+/// A game's build kit fetched for the Games page (kit downloads allowed), on a thread; one at a time.
+fn fetch_kit(title_id: String) {
+    let Some(mut b) = backend() else { return };
+    let mut profiles = from_qmap(&b.profiles().clone());
+    if profiles
+        .get("getting")
+        .and_then(Value::as_str)
+        .is_some_and(|g| !g.is_empty())
+    {
+        return;
+    }
+    profiles.insert("getting".into(), Value::String(title_id.clone()));
+    b.as_mut().set_profiles(qmap(&profiles));
+    let app = followed_app().unwrap_or_else(|| release().0);
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let got = kits::Kits::new(&app).get(&title_id, &mut |_, _| true);
+        let _ = qt.queue(move |_| {
+            if let Some(mut b) = backend() {
+                let mut profiles = from_qmap(&b.profiles().clone());
+                profiles.insert("getting".into(), Value::String(String::new()));
+                b.as_mut().set_profiles(qmap(&profiles));
+            }
+            match got {
+                Ok(_) => toast("Kit fetched"),
+                Err(e) => {
+                    with(|s| {
+                        s.builder
+                            .log
+                            .add(&format!("[ERROR] The kit of {title_id} could not be fetched: {e}"), "")
+                    });
+                    toast("The kit could not be fetched. Check the internet connection, then try again");
+                }
+            }
+            tables_changed();
+            show_kits();
         });
     });
 }
@@ -1389,6 +1471,8 @@ fn show_kits() {
                 k.as_mut().set_size(qs(&view.size));
                 k.changed();
             }
+            // with kit downloads allowed, the follow fetched the newest index
+            tables_changed();
         });
     });
 }
@@ -1463,19 +1547,63 @@ pub fn import_words(taken: usize, picked: usize) -> String {
 
 // ---- Games ----
 
-/// The games a profile exists for, and the profiles' commit (builder_app._load_profiles), read on a thread.
+/// The Games page's rows: each game with its versions, its build kit's size and whether that kit is on this PC.
+pub fn game_rows(
+    games: &[build::game::ProfileGame],
+    manifest: &std::collections::BTreeMap<String, kits::Row>,
+    on_pc: &[String],
+) -> Vec<Value> {
+    games
+        .iter()
+        .map(|g| {
+            let row = manifest.get(&g.app);
+            serde_json::json!({
+                "app": g.app, "name": g.name, "versions": g.versions,
+                "kit": row.map(|r| crate::prepare::size_words(r.size)).unwrap_or_default(),
+                "here": row.is_some_and(|r| on_pc.contains(&r.file)),
+            })
+        })
+        .collect()
+}
+
+/// The games a profile exists for (builder_app._load_profiles), read on a thread: in a release the kit index's games with their
+/// kits, `missing` while no index is on this PC. What an update says (state, message) stays.
 fn load_profiles() {
     let (Some(packer), Some(qt)) = (with(|s| s.builder.packer.clone()), qt()) else {
         return;
     };
+    let app = release()
+        .1
+        .map(|_| followed_app().unwrap_or_else(|| release().0));
     std::thread::spawn(move || {
-        let (games, sha) = (packer.list_games(), packer.profile_sha());
+        let games = packer.list_games();
+        let (sha, rows) = match &app {
+            Some(app) => {
+                let kits = kits::Kits::new(app);
+                let on_pc: Vec<String> = kits
+                    .list()
+                    .iter()
+                    .filter_map(|l| l.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .collect();
+                let manifest = kits.manifest().unwrap_or_default();
+                (
+                    format!("Peanuts Native {app}"),
+                    game_rows(&games, &manifest, &on_pc),
+                )
+            }
+            None => (
+                packer.profile_sha(),
+                game_rows(&games, &Default::default(), &[]),
+            ),
+        };
+        let missing = packer.tables == build::game::Tables::Index(None);
         let _ = qt.queue(move |_| {
             if let Some(mut b) = backend() {
-                // shortcut: the profiles' update (state, message) comes with the build kits; until then nothing updates them
-                let profiles =
-                    serde_json::json!({ "state": "", "message": "", "sha": sha, "games": games });
-                b.as_mut().set_profiles(obj(profiles));
+                let mut profiles = from_qmap(&b.profiles().clone());
+                profiles.insert("sha".into(), Value::String(sha));
+                profiles.insert("games".into(), Value::Array(rows));
+                profiles.insert("missing".into(), Value::Bool(missing));
+                b.as_mut().set_profiles(qmap(&profiles));
             }
         });
     });
@@ -2363,6 +2491,13 @@ fn pref<'a>(s: &'a mut Settings, name: &str) -> Option<&'a mut String> {
 }
 
 /// The prod.keys in use: the chosen one while it is there, else `NX_KEYS` or `~/.switch/prod.keys` when that is there (as 1.2).
+/// Writes the window's settings over what the file holds now, so what others kept there meanwhile stays (the kit-download answer,
+/// which `kits` writes).
+fn save_settings(settings: &mut Settings, path: &std::path::Path) -> std::io::Result<()> {
+    settings.file = Settings::load(path).file;
+    settings.save(path)
+}
+
 fn keys_file(saved: &str) -> String {
     if !saved.is_empty() && std::path::Path::new(saved).is_file() {
         return saved.into();
@@ -2464,7 +2599,7 @@ impl qobject::Backend {
                 *field = value;
             }
             // as 1.2: the settings file keeps what else is in it; one that cannot be written is still used until the window closes
-            let _ = s.settings.save(&s.settings_file);
+            let _ = save_settings(&mut s.settings, &s.settings_file);
             match name.as_str() {
                 "keys" => s.builder.set_keys(&keys_file(&s.settings.keys)),
                 "output" => s.builder.set_output(&s.settings.output),
@@ -2588,10 +2723,27 @@ impl qobject::Backend {
         }
         if kits::allowed(&base::settings_file()) != Some(true) {
             with(|s| s.after_kits = Some(AfterKits::Profiles));
-            self.as_mut().set_kits_question(qs(KITS_QUESTION));
+            let packer = release().1.map(|k| k.size);
+            self.as_mut().set_kits_question(qs(&kits_question(packer)));
             return;
         }
         refresh_kits();
+    }
+    /// Games › Get kit: the game's build kit, after the kit-download question when kit downloads are not allowed.
+    pub fn get_kit(mut self: Pin<&mut Self>, title_id: QString) {
+        let id = title_id.to_string();
+        if kits::allowed(&base::settings_file()) != Some(true) {
+            let app = followed_app().unwrap_or_else(|| release().0);
+            let size = kits::Kits::new(&app)
+                .manifest()
+                .and_then(|m| m.get(&id).map(|r| r.size))
+                .unwrap_or(0);
+            with(|s| s.after_kits = Some(AfterKits::Kit(id)));
+            self.as_mut()
+                .set_kits_question(qs(&crate::prepare::question(None, size, 1)));
+            return;
+        }
+        fetch_kit(id);
     }
     pub fn answer_kits(mut self: Pin<&mut Self>, allow: bool) {
         self.as_mut().set_kits_question(QString::default());
@@ -4077,6 +4229,87 @@ mod tests {
             ("", "", None),
             "nothing to say before the question"
         );
+    }
+
+    #[test]
+    fn the_games_page_says_each_kit_and_whether_it_is_on_this_pc() {
+        let game = |app: &str, name: &str| build::game::ProfileGame {
+            app: app.into(),
+            name: name.into(),
+            versions: "1.0.4".into(),
+        };
+        let row = |app: &str, file: &str| kits::Row {
+            title_id: app.into(),
+            version: "1.2.3".into(),
+            file: file.into(),
+            size: 458_777,
+            sha256: String::new(),
+            build: String::new(),
+            play: String::new(),
+        };
+        let manifest = [
+            (
+                "010051F0207B2000".to_string(),
+                row("010051F0207B2000", "kit-010051F0207B2000-4b7c5770c4cc.zip"),
+            ),
+            (
+                "0100000000010000".to_string(),
+                row("0100000000010000", "kit-0100000000010000-88f063c5b104.zip"),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        // an older kit of the second game is on the PC, not the one the manifest names
+        let on_pc = vec![
+            "kit-010051F0207B2000-4b7c5770c4cc.zip".to_string(),
+            "kit-0100000000010000-000000000000.zip".to_string(),
+        ];
+        let rows = game_rows(
+            &[
+                game("010051F0207B2000", "Tomodachi Life: Living the Dream"),
+                game("0100000000010000", "Super Mario Odyssey"),
+                game("0100000000020000", "No kit"),
+            ],
+            &manifest,
+            &on_pc,
+        );
+        assert_eq!(
+            rows[0],
+            serde_json::json!({ "app": "010051F0207B2000", "name": "Tomodachi Life: Living the Dream", "versions": "1.0.4", "kit": "448 KB", "here": true })
+        );
+        assert_eq!(
+            (rows[1]["kit"].as_str(), rows[1]["here"].as_bool()),
+            (Some("448 KB"), Some(false))
+        );
+        assert_eq!(
+            (rows[2]["kit"].as_str(), rows[2]["here"].as_bool()),
+            (Some(""), Some(false))
+        );
+    }
+
+    #[test]
+    fn update_profiles_asks_for_the_list_of_games_first() {
+        assert_eq!(
+            kits_question(Some(113_743_958)),
+            "The list of games Peanuts Native builds comes from GitHub now. The packer (108 MB) and a game's build kit (a few hundred KB) follow when you build it. Nothing is fetched before you allow it."
+        );
+        assert!(kits_question(None).contains("The packer and a game's build kit"));
+    }
+
+    #[test]
+    fn a_setting_saved_later_keeps_the_kit_download_answer() {
+        let dir = std::env::temp_dir().join(format!("pnb-app-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".peanuts_builder_win.json");
+        // the window read its settings before the question was answered
+        let mut window = Settings::load(&file);
+        kits::set_allowed(&file, true).unwrap();
+        window.window = "1280,840,0".into();
+        save_settings(&mut window, &file).unwrap();
+        assert_eq!(kits::allowed(&file), Some(true));
+        assert_eq!(Settings::load(&file).window, "1280,840,0");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -15,6 +15,7 @@ AppPage {
     readonly property bool queueing: backend.upNext.waiting > 0   // games wait: a new one goes on the list
     readonly property bool unsupported: game.support === "version" && !forced
     readonly property var found: backend.more.found || ({})   // an update the page found by itself
+    readonly property bool rereading: backend.more.checking === true   // files read again on the card (Add update or DLC, a file removed)
 
     signal filesWanted()
     signal folderWanted()
@@ -25,7 +26,7 @@ AppPage {
 
     onAtChanged: flick.contentY = 0
 
-    Shortcut { sequences: ["Ctrl+B"]; enabled: page.shown && page.at === "ready" && page.buildable && !page.checking && !page.queueing; onActivated: backend.build() }
+    Shortcut { sequences: ["Ctrl+B"]; enabled: page.shown && page.at === "ready" && page.buildable && !page.checking && !page.queueing && !page.rereading; onActivated: backend.build() }
 
     UpdateNotice { id: updateNotice; width: parent.width }
     WatchNotice { id: watchNotice; width: parent.width }
@@ -180,7 +181,8 @@ AppPage {
                             Words { width: parent.width; style: "small"; text: page.verdict()[1]; visible: text !== "" }
                             Push { visible: page.game.tight === true; kind: "quiet"; pic: "storage"; text: "Free space in Tools › Storage"; onClicked: page.storageWanted() }
                             // Add update or DLC: what the picked files are, why some did not join, an update found by itself
-                            Words { visible: backend.more.checking === true; width: parent.width; style: "small"; text: "Reading the picked files" }
+                            Words { visible: page.rereading; width: parent.width; topPadding: 4; style: "small"; text: "Reading the game files" }
+                            Strip { visible: page.rereading; width: parent.width; counted: false }
                             Repeater {
                                 model: backend.more.refused || []
                                 Words { required property var modelData; width: parent.width; style: "small"; color: Look.danger; text: modelData; wrapMode: Text.WrapAnywhere }
@@ -213,6 +215,7 @@ AppPage {
                             big: true
                             implicitWidth: 160
                             visible: page.buildable && !page.queueing
+                            enabled: !page.rereading
                             tip: "Ctrl+B"
                             onClicked: backend.build()
                         }
@@ -222,6 +225,7 @@ AppPage {
                             kind: page.queueing ? "primary" : "tonal"
                             pic: "add"
                             big: true
+                            enabled: !page.rereading
                             onClicked: backend.upNext.addCurrent()
                         }
                         Push {
@@ -230,20 +234,21 @@ AppPage {
                             kind: page.found.file !== undefined ? "tonal" : page.unsupported ? "primary" : "quiet"
                             pic: "add"
                             big: true
-                            enabled: backend.busy === "" && backend.more.checking !== true
+                            enabled: backend.busy === "" && !page.rereading
                             onClicked: backend.moreWanted()
                         }
                         Push { visible: page.unsupported; text: "Build anyway"; big: true; pic: "build"; onClicked: backend.setOption("anyVersion", true) }
                         Push {
-                            visible: page.game.support === "profile"
-                            text: "Update profiles"
+                            // no profile, or no kit index yet: the index is fetched (asked first while kit downloads are not allowed)
+                            visible: page.game.support === "profile" || page.game.support === "kits"
+                            text: page.game.support === "profile" ? "Update profiles" : backend.kits.allowed ? "Get the game list" : "Allow kit downloads"
                             kind: "primary"
                             pic: "download"
                             big: true
-                            enabled: backend.profiles.state !== "updating"
+                            enabled: backend.profiles.state !== "updating" && !page.rereading
                             onClicked: backend.updateProfiles()
                         }
-                        Push { visible: page.game.kind === "files" && page.buildable; text: "Check files"; big: true; onClicked: backend.checkFiles() }
+                        Push { visible: page.game.kind === "files" && page.buildable; enabled: !page.rereading; text: "Check files"; big: true; onClicked: backend.checkFiles() }
                     }
                     Strip { visible: page.at === "ready" && backend.profiles.state === "updating"; width: parent.width; counted: false }
 
@@ -381,7 +386,7 @@ AppPage {
                     value: modelData.words
                     trailing: Tap {
                         visible: !modelData.base && page.game.parts.length > 1
-                        enabled: backend.busy === ""
+                        enabled: backend.busy === "" && !page.rereading
                         implicitWidth: 38
                         implicitHeight: 38
                         radius: 19
@@ -397,7 +402,7 @@ AppPage {
         }
         Notice {
             width: parent.width
-            visible: page.at === "ready" && page.game.support === "profile" && backend.profiles.message !== ""
+            visible: page.at === "ready" && (page.game.support === "profile" || page.game.support === "kits") && backend.profiles.message !== ""
             title: backend.profiles.message
             bad: backend.profiles.state === "failed"
             Push { visible: backend.profiles.state === "release"; text: "Open releases"; kind: "soft"; pic: "external"; onClicked: backend.open("releases") }
@@ -656,6 +661,12 @@ AppPage {
             return ["A file is damaged or incomplete", "The log names it. Your files are unchanged."]
         if (game.support === "profile")
             return ["This game has no profile yet", "Update the game profiles. If it is still missing, the game is not supported yet."]
+        if (game.support === "kits" && backend.profiles.state === "updating")
+            return ["Getting the list of games", "Whether this game builds is known in a moment."]
+        if (game.support === "kits")
+            return ["Whether this game builds is not known yet", backend.kits.allowed
+                    ? "The list of games Peanuts Native builds comes from GitHub with the kits. Get it to see this game's versions."
+                    : "The list of games Peanuts Native builds comes from GitHub with the kits. Nothing is fetched before you allow it."]
         if (game.support === "phone")
             return ["This game has to be built on the device", "A step of it only works in the Peanuts app. Copy the game files there and use Build."]
         if (game.support === "version" && !forced) {

@@ -143,6 +143,9 @@ pub mod qobject {
         fn open_output(self: Pin<&mut Backend>);
         #[qinvokable]
         fn update_profiles(self: Pin<&mut Backend>);
+        /// Games › Get kit: a game's build kit, asked first while kit downloads are not allowed.
+        #[qinvokable]
+        fn get_kit(self: Pin<&mut Backend>, title_id: QString);
         #[qinvokable]
         fn check_tools(self: Pin<&mut Backend>);
         #[qinvokable]

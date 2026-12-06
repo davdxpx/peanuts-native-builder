@@ -77,6 +77,7 @@ impl Bench {
             packer: Packer {
                 python: python(),
                 repo,
+                ..Packer::default()
             },
             importer: Some(imp.clone()),
             tools: None,
@@ -668,6 +669,76 @@ fn joining_an_update_makes_the_version_supported() {
 }
 
 #[test]
+fn add_update_or_dlc_reads_on_the_card_and_never_leaves_it() {
+    let mut w = Bench::new(ADD_PROFILE, 131072);
+    let base = w.file("card", "First Game.nsp");
+    w.drop(&[&base]);
+    let update = w.file("card", "First Game update.nsp");
+    w.b.add_more(vec![s(&update)]);
+    assert!(w.b.more.checking);
+    // nothing is built or queued from a card that is being read
+    assert!(!w.b.build(""));
+    w.b.add_current();
+    assert!(w.b.queue.entries.is_empty());
+    let mut seen = Vec::new();
+    let end = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < end && (w.b.more.checking || w.b.game.support.support != "ready") {
+        w.events.extend(w.b.drain());
+        seen.push((w.b.state, w.b.game.name.clone()));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        seen.iter()
+            .all(|(state, name)| *state == "ready" && name == "First Game"),
+        "{seen:?}"
+    );
+    assert_eq!(
+        (w.b.more.checking, w.b.game.contents.as_deref()),
+        (false, Some("Base v0 · Update 1.2.0"))
+    );
+}
+
+#[test]
+fn a_kit_index_fetched_later_reads_the_game_again_on_its_card() {
+    let mut w = Bench::new(ADD_PROFILE, 131072);
+    w.b.packer.tables = crate::game::Tables::Index(None);
+    let (base, update) = (
+        w.file("index", "First Game.nsp"),
+        w.file("index", "First Game update.nsp"),
+    );
+    w.drop(&[&base, &update]);
+    assert_eq!(
+        (w.b.game.support.support.as_str(), w.b.game.version.as_str()),
+        ("kits", "v131072")
+    );
+    let index = crate::game::parse_index(
+        &format!(
+            "# build kit index	format 1	app 0.1.11
+{ONE}	First Game	1	ab	131072 @1.2.0 main=00
+"
+        ),
+        "0.1.11",
+    )
+    .unwrap();
+    let tables = crate::game::Tables::Index(Some(Arc::new(index)));
+    w.b.set_tables(tables.clone());
+    assert_eq!((w.b.state, w.b.more.checking), ("ready", true));
+    w.wait(|b| !b.more.checking);
+    assert_eq!(
+        (
+            w.b.state,
+            w.b.game.support.support.as_str(),
+            w.b.game.version.as_str()
+        ),
+        ("ready", "ready", "1.2.0")
+    );
+    let probed = w.imp.probed().len();
+    w.b.set_tables(tables); // the same index again: nothing is read
+    assert!(!w.b.more.checking);
+    assert_eq!(w.imp.probed().len(), probed);
+}
+
+#[test]
 fn a_file_of_another_game_is_refused() {
     let mut w = Bench::new(ADD_PROFILE, 131072);
     let base = w.file("refuse", "First Game.nsp");
@@ -789,8 +860,10 @@ fn removing_a_file_reads_the_game_again() {
     );
     let before = w.imp.probed().len();
     w.b.remove_file(&s(&update));
-    assert_eq!(w.b.state, "reading");
-    w.wait(|b| b.state == "ready");
+    // read again on its card: the page stays on the game
+    assert_eq!((w.b.state, w.b.more.checking), ("ready", true));
+    w.wait(|b| !b.more.checking);
+    assert_eq!(w.b.state, "ready");
     let g = w.b.game.clone();
     assert_eq!(
         (
@@ -875,11 +948,17 @@ fn the_kits_come_first_and_the_build_runs_with_their_packer() {
     w.drop(&[&nup]);
     let source = kits(Ok(w.b.packer.clone()), false);
     w.b.kits = Some(source.clone());
+    let index = crate::game::Tables::Index(Some(Arc::default()));
+    w.b.packer.tables = index.clone();
     assert!(w.b.build(""));
     assert_eq!(w.b.state, "building");
     w.wait(|b| b.state != "building");
     assert_eq!(w.b.state, "done", "{:?}", w.b.log.lines);
     assert_eq!(*source.asked.lock().unwrap(), vec![ONE.to_string()]);
+    assert_eq!(
+        w.b.packer.tables, index,
+        "the kits' packer reads the same game tables"
+    );
     let rows: Vec<(&str, &str)> =
         w.b.progress
             .rows
