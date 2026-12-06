@@ -30,6 +30,17 @@ fn files(dir: &Path, root: &Path, out: &mut Vec<QResourceFile>) {
     }
 }
 
+/// Every QObject's bridge, one file each.
+fn objects() -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir("src/objects")
+        .expect("src/objects")
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    files
+}
+
 fn main() {
     // not canonicalized: on Windows that gives a \?\ path, which rcc does not read
     let qml = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -41,7 +52,7 @@ fn main() {
     files(&qml, &qml, &mut qrc);
     println!("cargo::rerun-if-changed={}", qml.display());
     let builder = CxxQtBuilder::new()
-        .file("src/qobjects.rs")
+        .files(objects())
         .qt_module("Gui")
         .qt_module("Qml")
         .qt_module("Quick")

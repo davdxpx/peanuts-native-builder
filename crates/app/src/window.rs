@@ -1,11 +1,32 @@
 // Developed by @davdxpx
 //! What the QObjects show and do. Only the Qt thread touches them; the crates' work runs on threads and is taken in by a timer.
 
-use crate::qobject::{
-    self, Backend, BuildQueue, Entries, Hub, Library, LiveLines, Log, Moves, QHash_i32_QByteArray,
-    QList_QVariant, QMap_QString_QVariant, QModelIndex, QString, QStringList, QVariant, Reports,
-    Saves, Setup, Storage, Updates, Watch, Watched,
+use crate::objects::{
+    backend::qobject::{self, Backend},
+    build_queue::qobject::BuildQueue,
+    entries::qobject::Entries,
+    hub::qobject::Hub,
+    library::qobject::Library,
+    live_lines::qobject::LiveLines,
+    log::qobject::Log,
+    moves::qobject::Moves,
+    reports::qobject::Reports,
+    saves::qobject::Saves,
+    setup::qobject::Setup,
+    storage::qobject::Storage,
+    updates::qobject::Updates,
+    watch::qobject::Watch,
+    watched::qobject::Watched,
 };
+use cxx_qt::QObject;
+use cxx_qt_lib::{
+    QHash, QHashPair_i32_QByteArray, QList, QMap, QMapPair_QString_QVariant, QModelIndex, QString,
+    QStringList, QVariant,
+};
+
+type QMap_QString_QVariant = QMap<QMapPair_QString_QVariant>;
+type QList_QVariant = QList<QVariant>;
+type QHash_i32_QByteArray = QHash<QHashPair_i32_QByteArray>;
 use base::Settings;
 use build::builder::{Builder, Setup};
 use build::game::{ImporterExe, Packer};
@@ -172,10 +193,55 @@ fn backend() -> Option<Pin<&'static mut Backend>> {
         .map(|p| unsafe { Pin::new_unchecked(&mut *p) })
 }
 
-fn child<T>(p: *mut T) -> Option<Pin<&'static mut T>> {
-    // SAFETY: the children are made with the backend as their parent and live as long as it
-    (!p.is_null()).then(|| unsafe { Pin::new_unchecked(&mut *p) })
+/// The objects backend holds, each as it registered itself when Qt made it.
+#[derive(Default)]
+struct Objects {
+    saves: Option<*mut Saves>,
+    watched: Option<*mut Watched>,
+    updates: Option<*mut Updates>,
+    up_next: Option<*mut BuildQueue>,
+    library: Option<*mut Library>,
+    storage: Option<*mut Storage>,
+    hub: Option<*mut Hub>,
+    reports: Option<*mut Reports>,
+    setup: Option<*mut Setup>,
 }
+
+thread_local! {
+    static OBJECTS: RefCell<Objects> = RefCell::new(Objects::default());
+}
+
+macro_rules! object {
+    ($name:ident) => {
+        // SAFETY: the objects are children of the backend, made before the window opens and dropped with it; only the Qt thread
+        // reads the registry
+        OBJECTS.with(|o| o.borrow().$name).map(|p| unsafe { Pin::new_unchecked(&mut *p) })
+    };
+}
+
+macro_rules! registers {
+    ($($ty:ident => $name:ident),*) => {$(
+        impl cxx_qt::Initialize for $ty {
+            fn initialize(self: Pin<&mut Self>) {
+                // SAFETY: only the pointer is kept; see object!
+                let p = unsafe { self.get_unchecked_mut() as *mut $ty };
+                OBJECTS.with(|o| o.borrow_mut().$name = Some(p));
+            }
+        }
+    )*};
+}
+
+registers!(Saves => saves, Watched => watched, Updates => updates, BuildQueue => up_next, Library => library, Storage => storage, Hub => hub, Reports => reports, Setup => setup);
+
+macro_rules! nothing_to_register {
+    ($($ty:ident),*) => {$(
+        impl cxx_qt::Initialize for $ty {
+            fn initialize(self: Pin<&mut Self>) {}
+        }
+    )*};
+}
+
+nothing_to_register!(Log, Entries, LiveLines, Moves, Watch);
 
 fn toast(words: &str) {
     if let Some(b) = backend() {
@@ -206,7 +272,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     b.as_mut().set_version(qs(&version));
     show_watched();
     show_prefs(b.as_mut());
-    if let Some(s) = child(*b.saves()) {
+    if let Some(s) = object!(saves) {
         s.count();
     }
 }
@@ -236,8 +302,7 @@ fn show_watched() {
     }) else {
         return;
     };
-    let Some(b) = backend() else { return };
-    let Some(mut w) = child(*b.watched()) else {
+    let Some(mut w) = object!(watched) else {
         return;
     };
     let folders: Vec<Value> = rows
@@ -358,17 +423,17 @@ pub struct BackendRust {
     builder_version: QString,
     keys_file: QString,
     version: QString,
-    log: *mut Log,
-    up_next: *mut BuildQueue,
-    library: *mut Library,
-    storage: *mut Storage,
-    updates: *mut Updates,
-    hub: *mut Hub,
-    watch: *mut Watch,
-    saves: *mut Saves,
-    reports: *mut Reports,
-    watched: *mut Watched,
-    setup: *mut Setup,
+    log: *mut QObject,
+    up_next: *mut QObject,
+    library: *mut QObject,
+    storage: *mut QObject,
+    updates: *mut QObject,
+    hub: *mut QObject,
+    watch: *mut QObject,
+    saves: *mut QObject,
+    reports: *mut QObject,
+    watched: *mut QObject,
+    setup: *mut QObject,
 }
 
 impl qobject::Backend {
@@ -468,7 +533,7 @@ fn log_roles() -> QHash_i32_QByteArray {
     roles
 }
 
-impl qobject::Log {
+impl Log {
     pub fn row_count(&self, _parent: &QModelIndex) -> i32 {
         self.lines.len() as i32
     }
@@ -480,7 +545,7 @@ impl qobject::Log {
     }
 }
 
-impl qobject::LiveLines {
+impl LiveLines {
     pub fn row_count(&self, _parent: &QModelIndex) -> i32 {
         self.lines.len() as i32
     }
@@ -498,7 +563,7 @@ pub struct EntriesRust {
     pub entries: Vec<Value>,
 }
 
-impl qobject::Entries {
+impl Entries {
     pub fn row_count(&self, _parent: &QModelIndex) -> i32 {
         self.entries.len() as i32
     }
@@ -519,7 +584,7 @@ impl qobject::Entries {
 
 #[derive(Default)]
 pub struct BuildQueueRust {
-    model: *mut Entries,
+    model: *mut QObject,
     waiting: i32,
     finished_count: i32,
     is_running: bool,
@@ -529,7 +594,7 @@ pub struct BuildQueueRust {
     plan_sheet: QMap_QString_QVariant,
 }
 
-impl qobject::BuildQueue {
+impl BuildQueue {
     pub fn add_current(self: Pin<&mut Self>) {}
     pub fn move_up(self: Pin<&mut Self>, _id: QString) {}
     pub fn move_down(self: Pin<&mut Self>, _id: QString) {}
@@ -552,12 +617,12 @@ impl qobject::BuildQueue {
 #[derive(Default)]
 pub struct LibraryRust {
     busy: QString,
-    moves: *mut Moves,
+    moves: *mut QObject,
     copying: QMap_QString_QVariant,
     packs: QList_QVariant,
 }
 
-impl qobject::Library {
+impl Library {
     pub fn add(self: Pin<&mut Self>, _game: QMap_QString_QVariant) {}
     pub fn refresh(self: Pin<&mut Self>) {}
     pub fn copy_to_phone(self: Pin<&mut Self>, _id: QString) {}
@@ -566,7 +631,7 @@ impl qobject::Library {
     pub fn build_again(self: Pin<&mut Self>, _id: QString) -> QList_QVariant {
         QList_QVariant::default()
     }
-    pub fn remove(self: Pin<&mut Self>, _id: QString, _delete: bool) {}
+    pub fn remove(self: Pin<&mut Self>, _id: QString, _delete_pack: bool) {}
 }
 
 #[derive(Default)]
@@ -574,7 +639,7 @@ pub struct MovesRust {
     state: QMap_QString_QVariant,
 }
 
-impl qobject::Moves {
+impl Moves {
     pub fn start(
         self: Pin<&mut Self>,
         _serial: QString,
@@ -595,7 +660,7 @@ pub struct StorageRust {
     blocked: bool,
 }
 
-impl qobject::Storage {
+impl Storage {
     pub fn count(self: Pin<&mut Self>) {}
     pub fn plan(self: Pin<&mut Self>, _all: bool) -> QMap_QString_QVariant {
         QMap_QString_QVariant::default()
@@ -631,12 +696,9 @@ impl Default for UpdatesRust {
     }
 }
 
-impl qobject::Updates {
+impl Updates {
     pub fn check(self: Pin<&mut Self>) {}
-    pub fn set_on_start(self: Pin<&mut Self>, on: bool) {
-        self.set_on_start_value(on);
-    }
-    fn set_on_start_value(mut self: Pin<&mut Self>, on: bool) {
+    pub fn set_on_start(mut self: Pin<&mut Self>, on: bool) {
         self.as_mut().rust_mut().on_start = on;
         self.on_start_changed();
     }
@@ -655,7 +717,7 @@ pub struct HubRust {
     busy: QString,
 }
 
-impl qobject::Hub {
+impl Hub {
     pub fn set_findings(self: Pin<&mut Self>, _serial: QString, _findings: QMap_QString_QVariant) {}
     pub fn close_panel(self: Pin<&mut Self>) {}
     pub fn rename(self: Pin<&mut Self>, _serial: QString, _name: QString) {}
@@ -668,42 +730,8 @@ impl qobject::Hub {
 #[derive(Default)]
 pub struct WatchRust;
 
-impl qobject::Watch {
+impl Watch {
     pub fn look(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
-    pub fn drain(_backend: Pin<&mut Backend>) {
-        let events = with(|s| s.builder.drain()).unwrap_or_default();
-        for e in events {
-            match e {
-                build::builder::Event::Toast(words) => toast(&words),
-                build::builder::Event::Changed => show_watched(),
-                _ => {}
-            }
-        }
-    }
-
-    /// Settings › Library › Watched folders, and the notice of game files that landed in one.
-    fn show_watched() {
-        let Some((rows, notice)) = with(|s| {
-            (
-                s.builder.watched.folder_rows(),
-                s.builder.watched.notice.clone(),
-            )
-        }) else {
-            return;
-        };
-        let Some(b) = backend() else { return };
-        let Some(mut w) = child(*b.watched()) else {
-            return;
-        };
-        let folders: Vec<Value> = rows
-            .iter()
-            .map(|r| serde_json::json!({ "path": r.path, "words": r.words }))
-            .collect();
-        w.as_mut().set_folders(qlist(&folders));
-        w.as_mut().set_notice(obj(notice.map(|n| serde_json::json!({ "title": n.title, "detail": n.detail, "copy": n.copy, "count": n.count })).unwrap_or(Value::Null)));
-        w.changed();
-    }
-
     pub fn look_again(self: Pin<&mut Self>, _serial: QString) {}
     pub fn clean_up(self: Pin<&mut Self>, _serial: QString, _paths: QList_QVariant) {}
 }
@@ -733,7 +761,7 @@ fn space_words(size: u64, backups: usize, games: usize) -> String {
     )
 }
 
-impl qobject::Saves {
+impl Saves {
     pub fn settled(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
     pub fn carry_on(self: Pin<&mut Self>, _ident: QString) {}
     pub fn count(mut self: Pin<&mut Self>) {
@@ -773,12 +801,12 @@ impl qobject::Saves {
 pub struct ReportsRust {
     stops: QMap_QString_QVariant,
     report: QMap_QString_QVariant,
-    live: *mut LiveLines,
+    live: *mut QObject,
     live_state: QMap_QString_QVariant,
     watching: QString,
 }
 
-impl qobject::Reports {
+impl Reports {
     pub fn fetch(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
     pub fn make(self: Pin<&mut Self>, _serial: QString, _words: QString) {}
     pub fn copy_text(self: Pin<&mut Self>) {}
@@ -795,7 +823,7 @@ pub struct WatchedRust {
     folders: QList_QVariant,
 }
 
-impl qobject::Watched {
+impl Watched {
     pub fn read(self: Pin<&mut Self>) {
         with(|s| s.builder.read_watched());
     }
@@ -829,7 +857,7 @@ pub struct SetupRust {
     updating: QMap_QString_QVariant,
 }
 
-impl qobject::Setup {
+impl Setup {
     pub fn open(self: Pin<&mut Self>, _serial: QString) {}
     pub fn close(self: Pin<&mut Self>) {}
     pub fn retry(self: Pin<&mut Self>) {}

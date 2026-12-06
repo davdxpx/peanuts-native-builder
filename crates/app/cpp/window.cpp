@@ -22,11 +22,26 @@
 #include <QtQuick/QQuickWindow>
 #include <QtSvg/QSvgRenderer>
 
-#include "app/src/qobjects.cxxqt.h"
+#include "app/src/objects/backend.cxxqt.h"
+#include "app/src/objects/build_queue.cxxqt.h"
+#include "app/src/objects/entries.cxxqt.h"
+#include "app/src/objects/hub.cxxqt.h"
+#include "app/src/objects/library.cxxqt.h"
+#include "app/src/objects/live_lines.cxxqt.h"
+#include "app/src/objects/log.cxxqt.h"
+#include "app/src/objects/moves.cxxqt.h"
+#include "app/src/objects/reports.cxxqt.h"
+#include "app/src/objects/saves.cxxqt.h"
+#include "app/src/objects/setup.cxxqt.h"
+#include "app/src/objects/storage.cxxqt.h"
+#include "app/src/objects/updates.cxxqt.h"
+#include "app/src/objects/watch.cxxqt.h"
+#include "app/src/objects/watched.cxxqt.h"
 
 #ifdef _WIN32
 #include <windows.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #endif
 
 namespace {
@@ -418,7 +433,7 @@ int run_window()
     };
     titleBar();
     QObject::connect(window, &QQuickWindow::colorChanged, window, titleBar);
-    QObject::connect(backend, &Backend::finished, window, [window] { QGuiApplication::alert(window, 0); });
+    QObject::connect(backend, &Backend::finished, window, [window] { window->alert(0); });
     window_ready(*backend);
     // what the builder's threads did, taken in every 80 ms (as 1.2)
     auto* drainer = new QTimer(backend);
