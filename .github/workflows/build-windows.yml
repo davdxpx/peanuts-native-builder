@@ -477,6 +477,8 @@ jobs:
           # a first start on a clean home: the folders follow XDG (docs/plan/linux.md)
           export HOME="$RUNNER_TEMP/pnb-home"
           unset XDG_DATA_HOME XDG_CONFIG_HOME
+          # the AppImage's own Qt, not the one install-qt-action put on the paths
+          unset LD_LIBRARY_PATH QT_PLUGIN_PATH QML2_IMPORT_PATH QT_ROOT_DIR
           mkdir -p "$HOME"
           Xvfb :99 -screen 0 1600x1000x24 > /dev/null 2>&1 &
           export DISPLAY=:99
@@ -495,6 +497,26 @@ jobs:
           echo "=== the data folder"
           find "$HOME" -maxdepth 4 | sort
           test -d "$HOME/.local/share/PeanutsNativeBuilder"
+
+      - name: The AppImage starts on a bare Ubuntu 22.04 too
+        # what any desktop has and the AppImage leaves to the system, nothing of Qt: the AppImage brings the rest
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -e IMAGE ubuntu:22.04 bash -euc '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb xauth libgl1 libegl1               libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0 libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 fonts-dejavu-core > /dev/null
+            export HOME=/tmp/home APPIMAGE_EXTRACT_AND_RUN=1 QT_FORCE_STDERR_LOGGING=1
+            mkdir -p "$HOME"
+            Xvfb :99 -screen 0 1280x800x24 > /dev/null 2>&1 &
+            export DISPLAY=:99
+            sleep 2
+            "/dist/$IMAGE" > /tmp/start.log 2>&1 &
+            pid=$!
+            sleep 12
+            cat /tmp/start.log
+            kill -0 "$pid" || { echo "the AppImage did not stay running on a bare Ubuntu 22.04" >&2; exit 1; }
+            test -f "$HOME/.local/share/PeanutsNativeBuilder/library.json"
+            kill "$pid"
+            echo "ok: it runs on a bare Ubuntu 22.04"'
 
       - name: Upload Linux GUI screenshot
         uses: actions/upload-artifact@v4
