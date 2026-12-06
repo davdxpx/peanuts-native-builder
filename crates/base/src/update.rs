@@ -119,23 +119,47 @@ fn agent() -> ureq::Agent {
 
 /// The newest release's `release.json` at `url` ([`LATEST`]).
 pub fn fetch_release(url: &str) -> Result<Release, Error> {
+    let raw = get(url).map_err(|e| {
+        Error::Words(match e {
+            GetError::NotFound => NOT_FOUND,
+            GetError::Status(_) => UNREADABLE,
+            GetError::Offline => OFFLINE,
+        })
+    })?;
+    parse_release(&raw[..raw.len().min(65536)]).ok_or(Error::Words(UNREADABLE))
+}
+
+/// Why [`get`] brought nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GetError {
+    /// HTTP 404.
+    NotFound,
+    /// Another HTTP status than 200 and 404.
+    Status(u16),
+    /// No connection, a timeout, or the body broke off.
+    Offline,
+}
+
+/// A whole file from `url`, not cached on the way (`release.json`, the app's checksum for Set up).
+pub fn get(url: &str) -> Result<Vec<u8>, GetError> {
     let r = agent()
         .get(url)
         .header("Cache-Control", "no-cache")
         .call()
-        .map_err(|_| Error::Words(OFFLINE))?;
+        .map_err(|_| GetError::Offline)?;
     match r.status().as_u16() {
         200 => {}
-        404 => return Err(Error::Words(NOT_FOUND)),
-        _ => return Err(Error::Words(UNREADABLE)),
+        404 => return Err(GetError::NotFound),
+        s => return Err(GetError::Status(s)),
     }
     let mut raw = Vec::new();
     r.into_body()
-        .into_reader()
-        .take(65536)
+        .into_with_config()
+        .limit(u64::MAX)
+        .reader()
         .read_to_end(&mut raw)
-        .map_err(|_| Error::Words(OFFLINE))?;
-    parse_release(&raw).ok_or(Error::Words(UNREADABLE))
+        .map_err(|_| GetError::Offline)?;
+    Ok(raw)
 }
 
 /// Installed (Inno Setup's uninstaller is beside the program) or portable.

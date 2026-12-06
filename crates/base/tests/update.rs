@@ -142,6 +142,13 @@ fn serve(release: Arc<Mutex<Vec<u8>>>) -> String {
                 body()
             };
             let mut s = s;
+            // /status/<code> answers with that status and nothing else
+            if let Some(code) = path.strip_prefix("/status/") {
+                let head =
+                    format!("HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = s.write_all(head.as_bytes());
+                continue;
+            }
             if start >= data.len() && start > 0 {
                 let _ = s.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 continue;
@@ -222,6 +229,22 @@ fn a_release_json_that_fails_any_check_is_ignored() {
         bad[key] = value.clone();
         assert_eq!(parse(&bad), None, "{key}: {value}");
     }
+}
+
+#[test]
+fn get_tells_not_found_another_status_and_offline_apart() {
+    let url = serve(Arc::default());
+    assert_eq!(get(&format!("{url}/f")), Ok(body()));
+    assert_eq!(get(&format!("{url}/status/404")), Err(GetError::NotFound));
+    assert_eq!(
+        get(&format!("{url}/status/503")),
+        Err(GetError::Status(503))
+    );
+    assert_eq!(
+        fetch_release(&format!("{url}/status/404")),
+        Err(Error::Words(NOT_FOUND))
+    );
+    assert_eq!(get("http://127.0.0.1:9/f"), Err(GetError::Offline));
 }
 
 #[test]
