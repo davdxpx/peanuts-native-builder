@@ -1070,7 +1070,7 @@ fn update_app(serial: String) {
                 None => {
                     // it waits: tried again after a while
                     let again = serial.clone();
-                    let qt = qt();
+                    let qt = self::qt();
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_secs_f64(
                             devices::tasks::RECHECK,
@@ -1348,15 +1348,13 @@ fn start_plan() {
 fn run_plan(
     plan: &devices::tasks::Plan,
     records: &std::collections::HashMap<String, Map<String, Value>>,
-) {
+) -> Vec<String> {
     with(|s| {
         let made = crate::tasks::plan_entries(plan, records, &s.builder.options);
         if made.is_empty() {
-            return;
+            return Vec::new();
         }
-        for e in made {
-            s.builder.queue.push(e);
-        }
+        let ids: Vec<String> = made.into_iter().map(|e| s.builder.queue.push(e)).collect();
         s.builder.queue.save();
         // the Build page's own game stays where it is; a build that runs on its own is waited for
         if s.builder.queue.running {
