@@ -34,8 +34,6 @@ pub mod qobject {
         #[qinvokable]
         fn clean_up(self: Pin<&mut Watch>, serial: QString, paths: QList_QVariant);
     }
-
-    impl cxx_qt::Initialize for Watch {}
 }
 
 use crate::window::WatchRust;

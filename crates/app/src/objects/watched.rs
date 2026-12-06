@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_watched(object: Pin<&mut Watched>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -46,8 +51,6 @@ pub mod qobject {
         #[qinvokable]
         fn build(self: Pin<&mut Watched>);
     }
-
-    impl cxx_qt::Initialize for Watched {}
 }
 
-use crate::window::WatchedRust;
+use crate::window::{WatchedRust, register_watched};

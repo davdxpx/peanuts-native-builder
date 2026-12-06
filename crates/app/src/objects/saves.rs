@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_saves(object: Pin<&mut Saves>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -55,8 +60,6 @@ pub mod qobject {
         #[qinvokable]
         fn put(self: Pin<&mut Saves>, serial: QString, title_id: QString, ident: QString);
     }
-
-    impl cxx_qt::Initialize for Saves {}
 }
 
-use crate::window::SavesRust;
+use crate::window::{SavesRust, register_saves};

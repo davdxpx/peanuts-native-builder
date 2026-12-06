@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_reports(object: Pin<&mut Reports>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -49,8 +54,6 @@ pub mod qobject {
         #[qinvokable]
         fn save_live(self: Pin<&mut Reports>, url: QVariant);
     }
-
-    impl cxx_qt::Initialize for Reports {}
 }
 
-use crate::window::ReportsRust;
+use crate::window::{ReportsRust, register_reports};

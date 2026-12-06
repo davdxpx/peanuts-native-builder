@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_setup(object: Pin<&mut Setup>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -46,8 +51,6 @@ pub mod qobject {
         #[qinvokable]
         fn update(self: Pin<&mut Setup>, serial: QString);
     }
-
-    impl cxx_qt::Initialize for Setup {}
 }
 
-use crate::window::SetupRust;
+use crate::window::{SetupRust, register_setup};

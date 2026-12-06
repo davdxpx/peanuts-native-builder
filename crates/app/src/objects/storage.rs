@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_storage(object: Pin<&mut Storage>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -43,8 +48,6 @@ pub mod qobject {
         #[qinvokable]
         fn stop(self: Pin<&mut Storage>);
     }
-
-    impl cxx_qt::Initialize for Storage {}
 }
 
-use crate::window::StorageRust;
+use crate::window::{StorageRust, register_storage};

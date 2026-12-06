@@ -41,8 +41,6 @@ pub mod qobject {
         #[qinvokable]
         fn answer(self: Pin<&mut Moves>, remove: bool);
     }
-
-    impl cxx_qt::Initialize for Moves {}
 }
 
 use crate::window::MovesRust;

@@ -44,8 +44,6 @@ pub mod qobject {
         #[cxx_name = "endResetModel"]
         unsafe fn end_reset_model(self: Pin<&mut Log>);
     }
-
-    impl cxx_qt::Initialize for Log {}
 }
 
 use crate::window::LogRust;

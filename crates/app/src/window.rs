@@ -220,28 +220,26 @@ macro_rules! object {
 }
 
 macro_rules! registers {
-    ($($ty:ident => $name:ident),*) => {$(
-        impl cxx_qt::Initialize for $ty {
-            fn initialize(self: Pin<&mut Self>) {
-                // SAFETY: only the pointer is kept; see object!
-                let p = unsafe { self.get_unchecked_mut() as *mut $ty };
-                OBJECTS.with(|o| o.borrow_mut().$name = Some(p));
-            }
+    ($($f:ident: $ty:ident => $name:ident),*) => {$(
+        pub fn $f(object: Pin<&mut $ty>) {
+            // SAFETY: only the pointer is kept; see object!
+            let p = unsafe { object.get_unchecked_mut() as *mut $ty };
+            OBJECTS.with(|o| o.borrow_mut().$name = Some(p));
         }
     )*};
 }
 
-registers!(Saves => saves, Watched => watched, Updates => updates, BuildQueue => up_next, Library => library, Storage => storage, Hub => hub, Reports => reports, Setup => setup);
-
-macro_rules! nothing_to_register {
-    ($($ty:ident),*) => {$(
-        impl cxx_qt::Initialize for $ty {
-            fn initialize(self: Pin<&mut Self>) {}
-        }
-    )*};
-}
-
-nothing_to_register!(Log, Entries, LiveLines, Moves, Watch);
+registers!(
+    register_saves: Saves => saves,
+    register_watched: Watched => watched,
+    register_updates: Updates => updates,
+    register_build_queue: BuildQueue => up_next,
+    register_library: Library => library,
+    register_storage: Storage => storage,
+    register_hub: Hub => hub,
+    register_reports: Reports => reports,
+    register_setup: Setup => setup
+);
 
 fn toast(words: &str) {
     if let Some(b) = backend() {

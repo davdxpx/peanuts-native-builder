@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_hub(object: Pin<&mut Hub>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -55,8 +60,6 @@ pub mod qobject {
         #[qinvokable]
         fn pair(self: Pin<&mut Hub>, address: QString, code: QString);
     }
-
-    impl cxx_qt::Initialize for Hub {}
 }
 
-use crate::window::HubRust;
+use crate::window::{HubRust, register_hub};

@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_build_queue(object: Pin<&mut BuildQueue>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -74,8 +79,6 @@ pub mod qobject {
         #[qinvokable]
         fn start_plan(self: Pin<&mut BuildQueue>);
     }
-
-    impl cxx_qt::Initialize for BuildQueue {}
 }
 
-use crate::window::BuildQueueRust;
+use crate::window::{BuildQueueRust, register_build_queue};

@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_library(object: Pin<&mut Library>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -46,8 +51,6 @@ pub mod qobject {
         #[qinvokable]
         fn remove(self: Pin<&mut Library>, id: QString, delete_pack: bool);
     }
-
-    impl cxx_qt::Initialize for Library {}
 }
 
-use crate::window::LibraryRust;
+use crate::window::{LibraryRust, register_library};

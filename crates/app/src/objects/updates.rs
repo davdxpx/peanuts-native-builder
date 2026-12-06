@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_updates(object: Pin<&mut Updates>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -52,8 +57,6 @@ pub mod qobject {
         #[qinvokable]
         fn cancel(self: Pin<&mut Updates>);
     }
-
-    impl cxx_qt::Initialize for Updates {}
 }
 
-use crate::window::UpdatesRust;
+use crate::window::{UpdatesRust, register_updates};
