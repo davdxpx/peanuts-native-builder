@@ -862,8 +862,11 @@ fn app_step(
         Some(e) => e,
         None => {
             say("Looking for this builder's Peanuts Native");
-            match devices::setup::fetch_entry(&base::builder_version(&base::app_root()), &http_get)
-            {
+            match devices::setup::fetch_entry(
+                &base::builder_version(&base::app_root()),
+                &http_get,
+                &base::signature::update_keys(),
+            ) {
                 Ok(e) => e,
                 Err(e) => return (None, Err(e)),
             }
@@ -1255,7 +1258,7 @@ fn refresh_kits() {
     let (peanuts, floor) = release();
     let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
-        let (app, update_needed) = match floor {
+        let (app, update_needed, refused) = match floor {
             Some(floor) => {
                 let url = floor.url(&base::builder_version(&base::app_root()));
                 let follow =
@@ -1265,9 +1268,9 @@ fn refresh_kits() {
                 } else {
                     follow.kit.peanuts.clone()
                 };
-                (app, follow.update_needed)
+                (app, follow.update_needed, follow.refused)
             }
-            None => (peanuts.clone(), false),
+            None => (peanuts.clone(), false, String::new()),
         };
         let kits = kits::Kits::new(&app);
         let got = kits
@@ -1276,6 +1279,13 @@ fn refresh_kits() {
             .map(|_| update_needed);
         let _ = qt.queue(move |_| {
             let (state, message, said) = profiles_result(&got);
+            if !refused.is_empty() {
+                with(|s| {
+                    s.builder
+                        .log
+                        .add(&format!("[WARN] {}", refused_words(&refused)), "")
+                });
+            }
             if let Err(e) = &got {
                 with(|s| {
                     s.builder
@@ -1346,14 +1356,22 @@ pub struct KitListRust {
     pub(crate) asked: bool,
     pub(crate) packer: QString,
     pub(crate) update_needed: bool,
+    pub(crate) refused: QString,
     pub(crate) list: QList_QVariant,
     pub(crate) size: QString,
+}
+
+/// What Settings › Kits and the log say when the list of newer packers was refused.
+pub fn refused_words(why: &str) -> String {
+    format!("{why}. The builder keeps the packer it has.")
 }
 
 /// What Settings › Kits shows, worked out from what kits keeps on this PC.
 pub struct KitView {
     pub packer: String,
     pub update_needed: bool,
+    /// Why the list of newer packers was refused (docs/specs/signing.md); empty when it was not.
+    pub refused: String,
     pub list: Vec<Value>,
     pub size: String,
 }
@@ -1405,6 +1423,11 @@ fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
             source.peanuts.clone(),
         ),
     };
+    let refused = follow
+        .map(|f| f.refused)
+        .filter(|r| !r.is_empty())
+        .map(|r| refused_words(&r))
+        .unwrap_or_default();
     let listed = kits::Kits::new(&app).list();
     let total: u64 = listed.iter().map(|l| l.size).sum();
     let list = listed
@@ -1417,6 +1440,7 @@ fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
     KitView {
         packer,
         update_needed,
+        refused,
         list,
         size: crate::prepare::size_words(total),
     }
@@ -1467,6 +1491,7 @@ fn show_kits() {
             if let Some(mut k) = object!(kit_list) {
                 k.as_mut().set_packer(qs(&view.packer));
                 k.as_mut().set_update_needed(view.update_needed);
+                k.as_mut().set_refused(qs(&view.refused));
                 k.as_mut().set_list(qlist(&view.list));
                 k.as_mut().set_size(qs(&view.size));
                 k.changed();

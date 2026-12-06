@@ -3,6 +3,7 @@
 
 mod json;
 mod records;
+pub mod signature;
 pub mod update;
 
 pub use json::{read_json, set_aside, write_json};

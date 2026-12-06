@@ -40,6 +40,15 @@ Column {
             value: "A newer packer needs a newer builder. Look for updates in Updates."
         }
         Setting {
+            visible: kits.k.refused !== ""
+            live: false
+            sub: true
+            warn: true
+            pic: "update"
+            title: "Newer packers were not taken"
+            value: kits.k.refused
+        }
+        Setting {
             live: false
             pic: "layers"
             title: "Build kits"

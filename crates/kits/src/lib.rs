@@ -3,12 +3,11 @@
 //!
 //! Build kits are Peanuts Native's own (`peanuts/docs/BUILD-KITS.md` upstream): a kit is used only when its SHA-256 is the one a manifest names
 //! whose signature checks out with the releases' key, and it never brings code. The packer kit comes from this repository's release, checked
-//! against `release.json` › `packer`. Nothing is fetched before the user allowed it; kits already on the PC and kit files the user picked need
+//! against `release.json` › `packer` or against `packers.json`, which is signed with the builder's own update keys (docs/specs/signing.md). Nothing is fetched before the user allowed it; kits already on the PC and kit files the user picked need
 //! neither the network nor the yes.
 
 use base::Settings;
-use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
-use p256::pkcs8::DecodePublicKey;
+use base::signature::{self, Key};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -195,13 +194,20 @@ fn agent() -> ureq::Agent {
 
 /// A small file whole (a manifest, a signature): at most `max` bytes.
 fn get(url: &str, max: u64) -> Result<Vec<u8>, Error> {
+    fetch(url, max)?.ok_or_else(|| Error::Network(format!("{url}: HTTP 404")))
+}
+
+/// As [`get`], with None when the server has no such file (HTTP 404).
+fn fetch(url: &str, max: u64) -> Result<Option<Vec<u8>>, Error> {
     let r = agent()
         .get(url)
         .header("Cache-Control", "no-cache")
         .call()
         .map_err(|e| Error::Network(format!("{url}: {e}")))?;
-    if r.status() != 200 {
-        return Err(Error::Network(format!("{url}: HTTP {}", r.status())));
+    match r.status().as_u16() {
+        200 => {}
+        404 => return Ok(None),
+        s => return Err(Error::Network(format!("{url}: HTTP {s}"))),
     }
     let mut b = Vec::new();
     r.into_body()
@@ -214,7 +220,7 @@ fn get(url: &str, max: u64) -> Result<Vec<u8>, Error> {
     if b.len() as u64 > max {
         return Err(refused(format!("{url} is larger than {max} bytes")));
     }
-    Ok(b)
+    Ok(Some(b))
 }
 
 fn sha256_file(path: &Path) -> io::Result<String> {
@@ -325,7 +331,7 @@ pub struct Kits {
     pub base: String,
     /// The Peanuts Native version the builder is based on (`release.json` › `peanuts`): only its manifest is taken.
     pub app: String,
-    key: VerifyingKey,
+    key: Key,
 }
 
 /// A game's kit on this PC, checked.
@@ -368,8 +374,7 @@ impl Kits {
         app: &str,
         key_pem: &str,
     ) -> Result<Self, Error> {
-        let key = VerifyingKey::from_public_key_pem(key_pem)
-            .map_err(|e| refused(format!("not a P-256 public key: {e}")))?;
+        let key = signature::key(key_pem).map_err(refused)?;
         Ok(Self {
             dir,
             settings,
@@ -381,7 +386,7 @@ impl Kits {
 
     /// Whether the releases' key signed these bytes (`.sig`: DER, as openssl writes it).
     pub fn signed(&self, text: &[u8], sig: &[u8]) -> bool {
-        Signature::from_der(sig).is_ok_and(|s| self.key.verify(text, &s).is_ok())
+        signature::check(std::slice::from_ref(&self.key), text, sig)
     }
 
     fn manifest_name(&self) -> String {
@@ -400,7 +405,10 @@ impl Kits {
         let mut got = Vec::new();
         for name in &names {
             let text = get(&format!("{}{name}", self.base), 4 << 20)?;
-            let sig = get(&format!("{}{name}.sig", self.base), 1 << 10)?;
+            let sig = get(
+                &format!("{}{name}.sig", self.base),
+                signature::MAX_SIGNATURE,
+            )?;
             if !self.signed(&text, &sig) {
                 return Err(refused(format!(
                     "{name} is not signed with the releases' key"
@@ -713,6 +721,10 @@ pub const PACKERS: &str =
 pub const PACKER_FORMAT: u32 = 1;
 /// What Settings › Kits says while newer packer kits need a newer builder.
 pub const UPDATE_NEEDED: &str = "A builder update is needed for newer games";
+/// Why `packers.json` was not taken (docs/specs/signing.md), as Settings › Kits says it.
+pub const LIST_UNSIGNED: &str = "The list of newer packers is not signed";
+pub const LIST_NOT_OURS: &str = "The list of newer packers is not signed with the builder's key";
+pub const LIST_UNREADABLE: &str = "The list of newer packers could not be read";
 
 fn this_format() -> u32 {
     PACKER_FORMAT
@@ -741,6 +753,9 @@ pub struct Follow {
     pub kit: PackerKit,
     pub url: String,
     pub update_needed: bool,
+    /// Why `packers.json` was refused this time ([`LIST_UNSIGNED`] and the like); empty when it was taken or not asked for.
+    #[serde(skip)]
+    pub refused: String,
 }
 
 impl PackerKit {
@@ -768,6 +783,8 @@ pub struct Packer {
     pub settings: PathBuf,
     /// Where `packers.json` and its kits are.
     pub base: String,
+    /// The keys `packers.json` must be signed with: the builder's update keys.
+    pub keys: Vec<Key>,
 }
 
 impl Default for Packer {
@@ -776,15 +793,17 @@ impl Default for Packer {
             dir: base::data_dir().join("packer"),
             settings: base::settings_file(),
             base: PACKERS.into(),
+            keys: signature::update_keys(),
         }
     }
 }
 
 impl Packer {
     /// Before a build: the newest packer kit this builder drives whose Peanuts Native version has a manifest signed with
-    /// upstream's key, so a new game needs no builder release. With downloads allowed this reads `packers.json` and fetches that
-    /// version's manifest, index and history (`kits(version)`); offline or not allowed, the one followed last while its kit is
-    /// on this PC, else `floor` (`release.json` › `packer` with its `peanuts` set, at `floor_url`).
+    /// upstream's key, so a new game needs no builder release. With downloads allowed this reads `packers.json`, signed with the
+    /// builder's update keys, and fetches that version's manifest, index and history (`kits(version)`); offline, not allowed or
+    /// with the list refused (`refused` says why), the one followed last while its kit is on this PC, else `floor`
+    /// (`release.json` › `packer` with its `peanuts` set, at `floor_url`).
     pub fn follow(&self, floor: PackerKit, floor_url: &str, kits: &dyn Fn(&str) -> Kits) -> Follow {
         let file = self.dir.join("followed.json");
         let last = base::read_json::<Follow>(&file)
@@ -794,6 +813,7 @@ impl Packer {
             kit: floor,
             url: floor_url.into(),
             update_needed: last.as_ref().is_some_and(|f| f.update_needed),
+            refused: String::new(),
         };
         let newer = |a: Follow, b: Follow| {
             if base::version_key(&b.kit.peanuts) > base::version_key(&a.kit.peanuts) {
@@ -808,8 +828,15 @@ impl Packer {
         if allowed(&self.settings) != Some(true) {
             return offline;
         }
-        let Ok((found, update_needed)) = self.published(kits) else {
-            return offline;
+        let (found, update_needed) = match self.published(kits) {
+            Ok(got) => got,
+            Err(Error::Refused(why)) => {
+                return Follow {
+                    refused: why,
+                    ..offline
+                };
+            }
+            Err(_) => return offline,
         };
         let mut chosen = found.map_or(offline.clone(), |f| newer(floor, f));
         chosen.update_needed = update_needed;
@@ -820,9 +847,9 @@ impl Packer {
     /// The newest entry of `packers.json` this builder drives and whose manifest checks out, and whether a newer one needs a
     /// newer builder.
     fn published(&self, kits: &dyn Fn(&str) -> Kits) -> Result<(Option<Follow>, bool), Error> {
-        let raw = get(&format!("{}packers.json", self.base), 1 << 20)?;
+        let raw = self.signed_list()?;
         let mut all: Vec<PackerKit> =
-            serde_json::from_slice(&raw).map_err(|e| refused(format!("packers.json: {e}")))?;
+            serde_json::from_slice(&raw).map_err(|_| refused(LIST_UNREADABLE))?;
         all.retain(|k| k.commit().is_some() && base::version_key(&k.peanuts).is_some());
         all.sort_by_key(|k| std::cmp::Reverse(base::version_key(&k.peanuts)));
         let mut update_needed = false;
@@ -836,12 +863,32 @@ impl Packer {
                         kit,
                         url,
                         update_needed,
+                        refused: String::new(),
                     }),
                     update_needed,
                 ));
             }
         }
         Ok((None, update_needed))
+    }
+
+    /// `packers.json` as published, taken only when one of the builder's update keys signed its exact bytes.
+    fn signed_list(&self) -> Result<Vec<u8>, Error> {
+        let unreadable = |e| match e {
+            Error::Refused(_) => refused(LIST_UNREADABLE),
+            e => e,
+        };
+        let raw = get(&format!("{}packers.json", self.base), 1 << 20).map_err(unreadable)?;
+        let sig = fetch(
+            &format!("{}packers.json.sig", self.base),
+            signature::MAX_SIGNATURE,
+        )
+        .map_err(unreadable)?
+        .ok_or_else(|| refused(LIST_UNSIGNED))?;
+        if !signature::check(&self.keys, &raw, &sig) {
+            return Err(refused(LIST_NOT_OURS));
+        }
+        Ok(raw)
     }
 
     fn folder(&self, kit: &PackerKit) -> Result<PathBuf, Error> {
