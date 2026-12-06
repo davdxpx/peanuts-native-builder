@@ -343,7 +343,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
         s.count();
     }
     // the devices: the adb server is followed from now until the window closes
-    if let Some(qt) = backend().map(|b| b.qt_thread())
+    if let Some(qt) = self::backend().map(|b| b.qt_thread())
         && let Some((adb, stop)) = with(|s| (s.devices.adb.clone(), s.devices.stop.clone()))
     {
         crate::hub::start(
