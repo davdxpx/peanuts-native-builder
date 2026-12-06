@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Developed by @davdxpx -->
+<!-- SignPath artifact configuration "program" (docs/specs/signing.md): the first signing request of a release run, the program
+     and the setup's uninstaller, as build-windows.yml uploads them (GitHub zips the artifact). -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="PeanutsBuilder.exe" product-name="Peanuts Native Builder" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="unins.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

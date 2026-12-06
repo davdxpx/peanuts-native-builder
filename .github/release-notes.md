@@ -1,5 +1,5 @@
 <!-- Developed by @davdxpx -->
-<!-- The text of every release. "What's new" is written fresh for each release; earlier releases keep their own text on GitHub. The workflow fills in the builder version, the Peanuts Native version, the upstream commit and the checksums. -->
+<!-- The text of every release. "What's new" is written fresh for each release; earlier releases keep their own text on GitHub. The workflow fills in the builder version, the Peanuts Native version, the upstream commit, whether the files are signed and the checksums. -->
 **Peanuts Native Builder {builder}** builds Peanuts Native packs on a Windows PC and looks after the phones and handhelds that play them. It is based on **Peanuts Native {version}**. You bring your own `prod.keys` and your own game files.
 
 ## What's new in 1.3
@@ -47,7 +47,7 @@
 
 Windows 10 or 11, 64-bit. The space a game needs is shown before a build starts.
 
-The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**. The checksums below match the files the builder's own update checks.
+{signing} The checksums below match the files the builder's own update checks.
 
 ## Three steps
 

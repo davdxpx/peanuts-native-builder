@@ -15,6 +15,15 @@ UninstallDisplayIcon={app}\PeanutsBuilder.exe
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+; the setup's version in its file properties, as the program carries its own
+VersionInfoVersion={#MyAppVersion}
+#ifdef SignedUninstallerDir
+; code signing (docs/specs/signing.md): the uninstaller comes signed from SignPath, from this folder. A first run writes it
+; there unsigned and stops (.github/scripts/unsigned_uninstaller.ps1); the run after it was signed takes it. Without
+; /DSignedUninstallerDir the script is as before and nothing is signed
+SignedUninstaller=yes
+SignedUninstallerDir={#SignedUninstallerDir}
+#endif
 
 [InstallDelete]
 ; 1.2's Python builder (env, gui, upstream) and the program's own folders, so nothing of an older version stays

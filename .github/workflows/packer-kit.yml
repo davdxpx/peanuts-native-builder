@@ -104,7 +104,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          # a fixed micromamba, checked: a new one cannot change or break a packer kit by itself
+          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash micromamba.exe -Algorithm SHA256).Hash.ToLower() -ne "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a") { throw "micromamba.exe is not the pinned 2.10.0-0" }
           .\micromamba.exe create -y -p dist\packer\env -f upstream\android\environment.yml
 
       - name: Pre-compile _nxyaz0 and _nxaes Python C extensions

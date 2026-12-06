@@ -155,6 +155,14 @@ jobs:
     needs: check-upstream
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read  # SignPath fetches the files to sign from this run's artifacts (docs/specs/signing.md)
+    env:
+      # code signing (SignPath Foundation): on with the repository variable CODE_SIGNING, for release runs on main only, since
+      # every signing request waits for a person's approval in SignPath; off, no signing step runs and nothing is signed
+      SIGN: ${{ vars.CODE_SIGNING == 'on' && github.ref == 'refs/heads/main' && needs.check-upstream.outputs.release == 'true' }}
+      UNINSTALLER_DIR: ${{ github.workspace }}\dist\uninstaller
     steps:
       - name: Checkout builder repo
         uses: actions/checkout@v4
@@ -203,6 +211,8 @@ jobs:
 
       - name: Build the builder (Rust, release)
         shell: pwsh
+        env:
+          PNB_VERSION: ${{ needs.check-upstream.outputs.builder_version }}  # the program's version in its file properties
         run: |
           $ErrorActionPreference = 'Stop'
           rustup toolchain install stable --profile minimal
@@ -230,11 +240,13 @@ jobs:
             Copy-Item -Force "$env:SystemRoot\System32\$dll" dist\PeanutsBuilder\
           }
 
-      - name: Bundle latest Android Platform Tools (adb)
+      - name: Bundle Android Platform Tools (adb), a fixed release
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile "platform-tools.zip"
+          # a fixed adb, checked: a new platform-tools cannot change a release by itself
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip" -OutFile "platform-tools.zip" -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash platform-tools.zip -Algorithm SHA256).Hash.ToLower() -ne "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d") { throw "platform-tools.zip is not the pinned r37.0.3" }
           Expand-Archive -Path "platform-tools.zip" -DestinationPath "platform-tools-tmp" -Force
           foreach ($f in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
             Copy-Item -Force "platform-tools-tmp\platform-tools\$f" "dist\PeanutsBuilder\tools\$f"
@@ -251,7 +263,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          # a fixed micromamba, checked: a new one cannot change or break a packer kit by itself
+          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash micromamba.exe -Algorithm SHA256).Hash.ToLower() -ne "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a") { throw "micromamba.exe is not the pinned 2.10.0-0" }
           .\micromamba.exe create -y -p dist\packer\env -f upstream\android\environment.yml
 
       - name: Pre-compile _nxyaz0 and _nxaes Python C extensions
@@ -308,6 +322,54 @@ jobs:
           $p = Start-Process -FilePath ".\dist\PeanutsBuilder\tools\nximport_cli.exe" -NoNewWindow -Wait -PassThru
           if ($p.ExitCode -eq -1073741515 -or $p.ExitCode -eq 3221225781) { throw "nximport_cli.exe failed with STATUS_DLL_NOT_FOUND" }
 
+      # code signing, part 1: the program and the setup's uninstaller, in one signing request, before anything is packed
+      - name: The files to sign first, the program and the uninstaller
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .github\scripts\unsigned_uninstaller.ps1 -Version "${{ needs.check-upstream.outputs.builder_version }}" -Dir $env:UNINSTALLER_DIR -Out dist\to-sign\program
+          Copy-Item dist\PeanutsBuilder\PeanutsBuilder.exe dist\to-sign\program\
+
+      - name: Upload the program and the uninstaller for signing
+        if: env.SIGN == 'true'
+        id: unsigned-program
+        uses: actions/upload-artifact@v4
+        with:
+          name: to-sign-program
+          path: |
+            dist/to-sign/program/PeanutsBuilder.exe
+            dist/to-sign/program/unins.exe
+          retention-days: 1
+
+      - name: Sign the program and the uninstaller (SignPath, waits for approval)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: program
+          github-artifact-id: ${{ steps.unsigned-program.outputs.artifact-id }}
+          parameters: |
+            version: "${{ needs.check-upstream.outputs.builder_version }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: dist/signed/program
+
+      - name: The signed program and uninstaller in their places
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($f in "PeanutsBuilder.exe", "unins.exe") {
+            if ((Get-AuthenticodeSignature "dist\signed\program\$f").Status -ne 'Valid') { throw "SignPath gave back $f without a valid signature" }
+          }
+          Copy-Item -Force dist\signed\program\PeanutsBuilder.exe dist\PeanutsBuilder\PeanutsBuilder.exe
+          # under its own name again, where the second ISCC run looks for the signed uninstaller
+          Copy-Item -Force dist\signed\program\unins.exe (Join-Path $env:UNINSTALLER_DIR (Get-Content -Raw dist\to-sign\program\unins.name))
+
       - name: Package portable ZIP, Inno Setup installer and the packer kit
         shell: pwsh
         run: |
@@ -325,8 +387,73 @@ jobs:
             packer = [ordered]@{ name = $packer.Name; sha256 = (Get-FileHash $packer.FullName -Algorithm SHA256).Hash.ToLower(); size = $packer.Length }
           } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM dist\PeanutsBuilder\release.json
           Compress-Archive -Path dist\PeanutsBuilder\* -DestinationPath dist\PeanutsBuilder-Windows-Portable-$v.zip -Force
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" "/FPeanutsBuilder-Setup-$v" installer\PeanutsBuilder.iss
+          # with code signing on, the setup takes the signed uninstaller from the first signing request; off, the command is as before
+          $sign = @()
+          if ($env:SIGN -eq 'true') { $sign = @("/DSignedUninstallerDir=$env:UNINSTALLER_DIR") }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" "/FPeanutsBuilder-Setup-$v" @sign installer\PeanutsBuilder.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      # code signing, part 2: the setup, once it holds the signed program and uninstaller
+      - name: The setup to sign
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\to-sign\setup | Out-Null
+          Copy-Item dist\PeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}.exe dist\to-sign\setup\setup.exe
+
+      - name: Upload the setup for signing
+        if: env.SIGN == 'true'
+        id: unsigned-setup-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: to-sign-setup
+          path: dist/to-sign/setup/setup.exe
+          retention-days: 1
+
+      - name: Sign the setup (SignPath, waits for approval)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.unsigned-setup-artifact.outputs.artifact-id }}
+          parameters: |
+            version: "${{ needs.check-upstream.outputs.builder_version }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: dist/signed/setup
+
+      - name: The signed setup in its place
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-AuthenticodeSignature dist\signed\setup\setup.exe).Status -ne 'Valid') { throw "SignPath gave back the setup without a valid signature" }
+          Copy-Item -Force dist\signed\setup\setup.exe dist\PeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}.exe
+
+      - name: The code signatures, and the sizes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = "${{ needs.check-upstream.outputs.builder_version }}"
+          if ($env:SIGN -eq 'true') {
+            .github\scripts\check_signatures.ps1 -Setup dist\PeanutsBuilder-Setup-$v.exe -Files dist\PeanutsBuilder\PeanutsBuilder.exe -Publisher 'SignPath Foundation'
+            # the zip was made from the signed program
+            Expand-Archive dist\PeanutsBuilder-Windows-Portable-$v.zip "$env:RUNNER_TEMP\zip-check" -Force
+            if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\zip-check\PeanutsBuilder.exe").Status -ne 'Valid') { throw "the portable zip holds an unsigned program" }
+            "Code signing: on (SignPath Foundation)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          } else {
+            # off: nothing is signed, as before code signing existed
+            foreach ($f in "dist\PeanutsBuilder\PeanutsBuilder.exe", "dist\PeanutsBuilder\tools\nximport_cli.exe", "dist\PeanutsBuilder-Setup-$v.exe") {
+              $status = (Get-AuthenticodeSignature $f).Status
+              if ($status -ne 'NotSigned') { throw "$f is $status, but code signing is off" }
+              "not signed: $f"
+            }
+            "Code signing: off (repository variable CODE_SIGNING)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
           $sizes = Get-ChildItem dist\PeanutsBuilder-Windows-Portable-$v.zip, dist\PeanutsBuilder-Setup-$v.exe, dist\packer-*.zip, dist\PeanutsBuilder\PeanutsBuilder.exe
           $folder = (Get-ChildItem -Recurse -File dist\PeanutsBuilder | Measure-Object Length -Sum).Sum
           $lines = @("| File | Size |", "|---|---|") + ($sizes | ForEach-Object { "| ``$($_.Name)`` | $([math]::Round($_.Length / 1MB, 1)) MB |" }) + "| installed folder | $([math]::Round($folder / 1MB, 1)) MB |"
@@ -378,10 +505,16 @@ jobs:
           $hashes = [ordered]@{}
           foreach ($f in $files) { $hashes[$f.Name] = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower() }
           $sums = $hashes.Keys | ForEach-Object { "$($hashes[$_])  $_" }
+          # whether the files are signed; SignPath Foundation asks every download page to name the signing service and the certificate
+          $signing = 'The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.'
+          if ($env:SIGN -eq 'true') {
+            $signing = 'The program and the setup are signed: free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) ([code signing policy](https://github.com/${{ github.repository }}#code-signing-policy)). While the signature is new, Windows may still say "Windows protected your PC": choose **More info**, then **Run anyway**.'
+          }
           (Get-Content .github\release-notes.md -Raw).
             Replace('{builder}', '${{ needs.check-upstream.outputs.builder_version }}').
             Replace('{version}', '${{ needs.check-upstream.outputs.app_version }}').
             Replace('{sha}', '${{ needs.check-upstream.outputs.upstream_sha }}').
+            Replace('{signing}', $signing).
             Replace('{sums}', ($sums -join "`n")) | Set-Content -Encoding utf8NoBOM dist\release-notes.md
           # self-update reads this file; keep its shape (docs/specs/versioning.md)
           $info = [ordered]@{
@@ -437,3 +570,66 @@ jobs:
         shell: pwsh
         run: |
           "Release files for v${{ needs.check-upstream.outputs.builder_version }} are ready. Publish them from the owner's account: ``python .github/scripts/publish_release.py ${{ github.run_id }}``" | Add-Content $env:GITHUB_STEP_SUMMARY
+
+  code-signing-check:
+    # the code signing path of a release run, with a throwaway certificate made here standing in for SignPath, so it is tested
+    # before the project is accepted (docs/specs/signing.md): the unsigned uninstaller from a first ISCC run, the program and the
+    # uninstaller signed, the setup built with them and signed, every signature checked, the uninstaller's after an install
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    env:
+      UNINSTALLER_DIR: ${{ github.workspace }}\dist\uninstaller
+    steps:
+      - uses: actions/checkout@v4
+      - name: A throwaway code signing certificate, trusted on this runner only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Peanuts Native Builder signing check' `
+            -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(1)
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\check.cer" | Out-Null
+          Import-Certificate -FilePath "$env:RUNNER_TEMP\check.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          "SIGNING_THUMBPRINT=$($cert.Thumbprint)" | Add-Content $env:GITHUB_ENV
+      - name: A stand-in builder folder
+        shell: powershell  # Windows PowerShell: its Add-Type writes a console program
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist\PeanutsBuilder\tools | Out-Null
+          Add-Type -TypeDefinition 'public static class P { public static void Main() {} }' -OutputType ConsoleApplication -OutputAssembly dist\PeanutsBuilder\PeanutsBuilder.exe
+          Copy-Item dist\PeanutsBuilder\PeanutsBuilder.exe dist\PeanutsBuilder\tools\nximport_cli.exe
+      - name: Without the switch, nothing is signed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=0.0.0" "/FPeanutsBuilder-Setup-off" installer\PeanutsBuilder.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $status = (Get-AuthenticodeSignature dist\PeanutsBuilder-Setup-off.exe).Status
+          if ($status -ne 'NotSigned') { throw "the setup is $status without the switch" }
+          "not signed: PeanutsBuilder-Setup-off.exe"
+      - name: The first signing request, with the throwaway certificate standing in for SignPath
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .github\scripts\unsigned_uninstaller.ps1 -Version 0.0.0 -Dir $env:UNINSTALLER_DIR -Out dist\to-sign\program
+          Copy-Item dist\PeanutsBuilder\PeanutsBuilder.exe dist\to-sign\program\
+          $cert = Get-Item "Cert:\CurrentUser\My\$env:SIGNING_THUMBPRINT"
+          foreach ($f in "PeanutsBuilder.exe", "unins.exe") {
+            $s = Set-AuthenticodeSignature "dist\to-sign\program\$f" -Certificate $cert -HashAlgorithm SHA256
+            if ($s.Status -ne 'Valid') { throw "$f was not signed: $($s.StatusMessage)" }
+          }
+          # as the release run puts SignPath's files back
+          Copy-Item -Force dist\to-sign\program\PeanutsBuilder.exe dist\PeanutsBuilder\PeanutsBuilder.exe
+          Copy-Item -Force dist\to-sign\program\unins.exe (Join-Path $env:UNINSTALLER_DIR (Get-Content -Raw dist\to-sign\program\unins.name))
+      - name: The setup built with the signed uninstaller, then signed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=0.0.0" "/FPeanutsBuilder-Setup-0.0.0" "/DSignedUninstallerDir=$env:UNINSTALLER_DIR" installer\PeanutsBuilder.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $s = Set-AuthenticodeSignature dist\PeanutsBuilder-Setup-0.0.0.exe -Certificate (Get-Item "Cert:\CurrentUser\My\$env:SIGNING_THUMBPRINT") -HashAlgorithm SHA256
+          if ($s.Status -ne 'Valid') { throw "the setup was not signed: $($s.StatusMessage)" }
+      - name: Every signature is there, the uninstaller's too
+        shell: pwsh
+        run: |
+          .github\scripts\check_signatures.ps1 -Setup dist\PeanutsBuilder-Setup-0.0.0.exe `
+            -Files dist\PeanutsBuilder\PeanutsBuilder.exe -Publisher 'Peanuts Native Builder signing check'
