@@ -6,10 +6,13 @@ owner's PC (docs/specs/signing.md). CI never signs: the private key is never on 
     python .github/scripts/publish_packer.py <run id> --dry-run   # check and sign, show the new list, publish nothing
     python .github/scripts/publish_packer.py --adopt [--dry-run]  # sign a packers.json published before signing, as it is
 
-The run must be a successful run of packer-kit.yml on the default branch with one artifact packer-kit-<version>
-(packer-<upstream commit>.zip and packer-meta.json). The kit's commit must be the one its Peanuts Native tag points at, the
-version must not be listed yet, and the published packers.json must check out with the builder's update keys. The kit is
-uploaded first, then packers.json with packers.json.sig. Needs the GitHub CLI (gh), signed in, and openssl.
+The run must be a successful run of packer-kit.yml on the default branch, from a commit that is on it, with one artifact
+packer-kit-<version> (packer-<upstream commit>.zip and packer-meta.json). The version must be its Peanuts Native tag's, the
+kit's commit the one that tag points at, the version not listed yet, and the published packers.json must check out with the
+builder's update keys. The new list's signature must check out with the keys of this working tree and of the latest builder
+release. The kit is uploaded first, then packers.json with packers.json.sig. --adopt downloads every kit listed and checks its
+size, SHA-256 and upstream commit before it signs. What CI built is trusted as built: this checks where it came from, not
+what is inside. Needs the GitHub CLI (gh), signed in, openssl and git.
 """
 from __future__ import annotations
 
@@ -113,18 +116,33 @@ def new_list(listing: bytes | None, meta: dict, kit: Path) -> bytes:
         raise Refused(str(e)) from None
 
 
-def check_entries(listing: bytes, assets: dict) -> list[dict]:
-    """The entries of packers.json, each kit on the release with the size and SHA-256 listed."""
+def entries_of(listing: bytes) -> list[dict]:
     entries = json.loads(listing)
     if not isinstance(entries, list):
         raise Refused("packers.json is not a list")
-    for e in entries:
-        a = assets.get(str(e.get("name")))
-        if a is None:
-            raise Refused(f"{e.get('name')} is listed but not on the packer release")
-        if a.get("size") != e.get("size") or a.get("digest") != f"sha256:{e.get('sha256')}":
-            raise Refused(f"{e.get('name')} on the packer release is not the size and SHA-256 listed")
     return entries
+
+
+def check_entries(listing: bytes, kits: dict, commits: dict) -> list[dict]:
+    """The entries of packers.json, each kit with the size and SHA-256 listed (`kits`: {name: (size, sha256)} as measured
+    from the release's files) and built from a commit a release tag of its Peanuts Native version points at (`commits`:
+    {version: [commit, ...]} upstream)."""
+    entries = entries_of(listing)
+    for e in entries:
+        name = str(e.get("name"))
+        if name not in kits:
+            raise Refused(f"{name} is listed but not on the packer release")
+        if kits[name] != (e.get("size"), e.get("sha256")):
+            raise Refused(f"{name} on the packer release is not the size and SHA-256 listed")
+        upstream = str(e.get("upstream") or "")
+        if not (upstream and any(c.startswith(upstream) for c in commits.get(e.get("peanuts"), []))):
+            raise Refused(f"{name} names commit {upstream or '(none)'}, which no release tag of Peanuts Native {e.get('peanuts')} points at")
+    return entries
+
+
+def tag_version(tag: str) -> str:
+    """The Peanuts Native version of a release tag, as packer-kit.yml takes it: v0.1.12-1 -> 0.1.12."""
+    return re.sub(r"^v", "", tag).split("-")[0]
 
 
 def upstream_says(tag: str) -> tuple[str, str]:
@@ -132,6 +150,33 @@ def upstream_says(tag: str) -> tuple[str, str]:
     commit = gh("api", f"repos/{UPSTREAM}/commits/{tag}", "--jq", ".sha").strip()
     latest = gh("api", f"repos/{UPSTREAM}/releases/latest", "--jq", ".tag_name").strip()
     return commit, latest
+
+
+def upstream_commits(versions: set[str]) -> dict[str, list[str]]:
+    """{version: the commits upstream's release tags of that version point at}."""
+    tags = gh("api", "--paginate", f"repos/{UPSTREAM}/releases", "--jq", ".[].tag_name").split()
+    return {v: [gh("api", f"repos/{UPSTREAM}/commits/{t}", "--jq", ".sha").strip() for t in tags if tag_version(t) == v]
+            for v in versions}
+
+
+def measure(repo: str, name: str, folder: Path) -> tuple[int, str]:
+    """(size, SHA-256) of a file on the packer release, downloaded: GitHub's own digest is missing on older files."""
+    gh("release", "download", TAG, "--repo", repo, "--pattern", name, "--dir", str(folder), "--clobber")
+    path = folder / name
+    got = (path.stat().st_size, sha256(path))
+    path.unlink()
+    return got
+
+
+def on_branch(repo: str, sha: str, branch: str) -> bool:
+    """Whether the commit is on the branch (the branch has it or is it)."""
+    return gh("api", f"repos/{repo}/compare/{sha}...{branch}", "--jq", ".status").strip() in ("ahead", "identical")
+
+
+def installed(repo: str, data: bytes, sig: bytes) -> list[str]:
+    """Refuses a list signature the latest builder release would not take; what it checked."""
+    latest = signing.latest_release(repo)
+    return signing.require_installed(data, sig, {"the latest release": latest}) if latest else ["no builder release yet"]
 
 
 def show(entries: list) -> None:
@@ -153,9 +198,15 @@ def adopt(repo: str, key: Path, dry_run: bool) -> int:
             print(f"packers.json is signed already (keys/{pub.name}).")
             return 0
         print("packers.json as published, unsigned:")
-        show(check_entries(listing, assets or {}))
+        entries = entries_of(listing)
+        (folder / "kits").mkdir()
+        kits = {e["name"]: measure(repo, e["name"], folder / "kits") for e in entries if (assets or {}).get(str(e.get("name")))}
+        show(check_entries(listing, kits, upstream_commits({str(e.get("peanuts")) for e in entries})))
+        print("  every kit downloaded: size, SHA-256 and upstream commit as listed")
         new_sig, pub = signing.sign_checked(listing, key)
         print(f"  signed as it is, checks out with keys/{pub.name}")
+        for line in installed(repo, listing, new_sig):
+            print(f"  {line}")
         if dry_run:
             print("dry run: nothing uploaded")
             return 0
@@ -190,17 +241,24 @@ def publish(repo: str, run_id: str, key: Path, dry_run: bool) -> int:
         print(f"  built by run {run_id} from {str(run.get('headSha'))[:8]} on {branch}")
         print(f"  upstream {meta['tag']} at {meta['upstream']}; {meta['tag']} points at {commit[:8]} upstream")
         print(f"  upstream's latest release: {latest}")
+        if tag_version(meta["tag"]) != meta["peanuts"]:
+            raise Refused(f"the kit says Peanuts Native {meta['peanuts']}, but its tag {meta['tag']} is {tag_version(meta['tag'])}")
         if not commit.startswith(meta["upstream"]):
             raise Refused(f"{meta['tag']} points at {commit[:8]} upstream, not at the kit's {meta['upstream']}")
+        if not on_branch(repo, str(run.get("headSha")), branch):
+            raise Refused(f"the run built {str(run.get('headSha'))[:8]}, which is not on {branch}")
+        print(f"  version and tag agree, the commit is upstream's, {str(run.get('headSha'))[:8]} is on {branch}")
         listing, sig, assets = published_list(repo, folder / "published")
         if listing is not None:
             print(f"  packers.json as published checks out with keys/{check_signed(listing, sig).name}")
         if assets and kit.name in assets:
-            a = assets[kit.name]
-            if a.get("size") != kit.stat().st_size or a.get("digest") != f"sha256:{sha256(kit)}":
+            (folder / "there").mkdir()
+            if measure(repo, kit.name, folder / "there") != (kit.stat().st_size, sha256(kit)):
                 raise Refused(f"another {kit.name} is on the packer release already")
         new = new_list(listing, meta, kit)
         new_sig, pub = signing.sign_checked(new, key)
+        for line in installed(repo, new, new_sig):
+            print(f"  {line}")
         print(f"  the new packers.json is signed, checks out with keys/{pub.name}:")
         show(json.loads(new))
         if dry_run:

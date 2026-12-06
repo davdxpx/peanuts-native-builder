@@ -71,14 +71,27 @@ class PublishPackerTests(unittest.TestCase):
         entry = {"format": 1, "peanuts": "0.1.11", "upstream": "abd711af", "name": "packer-abd711af.zip", "size": 3,
                  "sha256": "a" * 64}
         listing = publish_packer.listing_bytes([entry])
-        good = {"packer-abd711af.zip": {"size": 3, "digest": "sha256:" + "a" * 64}}
-        self.assertEqual(publish_packer.check_entries(listing, good), [entry])
+        kits = {"packer-abd711af.zip": (3, "a" * 64)}
+        commits = {"0.1.11": ["abd711af" + "0" * 32]}
+        self.assertEqual(publish_packer.check_entries(listing, kits, commits), [entry])
         with self.assertRaisesRegex(signing.Refused, "not on the packer release"):
-            publish_packer.check_entries(listing, {})
+            publish_packer.check_entries(listing, {}, commits)
         with self.assertRaisesRegex(signing.Refused, "size and SHA-256"):
-            publish_packer.check_entries(listing, {"packer-abd711af.zip": {"size": 3, "digest": "sha256:" + "b" * 64}})
+            publish_packer.check_entries(listing, {"packer-abd711af.zip": (3, "b" * 64)}, commits)
+        with self.assertRaisesRegex(signing.Refused, "size and SHA-256"):
+            publish_packer.check_entries(listing, {"packer-abd711af.zip": (4, "a" * 64)}, commits)
+        # a kit whose commit no release tag of its version points at
+        with self.assertRaisesRegex(signing.Refused, "no release tag of Peanuts Native 0.1.11"):
+            publish_packer.check_entries(listing, kits, {"0.1.11": ["663e598b" + "0" * 32]})
+        with self.assertRaisesRegex(signing.Refused, "no release tag"):
+            publish_packer.check_entries(listing, kits, {})
         with self.assertRaisesRegex(signing.Refused, "not a list"):
-            publish_packer.check_entries(b"{}", good)
+            publish_packer.check_entries(b"{}", kits, commits)
+
+    def test_the_version_is_its_tags(self) -> None:
+        self.assertEqual(publish_packer.tag_version("v0.1.12-1"), "0.1.12")
+        self.assertEqual(publish_packer.tag_version("v0.1.12"), "0.1.12")
+        self.assertNotEqual(publish_packer.tag_version("v0.1.13-1"), "0.1.12")
 
     def test_the_list_is_written_as_packer_kit_writes_it(self) -> None:
         self.assertEqual(publish_packer.listing_bytes([{"a": 1}]), b'[\n {\n  "a": 1\n }\n]\n')

@@ -1,4 +1,5 @@
 # Developed by @davdxpx
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,15 @@ def make_key(folder: Path, name: str) -> tuple[Path, Path]:
                    check=True, capture_output=True)
     subprocess.run([signing.openssl(), "ec", "-in", str(private), "-pubout", "-out", str(public)], check=True, capture_output=True)
     return private, public
+
+
+def restrict(path: Path) -> None:
+    """Readable by this account only, as the owner's key file is."""
+    if os.name == "nt":
+        me = subprocess.run(["whoami"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{me}:F"], check=True, capture_output=True)
+    else:
+        path.chmod(0o600)
 
 
 class SigningTests(unittest.TestCase):
@@ -50,7 +60,61 @@ class SigningTests(unittest.TestCase):
     def test_a_missing_key_file_is_refused(self) -> None:
         with self.assertRaisesRegex(signing.Refused, "is not there"):
             signing.key_file(str(self.dir / "none.pem"))
+        restrict(self.current)
         self.assertEqual(signing.key_file(str(self.current)), self.current)
+
+    def test_a_key_file_others_can_read_is_refused(self) -> None:
+        key = self.dir / "shared.pem"
+        key.write_bytes(self.current.read_bytes())
+        if os.name != "nt":
+            key.chmod(0o644)
+        # a new file on Windows takes its folder's ACL, which names more accounts than this one
+        self.assertFalse(signing.owner_only(key))
+        with self.assertRaisesRegex(signing.Refused, "can be read by other accounts"):
+            signing.key_file(str(key))
+        restrict(key)
+        self.assertTrue(signing.owner_only(key))
+        self.assertEqual(signing.key_file(str(key)), key)
+
+    def test_the_error_names_the_key_file_but_never_its_contents(self) -> None:
+        key = self.dir / "open.pem"
+        key.write_bytes(self.current.read_bytes())
+        if os.name != "nt":
+            key.chmod(0o644)
+        with self.assertRaises(signing.Refused) as e:
+            signing.key_file(str(key))
+        self.assertIn(str(key), str(e.exception))
+        self.assertNotIn("PRIVATE", str(e.exception))
+
+    def test_a_signature_installed_builders_would_refuse_is_refused(self) -> None:
+        repo = self.dir / "repo"
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                        check=True, capture_output=True)
+        repo.mkdir()
+        git("init", "-q")
+        (repo / "README").write_text("before signing")
+        git("add", "-A")
+        git("commit", "-q", "-m", "a builder without keys")
+        git("tag", "v1.3.0")
+        (repo / "keys").mkdir()
+        (repo / "keys" / "update-1.pub").write_bytes(self.current_pub.read_bytes())
+        (repo / "keys" / "update-2.pub").write_bytes(self.next_pub.read_bytes())
+        git("add", "-A")
+        git("commit", "-q", "-m", "keys")
+        git("tag", "v1.3.1")
+        self.assertIsNone(signing.keys_at("v1.3.0", repo))
+        self.assertEqual(len(signing.keys_at("v1.3.1", repo)), 2)
+        good = signing.sign(self.data, self.current)
+        said = signing.require_installed(self.data, good, {"the latest release": "v1.3.1", "the old one": "v1.3.0"}, repo)
+        self.assertEqual(said, ["checks out with the keys the latest release (v1.3.1) carries",
+                                "the old one (v1.3.0) carries no keys and checks no signature"])
+        # the next key, after a rotation: still a key the installed builders carry
+        signing.require_installed(self.data, signing.sign(self.data, self.next), {"the latest release": "v1.3.1"}, repo)
+        # a key only this working tree knows, not the builders out there: refused before anything is published
+        with self.assertRaisesRegex(signing.Refused, "would refuse it"):
+            signing.require_installed(self.data, signing.sign(self.data, self.other), {"the latest release": "v1.3.1"}, repo)
+        with self.assertRaisesRegex(signing.Refused, "not in this repository"):
+            signing.require_installed(self.data, good, {"a commit": "0" * 40}, repo)
 
     def test_the_builder_carries_two_update_keys(self) -> None:
         keys = signing.public_keys()
