@@ -274,6 +274,8 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             settings,
             backend: backend_ptr,
             builder,
+            cover_number: 0,
+            clock: None,
         })
     });
     let Some(mut b) = self::backend() else { return };
