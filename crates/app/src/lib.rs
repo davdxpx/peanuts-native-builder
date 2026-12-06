@@ -19,6 +19,7 @@ pub mod objects {
     pub mod watch;
     pub mod watched;
 }
+mod hub;
 mod pages;
 pub mod window;
 

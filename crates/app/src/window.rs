@@ -79,6 +79,26 @@ pub fn qv(v: &Value) -> QVariant {
     }
 }
 
+/// What the QML hands back, as JSON: the reverse of `qv`.
+pub fn from_qvariant(v: &QVariant) -> Value {
+    if let Some(m) = v.value::<QMap_QString_QVariant>() {
+        return Value::Object(from_qmap(&m));
+    }
+    if let Some(l) = v.value::<QList_QVariant>() {
+        return Value::Array(l.iter().map(from_qvariant).collect());
+    }
+    // shortcut: numbers and booleans the QML hands back come as their text; what it hands back today is paths and words
+    v.value::<QString>()
+        .map(|s| Value::String(s.to_string()))
+        .unwrap_or(Value::Null)
+}
+
+pub fn from_qmap(m: &QMap_QString_QVariant) -> Map<String, Value> {
+    m.iter()
+        .map(|(k, v)| (k.to_string(), from_qvariant(v)))
+        .collect()
+}
+
 pub fn qmap(m: &Map<String, Value>) -> QMap_QString_QVariant {
     let mut out = QMap_QString_QVariant::default();
     for (k, v) in m {
@@ -129,6 +149,7 @@ struct State {
     cover_number: u64,
     /// When the page's clock last moved.
     clock: Option<std::time::Instant>,
+    devices: crate::hub::Devices,
 }
 
 /// What the builder release says about itself (`release.json` beside the program): the Peanuts Native version it is based on and the
@@ -268,6 +289,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     let backend_ptr = unsafe { backend.get_unchecked_mut() as *mut Backend };
     let builder = engine(&keys_file(&settings.keys), &settings.output, &settings.jobs);
     let version = builder.peanuts.clone();
+    let devices = crate::hub::Devices::new(&base::data_dir(), &version, &settings.on_connect);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             settings_file,
@@ -276,6 +298,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             builder,
             cover_number: 0,
             clock: None,
+            devices,
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -319,9 +342,26 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     if let Some(s) = object!(saves) {
         s.count();
     }
+    // the devices: the adb server is followed from now until the window closes
+    if let Some(qt) = backend().map(|b| b.qt_thread())
+        && let Some((adb, stop)) = with(|s| (s.devices.adb.clone(), s.devices.stop.clone()))
+    {
+        crate::hub::start(
+            qt,
+            adb,
+            stop,
+            devices::devices::bundled_adb(&base::app_root()),
+        );
+    }
+    show_hub();
 }
 
 pub fn window_closed(_backend: Pin<&mut Backend>) {
+    with(|s| {
+        s.devices
+            .stop
+            .store(true, std::sync::atomic::Ordering::SeqCst)
+    });
     STATE.with(|s| *s.borrow_mut() = None);
 }
 
@@ -476,6 +516,180 @@ pub fn show_pages() {
         lib.as_mut().set_packs(qlist(&got.packs));
     }
     show_watched();
+}
+
+// ---- The devices ----
+
+fn qt() -> Option<cxx_qt::CxxQtThread<Backend>> {
+    backend().map(|b| b.qt_thread())
+}
+
+/// The whole list of connections, after every change: probes for the ones that came.
+pub fn hub_seen(found: Vec<devices::adb::Connection>, gone: bool) {
+    let Some((probes, adb)) = with(|s| (s.devices.hub.seen(&found, gone), s.devices.adb.clone()))
+    else {
+        return;
+    };
+    if let Some(qt) = qt() {
+        for (transport, wanted) in probes {
+            crate::hub::probe(qt.clone(), adb.clone(), transport, wanted);
+        }
+    }
+    after_hub();
+}
+
+pub fn hub_probed(
+    transport: String,
+    wanted: String,
+    got: devices::Result<devices::devices::Probe>,
+) {
+    with(|s| s.devices.hub.probed(&transport, &wanted, got));
+    after_hub();
+}
+
+/// What the PC knows now, for a read of a device on a thread.
+fn context(s: &State) -> devices::inventory::Context {
+    let b = &s.builder;
+    let packer = b.packer.clone();
+    devices::inventory::Context {
+        peanuts: b.peanuts.clone(),
+        packer: packer.profile_sha(),
+        chain: devices::inventory::chain(&packer.repo),
+        repo: packer.repo.clone(),
+        records: b
+            .library
+            .records
+            .iter()
+            .filter_map(|r| serde_json::to_value(r).ok()?.as_object().cloned())
+            .collect(),
+        downloaded: b.watched.versions().into_iter().collect(),
+        phone_only: Arc::new(move |app: &str| packer.phone_only_reason(app)),
+    }
+}
+
+fn read_device(look: devices::inventory::Look) {
+    let Some((adb, ctx)) = with(|s| (s.devices.adb.clone(), context(s))) else {
+        return;
+    };
+    if let Some(qt) = qt() {
+        crate::hub::read(qt, adb, base::data_dir(), look, ctx);
+    }
+}
+
+pub fn inventory_read(
+    look: devices::inventory::Look,
+    got: devices::Result<(devices::inventory::Inventory, devices::inventory::Findings)>,
+) {
+    with(|s| {
+        let d = &mut s.devices;
+        d.watch.read_done(&mut d.hub, &look, got);
+    });
+    after_hub();
+}
+
+pub fn app_opened(serial: String, got: devices::Result<Map<String, Value>>) {
+    with(|s| s.devices.hub.opened(&serial, got));
+    after_hub();
+}
+
+pub fn device_paired(got: devices::Result<String>) {
+    with(|s| s.devices.hub.paired(got));
+    after_hub();
+}
+
+pub fn cleaned(job: devices::inventory::CleanUp, got: devices::Result<Vec<String>>) {
+    let again = with(|s| {
+        let d = &mut s.devices;
+        d.watch.cleaned(&mut d.hub, &job, got)
+    })
+    .flatten();
+    if let Some(look) = again {
+        read_device(look);
+    }
+    after_hub();
+}
+
+/// Acts on what the hub said, then shows the Devices tab and the panel again.
+fn after_hub() {
+    let events = with(|s| crate::hub::events(&mut s.devices.hub)).unwrap_or_default();
+    for e in events {
+        match e {
+            devices::devices::HubEvent::DeviceReady {
+                serial,
+                transport,
+                package,
+            } => {
+                let look = with(|s| s.devices.watch.look(&serial, &transport, &package)).flatten();
+                if let Some(look) = look {
+                    read_device(look);
+                }
+                if let Some(h) = object!(hub) {
+                    h.device_ready(qs(&serial), qs(&transport), qs(&package));
+                }
+            }
+            devices::devices::HubEvent::Settled {
+                serial,
+                transport,
+                package,
+            } => {
+                if let Some(h) = object!(hub) {
+                    h.settled(qs(&serial), qs(&transport), qs(&package));
+                }
+            }
+            devices::devices::HubEvent::Found(serial) => {
+                if let Some(h) = object!(hub) {
+                    h.found(qs(&serial));
+                }
+            }
+            devices::devices::HubEvent::Arrived => {
+                if let Some(h) = object!(hub) {
+                    h.arrived();
+                }
+            }
+            devices::devices::HubEvent::Paired(ok) => {
+                if let Some(h) = object!(hub) {
+                    h.paired(ok);
+                }
+            }
+            devices::devices::HubEvent::Toast(words) => toast(&words),
+            devices::devices::HubEvent::Log(line) => {
+                with(|s| s.builder.log.add(&line, ""));
+            }
+            devices::devices::HubEvent::Changed => {}
+        }
+    }
+    show_hub();
+}
+
+/// The Devices tab's cards, the panel, and `backend.devices` for the phone pickers.
+fn show_hub() {
+    let Some((cards, panel, busy, phones)) = with(|s| {
+        let h = &s.devices.hub;
+        (
+            serde_json::to_value(h.cards()).unwrap_or_default(),
+            serde_json::to_value(h.panel()).unwrap_or_default(),
+            h.busy().to_string(),
+            crate::hub::phones(h),
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut h) = object!(hub) {
+        h.as_mut().set_cards(qlist(
+            cards.as_array().map(Vec::as_slice).unwrap_or_default(),
+        ));
+        h.as_mut().set_panel(obj(panel));
+        h.as_mut().set_busy(qs(&busy));
+    }
+    if let Some(mut b) = backend() {
+        b.as_mut().set_devices(qmap(&phones));
+    }
+}
+
+/// Runs a change on the hub, then shows it again.
+fn on_hub(f: impl FnOnce(&mut crate::hub::Devices)) {
+    with(|s| f(&mut s.devices));
+    after_hub();
 }
 
 /// Runs a change on the builder, then shows the pages again.
@@ -1147,22 +1361,94 @@ pub struct HubRust {
 }
 
 impl Hub {
-    pub fn set_findings(self: Pin<&mut Self>, _serial: QString, _findings: QMap_QString_QVariant) {}
-    pub fn close_panel(self: Pin<&mut Self>) {}
-    pub fn rename(self: Pin<&mut Self>, _serial: QString, _name: QString) {}
-    pub fn forget(self: Pin<&mut Self>, _serial: QString) {}
-    pub fn choose_app(self: Pin<&mut Self>, _serial: QString, _package: QString) {}
-    pub fn open_app(self: Pin<&mut Self>, _serial: QString) {}
-    pub fn pair(self: Pin<&mut Self>, _address: QString, _code: QString) {}
+    pub fn set_findings(self: Pin<&mut Self>, serial: QString, findings: QMap_QString_QVariant) {
+        let map = crate::window::from_qmap(&findings);
+        on_hub(|d| d.hub.set_findings(&serial.to_string(), map));
+    }
+    pub fn close_panel(self: Pin<&mut Self>) {
+        on_hub(|d| d.hub.close_panel());
+    }
+    pub fn rename(self: Pin<&mut Self>, serial: QString, name: QString) {
+        on_hub(|d| d.hub.rename(&serial.to_string(), &name.to_string()));
+    }
+    pub fn forget(self: Pin<&mut Self>, serial: QString) {
+        on_hub(|d| d.hub.forget(&serial.to_string()));
+    }
+    pub fn choose_app(self: Pin<&mut Self>, serial: QString, package: QString) {
+        on_hub(|d| d.hub.choose_app(&serial.to_string(), &package.to_string()));
+    }
+    pub fn open_app(self: Pin<&mut Self>, serial: QString) {
+        let serial = serial.to_string();
+        let job = with(|s| {
+            s.devices
+                .hub
+                .open_app(&serial)
+                .map(|(t, p)| (t, p, s.devices.adb.clone()))
+        })
+        .flatten();
+        if let (Some((transport, package, adb)), Some(qt)) = (job, qt()) {
+            crate::hub::open_app(qt, adb, serial, transport, package);
+        }
+        after_hub();
+    }
+    /// 1.2's order: the six digits, then the address.
+    pub fn pair(self: Pin<&mut Self>, code: QString, address: QString) {
+        let job = with(|s| {
+            s.devices
+                .hub
+                .pair(code.to_string().trim(), address.to_string().trim())
+                .map(|c| (c, s.devices.adb.clone()))
+        })
+        .flatten();
+        if let (Some((command, adb)), Some(qt)) = (job, qt()) {
+            crate::hub::pair(qt, adb, command);
+        }
+        after_hub();
+    }
 }
 
 #[derive(Default)]
 pub struct WatchRust;
 
 impl Watch {
-    pub fn look(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
-    pub fn look_again(self: Pin<&mut Self>, _serial: QString) {}
-    pub fn clean_up(self: Pin<&mut Self>, _serial: QString, _paths: QList_QVariant) {}
+    pub fn look(self: Pin<&mut Self>, serial: QString, transport: QString, package: QString) {
+        let look = with(|s| {
+            s.devices.watch.look(
+                &serial.to_string(),
+                &transport.to_string(),
+                &package.to_string(),
+            )
+        })
+        .flatten();
+        if let Some(look) = look {
+            read_device(look);
+        }
+    }
+    pub fn look_again(self: Pin<&mut Self>, serial: QString) {
+        let look = with(|s| {
+            let d = &mut s.devices;
+            d.watch.look_again(&d.hub, &serial.to_string())
+        })
+        .flatten();
+        if let Some(look) = look {
+            read_device(look);
+        }
+        after_hub();
+    }
+    pub fn clean_up(self: Pin<&mut Self>, serial: QString, shown: QList_QVariant) {
+        let shown: Vec<Value> = shown.iter().map(from_qvariant).collect();
+        let job = with(|s| {
+            let d = &mut s.devices;
+            d.watch
+                .clean_up(&mut d.hub, &serial.to_string(), &shown)
+                .map(|j| (j, d.adb.clone()))
+        })
+        .flatten();
+        if let (Some((job, adb)), Some(qt)) = (job, qt()) {
+            crate::hub::clean_up(qt, adb, job);
+        }
+        after_hub();
+    }
 }
 
 #[derive(Default)]
