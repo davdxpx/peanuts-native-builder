@@ -54,7 +54,6 @@ version = "1.3.0"
 dependencies = [
  "base",
  "build",
- "chrono",
  "cxx",
  "cxx-qt",
  "cxx-qt-build",

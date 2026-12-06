@@ -18,6 +18,8 @@
 #include <QtCore/QStandardPaths>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQml/QQmlContext>
+#include <QtQml/QQmlComponent>
+#include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickImageProvider>
 #include <QtQuick/QQuickWindow>
 #include <QtSvg/QSvgRenderer>
@@ -253,7 +255,17 @@ bool open(Window& w)
     if (w.engine.rootObjects().isEmpty())
         return false;
     w.window = qobject_cast<QQuickWindow*>(w.engine.rootObjects().first());
-    return w.window != nullptr;
+    if (w.window == nullptr)
+        return false;
+    // the kit-download question, over the pages (a sheet 1.2's Main.qml has no place for)
+    QQmlComponent sheet(&w.engine, QUrl(QStringLiteral("qrc:/qml/KitsSheet.qml")));
+    if (auto* item = qobject_cast<QQuickItem*>(sheet.create(w.engine.rootContext()))) {
+        item->setParentItem(w.window->contentItem());
+        item->setParent(w.window);
+    } else {
+        qWarning() << sheet.errors();
+    }
+    return true;
 }
 
 void makeApp(QGuiApplication& app)

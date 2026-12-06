@@ -81,16 +81,30 @@ pub fn qv(v: &Value) -> QVariant {
 
 /// What the QML hands back, as JSON: the reverse of `qv`.
 pub fn from_qvariant(v: &QVariant) -> Value {
-    if let Some(m) = v.value::<QMap_QString_QVariant>() {
-        return Value::Object(from_qmap(&m));
+    // by Qt's own type: asking can_convert would read a QString as a list, and a number as a string
+    match v.type_name() {
+        "QVariantMap" => v
+            .value::<QMap_QString_QVariant>()
+            .map(|m| Value::Object(from_qmap(&m)))
+            .unwrap_or(Value::Null),
+        "QVariantList" => v
+            .value::<QList_QVariant>()
+            .map(|l| Value::Array(l.iter().map(from_qvariant).collect()))
+            .unwrap_or(Value::Null),
+        "QString" => v
+            .value::<QString>()
+            .map(|s| Value::String(s.to_string()))
+            .unwrap_or(Value::Null),
+        "bool" => v.value::<bool>().map(Value::Bool).unwrap_or(Value::Null),
+        "int" | "qlonglong" | "long long" | "uint" | "qulonglong" => {
+            v.value::<i64>().map(Value::from).unwrap_or(Value::Null)
+        }
+        "double" | "float" => v.value::<f64>().map(Value::from).unwrap_or(Value::Null),
+        _ => v
+            .value::<QString>()
+            .map(|s| Value::String(s.to_string()))
+            .unwrap_or(Value::Null),
     }
-    if let Some(l) = v.value::<QList_QVariant>() {
-        return Value::Array(l.iter().map(from_qvariant).collect());
-    }
-    // shortcut: numbers and booleans the QML hands back come as their text; what it hands back today is paths and words
-    v.value::<QString>()
-        .map(|s| Value::String(s.to_string()))
-        .unwrap_or(Value::Null)
 }
 
 pub fn from_qmap(m: &QMap_QString_QVariant) -> Map<String, Value> {
@@ -157,6 +171,22 @@ struct State {
     storage: Counting,
     /// Move to the PC: busy, words, question, detail, serial, package, name, and what was moved.
     moving: Map<String, Value>,
+    updates: Option<base::update::Updates>,
+    /// Whether a build or the task list runs, for the self-update's thread.
+    busy: Arc<std::sync::atomic::AtomicBool>,
+    pclink: devices::pclink::PcLink,
+    /// This PC's name in pc.json.
+    pc_name: String,
+    pc_looked: Option<std::time::Instant>,
+    /// The setup sheet of one device at a time; a new sheet makes the answers for an older one go nowhere.
+    sheet: Option<devices::setup::Sheet>,
+    sheet_token: u64,
+    sheet_looked: Option<std::time::Instant>,
+    /// The cards' Update Peanuts Native.
+    app_updates: devices::setup::Updates,
+    /// peanuts_apk of this builder's release.json, once read.
+    apk: Option<devices::setup::ApkEntry>,
+    after_kits: Option<AfterKits>,
 }
 
 /// Tools › Storage.
@@ -354,6 +384,21 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             plan: Default::default(),
             storage: Default::default(),
             moving: Map::new(),
+            updates: None,
+            busy: Default::default(),
+            pclink: Default::default(),
+            pc_name: std::env::var("COMPUTERNAME")
+                .or_else(|_| std::env::var("HOSTNAME"))
+                .ok()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "PC".into()),
+            pc_looked: None,
+            sheet: None,
+            sheet_token: 0,
+            sheet_looked: None,
+            app_updates: Default::default(),
+            apk: None,
+            after_kits: None,
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -374,24 +419,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
         .set_devices(obj(serde_json::json!({ "state": "", "list": [] })));
     b.as_mut()
         .set_progress(obj(serde_json::json!({ "elapsed": "0:00" })));
-    if let Some(mut u) = object!(updates) {
-        u.as_mut()
-            .set_progress(obj(serde_json::json!({ "fraction": 0.0, "words": "" })));
-        let saved = update_state();
-        u.as_mut().rust_mut().on_start = saved
-            .get("onStart")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        u.as_mut().on_start_changed();
-        let last = last_words(
-            saved
-                .get("last")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            chrono::Local::now().naive_local(),
-        );
-        u.as_mut().set_last(qs(&last));
-    }
+    start_updates();
     show_watched();
     show_prefs(b.as_mut());
     if let Some(s) = object!(saves) {
@@ -483,6 +511,21 @@ pub fn drain(_backend: Pin<&mut Backend>) {
         show_pages();
     }
     take_live();
+    pc_link_tick();
+    // a setup step that waits for a game or a build is tried again (setup._retry)
+    let due = with(|s| {
+        let due = s.sheet.is_some()
+            && s.sheet_looked
+                .is_none_or(|t| t.elapsed().as_secs_f64() >= devices::tasks::RECHECK);
+        if due {
+            s.sheet_looked = Some(std::time::Instant::now());
+        }
+        due
+    })
+    .unwrap_or(false);
+    if due {
+        setup_go();
+    }
 }
 
 /// The device tasks that ended and the progress of those that run; the list goes on (build_queue's `then`).
@@ -545,6 +588,603 @@ fn update_links() -> bool {
     .unwrap_or(false)
 }
 
+// ---- The PC link: pc.json on each connected device, and the requests its app makes ----
+
+/// Every LOOK_EVERY seconds: a look at each connected device (pclink.tick).
+fn pc_link_tick() {
+    let Some(new) = with(|s| {
+        let due = s
+            .pc_looked
+            .is_none_or(|t| t.elapsed().as_secs_f64() >= devices::pclink::LOOK_EVERY);
+        if !due {
+            return None;
+        }
+        s.pc_looked = Some(std::time::Instant::now());
+        let links: Vec<(String, String)> = s
+            .tasks
+            .links
+            .lock()
+            .map(|l| l.iter().map(|(a, b)| (a.clone(), b.clone())).collect())
+            .unwrap_or_default();
+        Some((
+            s.pclink.connected(&links),
+            links
+                .into_iter()
+                .map(|(serial, _)| serial)
+                .collect::<Vec<_>>(),
+        ))
+    })
+    .flatten() else {
+        return;
+    };
+    let (came, all) = new;
+    for serial in came {
+        pc_offers(serial);
+    }
+    for serial in all {
+        pc_cycle(serial, true);
+    }
+}
+
+/// A device task started or ended: the bar is written at once where it changed (pclink.moved).
+fn pc_link_moved() {
+    let serials: Vec<String> =
+        with(|s| s.pclink.links.keys().cloned().collect()).unwrap_or_default();
+    for serial in serials {
+        pc_cycle(serial, false);
+    }
+}
+
+/// One look at the device; pc.json is written when it is due, the bar changed or a request was taken.
+fn pc_cycle(serial: String, look: bool) {
+    let Some(job) = with(|s| {
+        let package = s
+            .devices
+            .hub
+            .record(&serial)
+            .and_then(|r| r.get("app").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string();
+        let q = &s.builder.queue;
+        let rows: Vec<base::Task> = q.entries.iter().filter_map(crate::tasks::to_task).collect();
+        let building = if s.builder.state == "building" {
+            q.current.clone()
+        } else {
+            String::new()
+        };
+        let overall = if building.is_empty() {
+            0.0
+        } else {
+            s.builder.progress.overall
+        };
+        let bar = devices::pclink::bar(&rows, &serial, &q.run, &building, overall);
+        s.pclink.cycle(&serial, &package, bar, look)
+    })
+    .flatten() else {
+        return;
+    };
+    let (Some((adb, pc)), Some(qt)) = (with(|s| (s.devices.adb.clone(), s.pc_name.clone())), qt())
+    else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let got = devices::pclink::cycle(&adb, &base::data_dir(), &pc, &job);
+        let _ = qt.queue(move |_| {
+            let Some((requests, again)) = with(|s| s.pclink.cycled(&job, got)) else {
+                return;
+            };
+            for request in requests {
+                pc_take(job.serial.clone(), request);
+            }
+            if again {
+                pc_cycle(job.serial.clone(), true);
+            }
+        });
+    });
+}
+
+/// A device of a request or of its offers: what the plan needs of it.
+fn pc_device(s: &State, serial: &str) -> Option<devices::tasks::PlanDevice> {
+    let h = &s.devices.hub;
+    let record = h.record(serial)?;
+    let findings = h
+        .extra
+        .get(serial)
+        .and_then(|x| x.findings.clone())
+        .or_else(|| record.get("inventory").and_then(Value::as_object).cloned())
+        .unwrap_or_default();
+    crate::tasks::plan_device(
+        &base::data_dir(),
+        serial,
+        record,
+        Some(&findings),
+        !h.transport(serial).is_empty(),
+    )
+}
+
+/// The offers for a device, from the library judged on a thread; written with the next look.
+fn pc_offers(serial: String) {
+    let Some((device, library, watched, repo, peanuts)) = with(|s| {
+        let device = pc_device(s, &serial)?;
+        Some((
+            device,
+            s.builder.library.records.clone(),
+            s.builder.watched.records(),
+            s.builder.packer.repo.clone(),
+            s.builder.peanuts.clone(),
+        ))
+    })
+    .flatten() else {
+        return;
+    };
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let offers = devices::pclink::offers(&records, &device.games, device.free);
+        let _ = qt.queue(move |_| {
+            with(|s| s.pclink.set_offers(&serial, offers));
+        });
+    });
+}
+
+/// A new request becomes tasks for the device, once; its id goes into handled whatever came of it, so the app drops it.
+fn pc_take(serial: String, request: devices::pclink::Request) {
+    let Some((device, library, watched, repo, peanuts)) = with(|s| {
+        let device = pc_device(s, &serial)?;
+        Some((
+            device,
+            s.builder.library.records.clone(),
+            s.builder.watched.records(),
+            s.builder.packer.repo.clone(),
+            s.builder.peanuts.clone(),
+        ))
+    })
+    .flatten() else {
+        return;
+    };
+    let version = device
+        .games
+        .iter()
+        .find(|g| {
+            g.get("title_id")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case(&request.title_id))
+        })
+        .and_then(|g| g.get("version").and_then(Value::as_u64));
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let plan = devices::pclink::request_plan(&device, &request, &records, version);
+        let records: std::collections::HashMap<String, Map<String, Value>> = records
+            .into_iter()
+            .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r)))
+            .collect();
+        let _ = qt.queue(move |_| {
+            let rows: Vec<base::Task> = with(|s| {
+                s.builder
+                    .queue
+                    .entries
+                    .iter()
+                    .filter_map(crate::tasks::to_task)
+                    .collect()
+            })
+            .unwrap_or_default();
+            match devices::pclink::take_plan(&rows, &serial, &device.name, &request, &plan) {
+                Some(Ok(())) => {
+                    run_plan(&plan, &records);
+                }
+                Some(Err(line)) => {
+                    with(|s| s.builder.log.add(&line, ""));
+                }
+                None => {} // already on the list
+            }
+            with(|s| s.pclink.taken(&serial, &request));
+            pc_cycle(serial, false);
+            show_pages();
+        });
+    });
+}
+
+// ---- Set up ----
+
+/// A GET of a small file by the self-update's client, as devices::setup asks for it.
+fn http_get(url: &str) -> devices::setup::Got {
+    use base::update::GetError;
+    use devices::setup::Got;
+    match base::update::get(url) {
+        Ok(body) => Got::Body(body),
+        Err(GetError::NotFound) => Got::NotFound,
+        Err(GetError::Status(_)) => Got::Refused,
+        Err(GetError::Offline) => Got::Offline,
+    }
+}
+
+/// Step 2 and the card's Update: this builder's Peanuts Native, fetched once and installed when the device's is older.
+fn app_step(
+    adb: &Adb,
+    transport: &str,
+    entry: Option<devices::setup::ApkEntry>,
+    say: &mut dyn FnMut(&str),
+) -> (
+    Option<devices::setup::ApkEntry>,
+    devices::Result<devices::setup::AppStep>,
+) {
+    let entry = match entry {
+        Some(e) => e,
+        None => {
+            say("Looking for this builder's Peanuts Native");
+            match devices::setup::fetch_entry(&base::builder_version(&base::app_root()), &http_get)
+            {
+                Ok(e) => e,
+                Err(e) => return (None, Err(e)),
+            }
+        }
+    };
+    let folder = base::data_dir().join("setup");
+    let download = |url: &str, dest: &std::path::Path, sha: &str| {
+        base::update::download(url, dest, sha, &mut |_, _| true).map_err(|e| e.to_string())
+    };
+    let apk = |e: &devices::setup::ApkEntry| devices::setup::get_apk(e, &folder, &download);
+    let got = devices::setup::app_step(adb, transport, &entry, &apk, say);
+    (Some(entry), got)
+}
+
+use devices::Adb;
+
+/// `backend.setup`: the sheet (1.2's keys, its steps) and the cards' words while Update Peanuts Native runs.
+fn show_setup() {
+    let Some((sheet, updating)) = with(|s| {
+        let sheet = s.sheet.as_ref().map(|sh| {
+            serde_json::json!({
+                "serial": sh.serial, "name": sh.name, "step": sh.step, "busy": sh.busy, "bad": sh.bad, "templates": sh.templates,
+                "template": sh.template, "lines": sh.lines, "saves": sh.saves, "notes": sh.notes, "top": sh.top, "done": sh.done,
+                "ids": sh.ids, "picks": devices::setup::PICKS, "steps": sh.steps(),
+            })
+        });
+        (
+            sheet,
+            serde_json::to_value(&s.app_updates.words).unwrap_or_default(),
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut st) = object!(setup) {
+        st.as_mut().set_sheet(obj(sheet.unwrap_or(Value::Null)));
+        st.as_mut().set_updating(obj(updating));
+        st.changed();
+    }
+}
+
+/// Runs the step the sheet is at, when it runs by itself (1 to 3) and nothing runs yet.
+fn setup_go() {
+    let Some((job, token, adb, entry)) = with(|s| {
+        let job = s.sheet.as_mut()?.go(&s.devices.hub)?;
+        Some((job, s.sheet_token, s.devices.adb.clone(), s.apk.clone()))
+    })
+    .flatten() else {
+        show_setup();
+        return;
+    };
+    show_setup();
+    run_sheet_job(job, token, adb, entry);
+}
+
+fn run_sheet_job(
+    job: devices::setup::SheetJob,
+    token: u64,
+    adb: Adb,
+    entry: Option<devices::setup::ApkEntry>,
+) {
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || match job {
+        devices::setup::SheetJob::App { transport } => {
+            let said = qt.clone();
+            let mut say = move |words: &str| {
+                let words = words.to_string();
+                let _ = said.queue(move |_| {
+                    with(|s| {
+                        if s.sheet_token == token
+                            && let Some(sh) = s.sheet.as_mut()
+                        {
+                            sh.words.insert(2, words);
+                        }
+                    });
+                    show_setup();
+                });
+            };
+            let (entry, got) = app_step(&adb, &transport, entry, &mut say);
+            let _ = qt.queue(move |_| {
+                let refresh = with(|s| {
+                    if entry.is_some() {
+                        s.apk = entry;
+                    }
+                    if s.sheet_token != token {
+                        return None;
+                    }
+                    let sh = s.sheet.as_mut()?;
+                    Some((sh.app_done(&s.devices.hub, got), sh.serial.clone()))
+                })
+                .flatten();
+                if let Some((true, serial)) = refresh {
+                    refresh_apps(serial);
+                }
+                setup_go();
+            });
+        }
+        devices::setup::SheetJob::FirstStart { transport } => {
+            let stop = || with_token_changed(token);
+            let every = std::time::Duration::from_secs_f64(devices::setup::EVERY);
+            let got = devices::setup::first_start(
+                &adb,
+                &transport,
+                devices::adb::control::RELEASE,
+                &stop,
+                every,
+            );
+            let _ = qt.queue(move |_| {
+                let to_plan = with(|s| {
+                    if s.sheet_token != token {
+                        return false;
+                    }
+                    let Some(sh) = s.sheet.as_mut() else {
+                        return false;
+                    };
+                    sh.first_start_done(&s.devices.hub, got);
+                    sh.step == 4
+                })
+                .unwrap_or(false);
+                if to_plan {
+                    setup_plan();
+                }
+                setup_go();
+            });
+        }
+        devices::setup::SheetJob::Saves { transport, lines } => {
+            let got = devices::setup::saves_lines(
+                &adb,
+                &base::data_dir(),
+                &transport,
+                devices::adb::control::RELEASE,
+                &lines,
+            );
+            let _ = qt.queue(move |_| {
+                with(|s| {
+                    if s.sheet_token == token
+                        && let Some(sh) = s.sheet.as_mut()
+                    {
+                        sh.saves_done(got);
+                    }
+                });
+                show_setup();
+            });
+        }
+    });
+}
+
+/// Whether the sheet the job was for is gone (step 3's stop): asked from its thread, so through a flag the window keeps.
+fn with_token_changed(token: u64) -> bool {
+    SHEET_TOKEN.load(std::sync::atomic::Ordering::SeqCst) != token
+}
+
+static SHEET_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Step 4's plan: the template's games, or the library's to pick by hand, judged as a plan needs them.
+fn setup_plan() {
+    let Some((library, watched, repo, peanuts, token)) = with(|s| {
+        if let Some(sh) = s.sheet.as_mut() {
+            sh.busy = true;
+            sh.top = "Looking at what fits".into();
+        }
+        (
+            s.builder.library.records.clone(),
+            s.builder.watched.records(),
+            s.builder.packer.repo.clone(),
+            s.builder.peanuts.clone(),
+            s.sheet_token,
+        )
+    }) else {
+        return;
+    };
+    show_setup();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let _ = qt.queue(move |_| {
+            with(|s| {
+                if s.sheet_token != token {
+                    return;
+                }
+                if let Some(sh) = s.sheet.as_mut() {
+                    sh.busy = false;
+                    sh.make_plan(&s.devices.hub, &base::data_dir(), &records);
+                }
+                s.plan.records = records
+                    .into_iter()
+                    .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r)))
+                    .collect();
+            });
+            show_setup();
+        });
+    });
+}
+
+/// The device's apps read again after an install, and its games after the inventory read it (as when it came).
+fn refresh_apps(serial: String) {
+    let Some((adb, transport)) =
+        with(|s| (s.devices.adb.clone(), s.devices.hub.transport(&serial)))
+    else {
+        return;
+    };
+    if transport.is_empty() {
+        return;
+    }
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let got = devices::setup::refresh(&adb, &transport);
+        let _ = qt.queue(move |_| {
+            with(|s| devices::setup::refreshed(&mut s.devices.hub, &serial, &transport, got));
+            after_hub();
+        });
+    });
+}
+
+/// The sheet's step 6 follows its tasks on the list.
+fn setup_tasks_changed() {
+    with(|s| {
+        let Some(sh) = s.sheet.as_mut() else { return };
+        if sh.step != 6 {
+            return;
+        }
+        let rows: std::collections::BTreeMap<String, devices::setup::TaskRow> = s
+            .builder
+            .queue
+            .entries
+            .iter()
+            .filter(|e| sh.ids.contains(&e.id))
+            .map(|e| {
+                let size = e.extra.get("size").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    e.id.clone(),
+                    devices::setup::TaskRow {
+                        kind: e.kind.clone(),
+                        state: e.state.clone(),
+                        size,
+                    },
+                )
+            })
+            .collect();
+        sh.tasks_changed(&rows);
+    });
+}
+
+/// The card's Update Peanuts Native, on a thread; one that waits for a game or a build is tried again later.
+fn update_app(serial: String) {
+    let Some((transport, adb, entry)) = with(|s| {
+        s.app_updates
+            .update(&s.devices.hub, &serial)
+            .map(|t| (t, s.devices.adb.clone(), s.apk.clone()))
+    })
+    .flatten() else {
+        show_setup();
+        return;
+    };
+    show_setup();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let (entry, got) = app_step(&adb, &transport, entry, &mut |_| {});
+        let _ = qt.queue(move |_| {
+            let Some((words, refresh)) = with(|s| {
+                if entry.is_some() {
+                    s.apk = entry;
+                }
+                s.app_updates.done(&s.devices.hub, &serial, got)
+            }) else {
+                return;
+            };
+            match words {
+                Some(words) => toast(&words),
+                None => {
+                    // it waits: tried again after a while
+                    let again = serial.clone();
+                    let qt = self::qt();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs_f64(
+                            devices::tasks::RECHECK,
+                        ));
+                        if let Some(qt) = qt {
+                            let _ = qt.queue(move |_| update_app(again));
+                        }
+                    });
+                }
+            }
+            if refresh {
+                refresh_apps(serial);
+            }
+            show_setup();
+        });
+    });
+}
+
+// ---- Kits ----
+
+/// The kit-download question (docs/plan/rust.md, Asking first).
+pub const KITS_QUESTION: &str = "The packer (110 MB) and each game's build kit (a few hundred KB) are fetched from GitHub when they are needed. Nothing is fetched before you allow it.";
+
+/// What waits for the answer to the kit-download question.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterKits {
+    Profiles,
+}
+
+/// The Games page's words for a refresh of the kits (1.2's words for its profile update): its state, the notice, a toast.
+/// `Ok(true)`: newer packers need a newer builder.
+pub fn profiles_result(
+    got: &Result<bool, kits::Error>,
+) -> (&'static str, &'static str, Option<&'static str>) {
+    match got {
+        Ok(false) => ("done", "", Some("The profiles are up to date")),
+        Ok(true) => (
+            "release",
+            "The new profiles need a newer builder. Install the latest release.",
+            None,
+        ),
+        Err(kits::Error::NotAllowed) => ("", "", None),
+        Err(_) => (
+            "failed",
+            "The update did not finish. The profiles are unchanged. Check the internet connection, then try again.",
+            None,
+        ),
+    }
+}
+
+/// The newest packer of packers.json, and the signed manifest, index and history of its build kits, on a thread.
+fn refresh_kits() {
+    let Some(mut b) = backend() else { return };
+    let mut profiles = from_qmap(&b.profiles().clone());
+    profiles.insert("state".into(), Value::String("updating".into()));
+    profiles.insert("message".into(), Value::String(String::new()));
+    b.as_mut().set_profiles(qmap(&profiles));
+    let (peanuts, floor) = release();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let (app, update_needed) = match floor {
+            Some(floor) => {
+                let url = floor.url(&base::builder_version(&base::app_root()));
+                let follow =
+                    kits::Packer::default().follow(floor, &url, &|app: &str| kits::Kits::new(app));
+                let app = if follow.kit.peanuts.is_empty() {
+                    peanuts.clone()
+                } else {
+                    follow.kit.peanuts.clone()
+                };
+                (app, follow.update_needed)
+            }
+            None => (peanuts.clone(), false),
+        };
+        let got = kits::Kits::new(&app).refresh().map(|()| update_needed);
+        let _ = qt.queue(move |_| {
+            let (state, message, said) = profiles_result(&got);
+            if let Err(e) = &got {
+                with(|s| {
+                    s.builder
+                        .log
+                        .add(&format!("[ERROR] The kits could not be refreshed: {e}"), "")
+                });
+            }
+            if let Some(mut b) = backend() {
+                let mut profiles = from_qmap(&b.profiles().clone());
+                profiles.insert("state".into(), Value::String(state.into()));
+                profiles.insert("message".into(), Value::String(message.into()));
+                b.as_mut().set_profiles(qmap(&profiles));
+            }
+            if let Some(words) = said {
+                toast(words);
+            }
+            load_profiles();
+        });
+    });
+}
+
 // ---- Games ----
 
 /// The games a profile exists for, and the profiles' commit (builder_app._load_profiles), read on a thread.
@@ -556,13 +1196,10 @@ fn load_profiles() {
         let (games, sha) = (packer.list_games(), packer.profile_sha());
         let _ = qt.queue(move |_| {
             if let Some(mut b) = backend() {
-                let mut profiles = crate::window::from_qmap(&b.profiles().clone());
-                profiles.insert(
-                    "games".into(),
-                    serde_json::to_value(&games).unwrap_or_default(),
-                );
-                profiles.insert("sha".into(), Value::String(sha));
-                b.as_mut().set_profiles(qmap(&profiles));
+                // shortcut: the profiles' update (state, message) comes with the build kits; until then nothing updates them
+                let profiles =
+                    serde_json::json!({ "state": "", "message": "", "sha": sha, "games": games });
+                b.as_mut().set_profiles(obj(profiles));
             }
         });
     });
@@ -785,17 +1422,32 @@ fn make_plan(serials: Vec<String>, auto: bool) {
 
 /// Start: the ticked lines become tasks on the list, and the list runs.
 fn start_plan() {
-    with(|s| {
-        let plan = s.plan.plan.take();
+    let taken = with(|s| {
         s.plan.sheet.clear();
-        let Some(plan) = plan else { return };
-        let made = crate::tasks::plan_entries(&plan, &s.plan.records, &s.builder.options);
+        s.plan
+            .plan
+            .take()
+            .map(|p| (p, std::mem::take(&mut s.plan.records)))
+    })
+    .flatten();
+    if let Some((plan, records)) = taken {
+        run_plan(&plan, &records);
+    }
+    show_plan();
+    show_pages();
+}
+
+/// A plan's ticked lines become tasks on the list, and the list runs (build_queue.run_plan).
+fn run_plan(
+    plan: &devices::tasks::Plan,
+    records: &std::collections::HashMap<String, Map<String, Value>>,
+) -> Vec<String> {
+    with(|s| {
+        let made = crate::tasks::plan_entries(plan, records, &s.builder.options);
         if made.is_empty() {
-            return;
+            return Vec::new();
         }
-        for e in made {
-            s.builder.queue.push(e);
-        }
+        let ids: Vec<String> = made.into_iter().map(|e| s.builder.queue.push(e)).collect();
         s.builder.queue.save();
         // the Build page's own game stays where it is; a build that runs on its own is waited for
         if s.builder.queue.running {
@@ -803,9 +1455,9 @@ fn start_plan() {
         } else {
             s.builder.start_list();
         }
-    });
-    show_plan();
-    show_pages();
+        ids
+    })
+    .unwrap_or_default()
 }
 
 /// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
@@ -919,6 +1571,14 @@ pub fn show_pages() {
     }
     show_watched();
     show_storage();
+    pc_link_moved();
+    setup_tasks_changed();
+    let now = got.state == "building" || got.running;
+    let flipped =
+        with(|s| s.busy.swap(now, std::sync::atomic::Ordering::SeqCst) != now).unwrap_or(false);
+    if flipped {
+        with_updates(|u| u.builds_changed());
+    }
 }
 
 // ---- The devices ----
@@ -1077,6 +1737,7 @@ fn after_hub() {
         show_pages();
     }
     show_hub();
+    setup_go();
 }
 
 /// The Devices tab's cards, the panel, and `backend.devices` for the phone pickers.
@@ -1395,7 +2056,7 @@ pub fn cover_file(key: &QString) -> QString {
 
 pub fn picture_pages() -> QStringList {
     let mut pages = QStringList::default();
-    for page in ["build", "library", "settings"] {
+    for page in ["build", "library", "devices", "games", "tools", "settings"] {
         pages.append(qs(page));
     }
     pages
@@ -1494,6 +2155,7 @@ pub struct BackendRust {
     pub(crate) builder_version: QString,
     pub(crate) keys_file: QString,
     pub(crate) version: QString,
+    pub(crate) kits_question: QString,
     pub(crate) log: *mut QObject,
     pub(crate) up_next: *mut QObject,
     pub(crate) library: *mut QObject,
@@ -1632,8 +2294,104 @@ impl qobject::Backend {
         }
     }
     // the game profiles and the tools come with the packer kit (kits); the devices with pnb-devices in the next pull request
-    pub fn update_profiles(self: Pin<&mut Self>) {}
-    pub fn check_tools(self: Pin<&mut Self>) {}
+    /// Games › Update profiles: the game tables come as build kits, so this refreshes the kits (the newest packer of packers.json
+    /// and its signed manifest, index and history), after the kit-download question when kit downloads are not allowed.
+    pub fn update_profiles(mut self: Pin<&mut Self>) {
+        if from_qmap(&self.profiles().clone())
+            .get("state")
+            .and_then(Value::as_str)
+            == Some("updating")
+        {
+            return;
+        }
+        if kits::allowed(&base::settings_file()) != Some(true) {
+            with(|s| s.after_kits = Some(AfterKits::Profiles));
+            self.as_mut().set_kits_question(qs(KITS_QUESTION));
+            return;
+        }
+        refresh_kits();
+    }
+    pub fn answer_kits(mut self: Pin<&mut Self>, allow: bool) {
+        self.as_mut().set_kits_question(QString::default());
+        let then = with(|s| s.after_kits.take()).flatten();
+        if !allow {
+            return;
+        }
+        if kits::set_allowed(&base::settings_file(), true).is_err() {
+            toast("The answer could not be kept");
+        }
+        match then {
+            Some(AfterKits::Profiles) => refresh_kits(),
+            None => {}
+        }
+    }
+    /// Tools: the importer, the adb server, and the packer's own check of its Python, .NET and scripts (builder_app.checkTools).
+    pub fn check_tools(mut self: Pin<&mut Self>) {
+        if from_qmap(&self.tools().clone())
+            .get("state")
+            .and_then(Value::as_str)
+            == Some("checking")
+        {
+            return;
+        }
+        self.as_mut()
+            .set_tools(obj(serde_json::json!({ "state": "checking", "rows": [] })));
+        let (Some(job), Some(qt)) = (
+            with(|s| {
+                (
+                    s.builder.packer.clone(),
+                    s.builder.importer.clone(),
+                    s.builder.tools.clone(),
+                    s.devices.adb.clone(),
+                )
+            }),
+            qt(),
+        ) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let (packer, importer, tools, adb) = job;
+            let server = adb.running();
+            let importer = importer.and_then(|i| i.path().map(|p| p.to_path_buf()));
+            let mut rows = vec![
+                serde_json::json!({ "name": "Game importer", "ok": importer.is_some(), "detail": importer.map_or("missing".to_string(), |p| p.to_string_lossy().into_owned()) }),
+                serde_json::json!({ "name": "Phone connection (adb)", "ok": server, "detail": if server {
+                    format!("An adb server answers on port {}", adb.port())
+                } else {
+                    "No adb server answers. The builder starts its own when it looks for devices".to_string()
+                } }),
+            ];
+            let script = packer.repo.join("scripts").join("bananative_env.py");
+            if !script.is_file() {
+                rows.push(serde_json::json!({ "name": "Packer", "ok": false, "detail": "scripts/bananative_env.py is missing" }));
+            } else {
+                let env = build::build::tool_env(&packer, tools.as_deref(), std::env::vars());
+                let mut cmd = std::process::Command::new(&packer.python);
+                cmd.arg(&script)
+                    .current_dir(&packer.repo)
+                    .env_clear()
+                    .envs(env);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                match cmd.output() {
+                    Ok(out) => {
+                        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+                        rows.extend(build::game::parse_tool_check(&text).iter().filter_map(|r| serde_json::to_value(r).ok()));
+                    }
+                    Err(e) => rows.push(serde_json::json!({ "name": "Tool check", "ok": false, "detail": e.to_string() })),
+                }
+            }
+            let _ = qt.queue(move |_| {
+                if let Some(mut b) = backend() {
+                    b.as_mut()
+                        .set_tools(obj(serde_json::json!({ "state": "done", "rows": rows })));
+                }
+            });
+        });
+    }
     pub fn find_devices(self: Pin<&mut Self>) {}
 }
 
@@ -2302,53 +3060,86 @@ impl Default for UpdatesRust {
     }
 }
 
-/// 1.2's self-update keeps its own file, `<data dir>/update/state.json`: onStart (on by default), last, skipped.
-fn update_state_file() -> PathBuf {
-    base::data_dir().join("update").join("state.json")
-}
-
-fn update_state() -> Map<String, Value> {
-    match base::read_json::<Value>(&update_state_file()) {
-        Some(Ok(Value::Object(m))) => m,
-        _ => Map::new(),
-    }
-}
-
-/// When the builder last looked, in 1.2's words.
-fn last_words(last: &str, now: chrono::NaiveDateTime) -> String {
-    let Ok(when) =
-        chrono::NaiveDateTime::parse_from_str(last.get(..19).unwrap_or(last), "%Y-%m-%dT%H:%M:%S")
-    else {
-        return "Not looked yet".into();
-    };
-    let day = if when.date() == now.date() {
-        "today".to_string()
-    } else {
-        when.format("%d %b %Y").to_string()
-    };
-    format!("Last looked {day} at {}", when.format("%H:%M"))
-}
-
 impl Updates {
-    pub fn check(self: Pin<&mut Self>) {}
-    pub fn set_on_start(mut self: Pin<&mut Self>, on: bool) {
-        self.as_mut().rust_mut().on_start = on;
-        self.on_start_changed();
-        // kept where 1.2 keeps it, with what else is in the file
-        let mut saved = update_state();
-        saved.insert("onStart".into(), Value::Bool(on));
-        let file = update_state_file();
-        if let Some(folder) = file.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let _ = base::write_json(&file, &saved, 2);
+    pub fn check(self: Pin<&mut Self>) {
+        with_updates(|u| u.check());
     }
-    pub fn dismiss(self: Pin<&mut Self>) {}
+    pub fn set_on_start(self: Pin<&mut Self>, on: bool) {
+        with_updates(|u| u.set_on_start(on));
+    }
+    pub fn dismiss(self: Pin<&mut Self>) {
+        with_updates(|u| u.dismiss());
+    }
     pub fn whats_new(self: Pin<&mut Self>) {
-        qobject::open_url(&qs(RELEASES_URL));
+        if let Some(url) = with(|s| s.updates.as_ref().map(|u| u.whats_new_url())).flatten() {
+            qobject::open_url(&qs(&url));
+        }
     }
-    pub fn update(self: Pin<&mut Self>) {}
-    pub fn cancel(self: Pin<&mut Self>) {}
+    pub fn update(self: Pin<&mut Self>) {
+        with_updates(|u| u.update());
+    }
+    pub fn cancel(self: Pin<&mut Self>) {
+        with_updates(|u| u.cancel());
+    }
+}
+
+/// The self-update (base::update), as rust-switch.md binds it: its hooks queue onto the Qt thread.
+fn start_updates() {
+    let Some(qt) = qt() else { return };
+    let busy = with(|s| s.busy.clone()).unwrap_or_default();
+    let (changed, leave) = (qt.clone(), qt);
+    let hooks = base::update::Hooks {
+        changed: Box::new(move || {
+            let _ = changed.queue(|_| show_updates());
+        }),
+        leave: Box::new(move || {
+            let _ = leave.queue(|_| {
+                if let Some(u) = object!(updates) {
+                    u.leave();
+                }
+            });
+        }),
+        busy: Box::new(move || busy.load(std::sync::atomic::Ordering::SeqCst)),
+        ..base::update::Hooks::new()
+    };
+    let updates = base::update::Updates::for_builder(hooks);
+    with(|s| s.updates = Some(updates.clone()));
+    show_updates();
+    // the tidying after an update, then a look at most once a day
+    updates.startup();
+}
+
+fn with_updates(f: impl FnOnce(&base::update::Updates)) {
+    // cloned out first: its hooks may call back into the window
+    if let Some(u) = with(|s| s.updates.clone()).flatten() {
+        f(&u);
+    }
+}
+
+/// `backend.updates` as base::update has it now.
+fn show_updates() {
+    let Some(u) = with(|s| s.updates.clone()).flatten() else {
+        return;
+    };
+    let Some(mut q) = object!(updates) else {
+        return;
+    };
+    let release = u.release().map(|r| serde_json::json!({ "builder": r.builder, "peanuts": r.peanuts, "upstream": r.upstream, "files": r.files }));
+    let (fraction, words) = u.progress();
+    q.as_mut().set_state(qs(&u.state()));
+    q.as_mut().set_release(obj(release.unwrap_or(Value::Null)));
+    q.as_mut().set_message(qs(&u.message()));
+    if q.on_start != u.on_start() {
+        q.as_mut().rust_mut().on_start = u.on_start();
+        q.as_mut().on_start_changed();
+    }
+    q.as_mut().set_shown(u.shown());
+    q.as_mut().set_building(u.building());
+    q.as_mut().set_progress(obj(
+        serde_json::json!({ "fraction": fraction, "words": words }),
+    ));
+    q.as_mut().set_last(qs(&u.last()));
+    q.changed();
 }
 
 #[derive(Default)]
@@ -2763,18 +3554,126 @@ pub struct SetupRust {
 }
 
 impl Setup {
-    pub fn open(self: Pin<&mut Self>, _serial: QString) {}
-    pub fn close(self: Pin<&mut Self>) {}
-    pub fn retry(self: Pin<&mut Self>) {}
-    pub fn pick(self: Pin<&mut Self>, _key: QString) {}
-    pub fn tick(self: Pin<&mut Self>, _key: QString, _on: bool) {}
-    pub fn next(self: Pin<&mut Self>) {}
-    pub fn update(self: Pin<&mut Self>, _serial: QString) {}
+    pub fn open(self: Pin<&mut Self>, serial: QString) {
+        with(|s| {
+            if let Some(sheet) = devices::setup::Sheet::open(&s.devices.hub, &serial.to_string()) {
+                s.sheet_token += 1;
+                SHEET_TOKEN.store(s.sheet_token, std::sync::atomic::Ordering::SeqCst);
+                s.sheet = Some(sheet);
+            }
+        });
+        setup_go();
+    }
+    pub fn close(self: Pin<&mut Self>) {
+        with(|s| {
+            s.sheet_token += 1;
+            SHEET_TOKEN.store(s.sheet_token, std::sync::atomic::Ordering::SeqCst);
+            s.sheet = None;
+        });
+        show_setup();
+    }
+    /// Try again, after a step said why it did not happen.
+    pub fn retry(self: Pin<&mut Self>) {
+        let Some((job, token, adb, entry)) = with(|s| {
+            let job = s.sheet.as_mut()?.retry(&s.devices.hub)?;
+            Some((job, s.sheet_token, s.devices.adb.clone(), s.apk.clone()))
+        })
+        .flatten() else {
+            show_setup();
+            return;
+        };
+        show_setup();
+        run_sheet_job(job, token, adb, entry);
+    }
+    /// Step 4: a template ("Like my Thor") or "" to pick by hand.
+    pub fn pick(self: Pin<&mut Self>, key: QString) {
+        let picked = with(|s| {
+            let sh = s.sheet.as_mut().filter(|sh| sh.step == 4)?;
+            sh.template = key.to_string();
+            Some(())
+        })
+        .flatten();
+        if picked.is_some() {
+            setup_plan();
+        }
+    }
+    pub fn tick(self: Pin<&mut Self>, key: QString, on: bool) {
+        with(|s| {
+            if let Some(sh) = s.sheet.as_mut() {
+                sh.tick(&key.to_string(), on);
+            }
+        });
+        show_setup();
+    }
+    /// Step 4 to 5 (the saves of the chosen games, read on the device), or 5 to 6 (Start: the tasks go on the list).
+    pub fn next(self: Pin<&mut Self>) {
+        let step = with(|s| s.sheet.as_ref().map(|sh| (sh.step, sh.busy))).flatten();
+        match step {
+            Some((4, false)) => {
+                let Some((job, token, adb)) = with(|s| {
+                    let job = s.sheet.as_mut()?.next_to_saves(&s.devices.hub)?;
+                    Some((job, s.sheet_token, s.devices.adb.clone()))
+                })
+                .flatten() else {
+                    show_setup();
+                    return;
+                };
+                show_setup();
+                run_sheet_job(job, token, adb, None);
+            }
+            Some((5, false)) => {
+                let started = with(|s| {
+                    s.sheet
+                        .as_mut()
+                        .and_then(|sh| sh.start())
+                        .map(|p| (p, s.plan.records.clone()))
+                })
+                .flatten();
+                if let Some((plan, records)) = started {
+                    let ids = run_plan(&plan, &records);
+                    with(|s| {
+                        if let Some(sh) = s.sheet.as_mut() {
+                            sh.started(ids);
+                        }
+                    });
+                    setup_tasks_changed();
+                }
+                show_setup();
+                show_pages();
+            }
+            _ => {}
+        }
+    }
+    /// The card's Update Peanuts Native.
+    pub fn update(self: Pin<&mut Self>, serial: QString) {
+        update_app(serial.to_string());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_of_the_kits_reads_as_the_profile_update_of_1_2() {
+        assert_eq!(
+            profiles_result(&Ok(false)),
+            ("done", "", Some("The profiles are up to date"))
+        );
+        assert_eq!(profiles_result(&Ok(true)).0, "release");
+        let offline = profiles_result(&Err(kits::Error::Network("offline".into())));
+        assert_eq!(offline.0, "failed");
+        assert!(offline.1.contains("Check the internet connection"));
+        assert_eq!(
+            profiles_result(&Err(kits::Error::Refused("no signature".into()))).0,
+            "failed"
+        );
+        assert_eq!(
+            profiles_result(&Err(kits::Error::NotAllowed)),
+            ("", "", None),
+            "nothing to say before the question"
+        );
+    }
 
     #[test]
     fn every_setting_of_1_2_has_its_field() {
@@ -2787,22 +3686,5 @@ mod tests {
             ("onConnect!", "liveLog!")
         );
         assert!(pref(&mut s, "nothing").is_none());
-    }
-
-    #[test]
-    fn the_last_look_reads_as_in_1_2() {
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 6)
-            .unwrap()
-            .and_hms_opt(10, 0, 0)
-            .unwrap();
-        assert_eq!(last_words("", now), "Not looked yet");
-        assert_eq!(
-            last_words("2026-12-06T08:05:01.123456", now),
-            "Last looked today at 08:05"
-        );
-        assert_eq!(
-            last_words("2026-12-04T21:30:00", now),
-            "Last looked 04 Dec 2026 at 21:30"
-        );
     }
 }
