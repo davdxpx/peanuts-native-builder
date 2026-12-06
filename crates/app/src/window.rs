@@ -1963,7 +1963,7 @@ pub fn cover_file(key: &QString) -> QString {
 
 pub fn picture_pages() -> QStringList {
     let mut pages = QStringList::default();
-    for page in ["build", "library", "settings"] {
+    for page in ["build", "library", "devices", "games", "tools", "settings"] {
         pages.append(qs(page));
     }
     pages
