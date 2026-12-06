@@ -28,7 +28,7 @@ type QMap_QString_QVariant = QMap<QMapPair_QString_QVariant>;
 type QList_QVariant = QList<QVariant>;
 type QHash_i32_QByteArray = QHash<QHashPair_i32_QByteArray>;
 use base::Settings;
-use build::builder::{Builder, Setup};
+use build::builder::{Builder, Setup as BuildSetup};
 use build::game::{ImporterExe, Packer};
 use core::pin::Pin;
 use cxx_qt_lib::{QByteArray, QUrl};
@@ -162,7 +162,7 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
         })
         .unwrap_or_default();
     let data = base::data_dir();
-    Builder::new(Setup {
+    Builder::new(BuildSetup {
         packer: Packer { python, repo },
         importer: ImporterExe::find(&root).map(|i| Arc::new(i) as Arc<dyn build::game::Importer>),
         tools: Some(root.join("tools")),
