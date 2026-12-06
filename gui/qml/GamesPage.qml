@@ -192,7 +192,7 @@ AppPage {
                         kind: "soft"
                         pic: "download"
                         implicitHeight: 38
-                        enabled: !page.profiles.getting && page.profiles.state !== "updating"
+                        enabled: !page.profiles.getting && page.profiles.state !== "updating" && backend.state !== "building"
                         Accessible.name: "Get the build kit of " + modelData.name
                         onClicked: backend.getKit(modelData.app)
                     }
