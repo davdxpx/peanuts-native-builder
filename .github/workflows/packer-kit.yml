@@ -1,0 +1,189 @@
+# Developed by @davdxpx
+# The packer kit of each Peanuts Native release, on this repository's own `packer` release with packers.json listing them
+# (docs/plan/rust.md): a new game reaches the builder without a builder release. Entries are only ever added.
+name: Packer kit
+
+on:
+  schedule:
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packer-kit
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      - name: A new Peanuts Native release with signed build kits, and no packer kit for it yet
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=$(gh api repos/igawa6/peanuts-native/releases/latest --jq '.tag_name')
+          VER=$(echo "$TAG" | sed -E 's/^v//; s/-.*//')
+          COMMIT=$(gh api "repos/igawa6/peanuts-native/commits/${TAG}" --jq '.sha[:8]')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          BUILD=true
+          if gh release download packer --repo "${{ github.repository }}" --pattern packers.json --output packers.json 2>/dev/null \
+             && jq -e --arg v "$VER" 'any(.[]; .peanuts == $v)' packers.json >/dev/null; then
+            echo "packers.json has Peanuts Native ${VER} already."
+            BUILD=false
+          elif ! gh release download kits --repo igawa6/peanuts-native --pattern "kits-${VER}.tsv" --pattern "kits-${VER}.tsv.sig" 2>/dev/null; then
+            echo "The kits release has no kits-${VER}.tsv yet: a builder could not use the packer kit."
+            BUILD=false
+          else
+            gh api "repos/igawa6/peanuts-native/contents/peanuts/kits/signing-key.pub?ref=${TAG}" --jq '.content' | base64 -d > signing-key.pub
+            openssl dgst -sha256 -verify signing-key.pub -signature "kits-${VER}.tsv.sig" "kits-${VER}.tsv"
+            echo "Peanuts Native ${VER} (${COMMIT}): building its packer kit."
+          fi
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    # the packer steps of build-windows.yml, from the release's commit
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream peanuts-native at the release
+        uses: actions/checkout@v4
+        with:
+          repository: igawa6/peanuts-native
+          ref: ${{ needs.check.outputs.tag }}
+          path: upstream
+
+      - name: Setup MSYS2 UCRT64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-zlib
+
+      - name: Build nximport_cli.exe
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -G "MinGW Makefiles" -S upstream/dm/peanuts/import -B build-import -DZLIB_USE_STATIC_LIBS=ON -DZLIB_LIBRARY="$(cygpath -m /ucrt64/lib/libz.a)"
+          cmake --build build-import --target nximport_cli -j"$(nproc)"
+          mkdir -p dist/packer/tools
+          cp build-import/nximport_cli.exe dist/packer/tools/nximport_cli.exe
+          if objdump -p build-import/nximport_cli.exe | grep -qiE "zlib|libwinpthread|libgcc"; then
+            echo "ERROR: nximport_cli.exe still depends on MSYS2 DLLs!" >&2
+            exit 1
+          fi
+
+      - name: Packer environment (Python 3.14, .NET)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          .\micromamba.exe create -y -p dist\packer\env -f upstream\android\environment.yml
+
+      - name: Pre-compile _nxyaz0 and _nxaes Python C extensions
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          for mod in nxyaz0 nxaes; do
+            gcc -O2 -Wall -shared -static-libgcc -I"dist/packer/env/include" "upstream/dm/peanuts/pack_worker/${mod}.c" -L"dist/packer/env" -lpython314 -o "dist/packer/env/Lib/site-packages/_${mod}.pyd"
+            if objdump -p "dist/packer/env/Lib/site-packages/_${mod}.pyd" | grep -qiE "libgcc|libwinpthread"; then
+              echo "ERROR: _${mod}.pyd depends on MSYS2 DLLs!" >&2
+              exit 1
+            fi
+          done
+
+      - name: Stage upstream's packer files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist\packer\upstream | Out-Null
+          foreach ($dir in @("dm\games", "dm\gfx\nvn", "dm\gfx\tools", "dm\host", "dm\peanuts\profile", "dm\peanuts\reuse", "dm\third_party\ryujinx\src\Ryujinx.Graphics.Shader", "dm\tools", "peanuts\scripts", "scripts")) {
+            if (Test-Path "upstream\$dir") {
+              $dest = "dist\packer\upstream\$dir"
+              New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+              Copy-Item -Recurse -Force "upstream\$dir" $dest
+            }
+          }
+          foreach ($f in @("dm\ios\tools\ios_metal.py", "peanuts\VERSION", "peanuts\games.tsv", "peanuts\games.json", "peanuts\release-titles.txt")) {
+            if (Test-Path "upstream\$f") {
+              $dest = "dist\packer\upstream\$f"
+              New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+              Copy-Item -Force "upstream\$f" $dest
+            }
+          }
+          @{
+            repo = "igawa6/peanuts-native"
+            branch = "${{ needs.check.outputs.tag }}"
+            sha = "${{ needs.check.outputs.commit }}"
+          } | ConvertTo-Json | Set-Content -Encoding UTF8 dist\packer\upstream\.builder_upstream.json
+
+      - name: Verify the packer environment and the importer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\dist\packer\env\python.exe dist\packer\upstream\scripts\bananative_env.py
+          .\dist\packer\env\python.exe dist\packer\upstream\peanuts\scripts\prepare_pc_translator.py
+          .\dist\packer\env\python.exe dist\packer\upstream\dm\gfx\tools\dmsh_chain.py
+          .\dist\packer\env\python.exe dist\packer\upstream\dm\gfx\tools\vk_android_build.py --version
+          .\dist\packer\env\python.exe -c "import _nxyaz0, _nxaes; assert _nxyaz0.decode(b'Yaz0\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\xf0abcd') == b'abcd'; assert len(_nxaes.ecb_decrypt(bytes(16), bytes(16))) == 16; print('ok _nxyaz0 + _nxaes')"
+          $p = Start-Process -FilePath ".\dist\packer\tools\nximport_cli.exe" -NoNewWindow -Wait -PassThru
+          if ($p.ExitCode -eq -1073741515 -or $p.ExitCode -eq 3221225781) { throw "nximport_cli.exe failed with STATUS_DLL_NOT_FOUND" }
+
+      - name: Make the packer kit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python .github/scripts/packer_kit.py dist\packer dist\packer-${{ needs.check.outputs.commit }}.zip
+          if ($LASTEXITCODE -ne 0) { throw "packer_kit.py failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packer-kit
+          path: dist/packer-${{ needs.check.outputs.commit }}.zip
+          retention-days: 7
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    # the one job that writes: the kit, then packers.json naming it, on the `packer` release only
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packer-kit
+      - name: Add the kit to the packer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          KIT="packer-${{ needs.check.outputs.commit }}.zip"
+          if ! gh release view packer --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create packer --repo "${{ github.repository }}" --prerelease --title "Packer kits" \
+              --notes "The packer kit of each Peanuts Native release, fetched by the builder (packers.json lists them). Not a builder release."
+          fi
+          gh release download packer --repo "${{ github.repository }}" --pattern packers.json --output packers.json 2>/dev/null || true
+          python3 .github/scripts/packer_kit.py add packers.json "$KIT" "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.commit }}"
+          # the kit first: packers.json never names a file that is not there
+          gh release upload packer --repo "${{ github.repository }}" "$KIT"
+          gh release upload packer --repo "${{ github.repository }}" packers.json --clobber
+          cat packers.json

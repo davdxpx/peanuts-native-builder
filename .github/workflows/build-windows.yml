@@ -13,6 +13,11 @@ on:
   schedule:
     - cron: '0 3 * * *'
 
+env:
+  # the Qt of the window, the only place of its version: the QML needs 6.9 or newer (Flickable.acceptedButtons); 1.2.2's
+  # PySide6 is 6.12.1, which aqtinstall 3.3 cannot fetch yet
+  QT_VERSION: '6.10.1'
+
 permissions:
   contents: read  # nothing is published from here: releases come from the owner's account (.github/scripts/publish_release.py)
 
@@ -31,6 +36,15 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+      - name: Qt, for the window (crates/app)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: ${{ runner.os == 'Windows' && 'win64_msvc2022_64' || 'linux_gcc_64' }}
+          cache: true
+      - name: What Qt needs to link on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libfontconfig1-dev
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -40,6 +54,33 @@ jobs:
       - name: Release scripts' tests (Python)
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tests -v
+      - name: The pages, drawn offscreen
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build -p app
+          # its own data folder and home: the pictures show a first start, and nothing of the runner's
+          mkdir -p "$RUNNER_TEMP/pnb-home" "$RUNNER_TEMP/pnb-data"
+          QT_FORCE_STDERR_LOGGING=1 QT_QPA_PLATFORM=offscreen QT_QPA_FONTDIR='C:\Windows\Fonts' PEANUTS_BUILDER_DATA="$RUNNER_TEMP/pnb-data" USERPROFILE="$RUNNER_TEMP/pnb-home"             PATH="$QT_ROOT_DIR/bin:$PATH" target/debug/PeanutsBuilder --pictures pictures
+          ls pictures
+      - name: The pictures
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-qml-pictures
+          path: pictures
+      - name: The size of the builder with Qt
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release -p app
+          mkdir -p deploy
+          cp target/release/PeanutsBuilder.exe deploy/
+          "$QT_ROOT_DIR/bin/windeployqt.exe" --release --qmldir gui/qml --no-translations --no-system-d3d-compiler --no-opengl-sw deploy/PeanutsBuilder.exe > /dev/null
+          (cd deploy && 7z a -tzip -mx=9 ../deploy.zip . > /dev/null)
+          echo "program: $(du -h target/release/PeanutsBuilder.exe | cut -f1)"
+          echo "deployed folder: $(du -sh deploy | cut -f1)"
+          echo "zip: $(du -h deploy.zip | cut -f1)"
 
   check-upstream:
     runs-on: ubuntu-latest
@@ -111,9 +152,6 @@ jobs:
     needs: check-upstream
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: windows-latest
-    env:
-      # the Qt the window is built with and ships (docs/plan/rust.md); windeployqt takes only the QML modules gui/qml imports
-      QT_VERSION: '6.10.1'  # the only place of the Qt version; the QML needs 6.9 or newer (Flickable.acceptedButtons), aqt 3.3 cannot fetch 6.11+ yet
     steps:
       - name: Checkout builder repo
         uses: actions/checkout@v4
@@ -272,12 +310,20 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $v = "${{ needs.check-upstream.outputs.builder_version }}"
-          Compress-Archive -Path dist\PeanutsBuilder\* -DestinationPath dist\PeanutsBuilder-Windows-Portable-$v.zip -Force
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" "/FPeanutsBuilder-Setup-$v" installer\PeanutsBuilder.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           # fetched once by the builder (docs/plan/rust.md): the packer without the games' tables, which come as build kits
           python .github/scripts/packer_kit.py dist\packer dist\packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip
           if ($LASTEXITCODE -ne 0) { throw "packer_kit.py failed" }
+          # beside the program: the window reads the Peanuts Native version and the packer kit it starts from (crates/app window.rs)
+          $packer = Get-Item dist\packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip
+          [ordered]@{
+            builder = $v
+            peanuts = "${{ needs.check-upstream.outputs.app_version }}"
+            upstream = "${{ needs.check-upstream.outputs.upstream_sha }}"
+            packer = [ordered]@{ name = $packer.Name; sha256 = (Get-FileHash $packer.FullName -Algorithm SHA256).Hash.ToLower(); size = $packer.Length }
+          } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM dist\PeanutsBuilder\release.json
+          Compress-Archive -Path dist\PeanutsBuilder\* -DestinationPath dist\PeanutsBuilder-Windows-Portable-$v.zip -Force
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" "/FPeanutsBuilder-Setup-$v" installer\PeanutsBuilder.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           $sizes = Get-ChildItem dist\PeanutsBuilder-Windows-Portable-$v.zip, dist\PeanutsBuilder-Setup-$v.exe, dist\packer-*.zip, dist\PeanutsBuilder\PeanutsBuilder.exe
           $folder = (Get-ChildItem -Recurse -File dist\PeanutsBuilder | Measure-Object Length -Sum).Sum
           $lines = @("| File | Size |", "|---|---|") + ($sizes | ForEach-Object { "| ``$($_.Name)`` | $([math]::Round($_.Length / 1MB, 1)) MB |" }) + "| installed folder | $([math]::Round($folder / 1MB, 1)) MB |"

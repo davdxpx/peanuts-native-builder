@@ -66,6 +66,15 @@ The nightly run reads the base of the latest builder release from its `release.j
 - The text from `.github/release-notes.md`, with a new `{builder}` placeholder next to `{version}` (the Peanuts Native version), `{sha}` and `{sums}`. The text says the builder version and the base in its first line.
 - The installer's `AppVersion` is the builder version. Give `PeanutsBuilder.iss` a fixed `AppId` so an update installs over the old copy (Inno Setup uses the name today; the fixed id must keep finding installs made so far).
 
+## New games without a builder update
+
+From 1.3, a new Peanuts Native release reaches the builder without a builder release. A new game needs that release's packer kit, which holds its `patches.py` and `game.tsv`, and that release's build kits.
+
+- **The packer release.** The release `packer` of this repository holds `packer-<upstream commit>.zip` for each Peanuts Native release and `packers.json`, which lists them. Each entry gives `peanuts` (the version), `upstream` (the commit), `name`, `size`, `sha256` and `format`. Entries are only ever added, so a builder that is offline or pinned keeps its kit.
+- **How a kit is added.** The workflow `packer-kit.yml` runs nightly and by hand. When Peanuts Native's latest release has a `kits-<version>.tsv` on its `kits` release, signed with its key, and `packers.json` has no entry for it, the workflow builds the packer kit from that release's commit with `packer_kit.py`. It uploads the kit first, then `packers.json` naming it.
+- **The builder follows the newest.** Before a build, with kit downloads allowed, the builder reads `packers.json`. It takes the newest entry whose `format` it drives and whose `kits-<version>.tsv` checks out with upstream's key. It fetches that packer kit, checked by size and SHA-256, and builds with that version's manifest, index and history. Offline, or with downloads not allowed, it uses the packer kit it followed last while that kit is on the PC. Otherwise it uses the one `release.json` › `packer` names, the floor a builder release starts from.
+- **`format`** is raised only when the builder must change to drive the packer: its command line or its folder layout. A builder skips kits of a newer format. While one exists, Settings › Kits says "A builder update is needed for newer games".
+
 ## In the window
 
 - The chip in the top bar shows the builder version (`1.0.0`); its tooltip says "Based on Peanuts Native 0.1.11".

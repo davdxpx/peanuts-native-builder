@@ -1,5 +1,6 @@
 # Developed by @davdxpx
 import importlib.util
+import re
 import tempfile
 import unittest
 import zipfile
@@ -26,6 +27,21 @@ class PackerKitTests(unittest.TestCase):
             self.assertEqual(sorted(z.namelist()), ["env/Lib/site-packages/numpy/core.py", "env/python.exe", "tools/nximport_cli.exe",
                                                     "upstream/dm/games/0100000011D90000/game.tsv", "upstream/dm/games/0100000011D90000/patches.py",
                                                     "upstream/scripts/peanuts_build.py"])
+
+    def test_an_entry_is_added_and_none_removed(self) -> None:
+        kit = Path(tempfile.mkdtemp()) / "packer-663e598b.zip"
+        kit.write_bytes(b"kit")
+        old = [{"format": 1, "peanuts": "0.1.11", "upstream": "11111111", "name": "packer-11111111.zip", "size": 1, "sha256": "0" * 64}]
+        new = packer_kit.add(old, kit, "0.1.12", "663e598b")
+        self.assertEqual(new[0], old[0])
+        self.assertEqual(new[1]["peanuts"], "0.1.12")
+        self.assertEqual((new[1]["size"], new[1]["format"]), (3, packer_kit.FORMAT))
+        with self.assertRaises(SystemExit):
+            packer_kit.add(new, kit, "0.1.12", "663e598b")
+
+    def test_the_format_is_the_one_the_builder_drives(self) -> None:
+        lib = (Path(__file__).resolve().parents[1] / "crates" / "kits" / "src" / "lib.rs").read_text(encoding="utf-8")
+        self.assertEqual(int(re.search(r"PACKER_FORMAT: u32 = (\d+);", lib)[1]), packer_kit.FORMAT)
 
 
 if __name__ == "__main__":

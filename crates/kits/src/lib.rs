@@ -9,7 +9,7 @@
 use base::Settings;
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use p256::pkcs8::DecodePublicKey;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -672,12 +672,42 @@ pub fn check_kit(path: &Path, title_id: &str) -> Result<(), Error> {
 
 // ---- the packer kit ----
 
-/// `release.json` › `packer`: the packer kit a builder release needs.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// The packer kits' own release: `packer-<upstream commit>.zip` for each Peanuts Native version, and `packers.json` listing them.
+pub const PACKERS: &str =
+    "https://github.com/davdxpx/peanuts-native-builder/releases/download/packer/";
+/// The packer kit's form this builder drives (`FORMAT` in `packer_kit.py`): raised only when the builder must change to drive the
+/// packer (its command line, its folder layout).
+pub const PACKER_FORMAT: u32 = 1;
+/// What Settings › Kits says while newer packer kits need a newer builder.
+pub const UPDATE_NEEDED: &str = "A builder update is needed for newer games";
+
+fn this_format() -> u32 {
+    PACKER_FORMAT
+}
+
+/// A packer kit: an entry of `packers.json`, or `release.json` › `packer`, the floor a builder release starts from.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PackerKit {
     pub name: String,
     pub sha256: String,
     pub size: u64,
+    /// `release.json` › `packer` has none: the builder's own.
+    #[serde(default = "this_format")]
+    pub format: u32,
+    /// The Peanuts Native version whose build kits go with it; for the floor, `release.json` › `peanuts`.
+    #[serde(default)]
+    pub peanuts: String,
+    #[serde(default)]
+    pub upstream: String,
+}
+
+/// The packer kit to build with (`Kits::new(&kit.peanuts)` for its build kits), where to fetch it, and whether newer ones
+/// need a newer builder.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Follow {
+    pub kit: PackerKit,
+    pub url: String,
+    pub update_needed: bool,
 }
 
 impl PackerKit {
@@ -703,6 +733,8 @@ impl PackerKit {
 pub struct Packer {
     pub dir: PathBuf,
     pub settings: PathBuf,
+    /// Where `packers.json` and its kits are.
+    pub base: String,
 }
 
 impl Default for Packer {
@@ -710,11 +742,75 @@ impl Default for Packer {
         Self {
             dir: base::data_dir().join("packer"),
             settings: base::settings_file(),
+            base: PACKERS.into(),
         }
     }
 }
 
 impl Packer {
+    /// Before a build: the newest packer kit this builder drives whose Peanuts Native version has a manifest signed with
+    /// upstream's key, so a new game needs no builder release. With downloads allowed this reads `packers.json` and fetches that
+    /// version's manifest, index and history (`kits(version)`); offline or not allowed, the one followed last while its kit is
+    /// on this PC, else `floor` (`release.json` › `packer` with its `peanuts` set, at `floor_url`).
+    pub fn follow(&self, floor: PackerKit, floor_url: &str, kits: &dyn Fn(&str) -> Kits) -> Follow {
+        let file = self.dir.join("followed.json");
+        let last = base::read_json::<Follow>(&file)
+            .and_then(Result::ok)
+            .filter(|f| self.path(&f.kit).is_some());
+        let floor = Follow {
+            kit: floor,
+            url: floor_url.into(),
+            update_needed: last.as_ref().is_some_and(|f| f.update_needed),
+        };
+        let newer = |a: Follow, b: Follow| {
+            if base::version_key(&b.kit.peanuts) > base::version_key(&a.kit.peanuts) {
+                b
+            } else {
+                a
+            }
+        };
+        let offline = last
+            .clone()
+            .map_or(floor.clone(), |l| newer(floor.clone(), l));
+        if allowed(&self.settings) != Some(true) {
+            return offline;
+        }
+        let Ok((found, update_needed)) = self.published(kits) else {
+            return offline;
+        };
+        let mut chosen = found.map_or(offline.clone(), |f| newer(floor, f));
+        chosen.update_needed = update_needed;
+        let _ = fs::create_dir_all(&self.dir).and_then(|()| base::write_json(&file, &chosen, 1));
+        chosen
+    }
+
+    /// The newest entry of `packers.json` this builder drives and whose manifest checks out, and whether a newer one needs a
+    /// newer builder.
+    fn published(&self, kits: &dyn Fn(&str) -> Kits) -> Result<(Option<Follow>, bool), Error> {
+        let raw = get(&format!("{}packers.json", self.base), 1 << 20)?;
+        let mut all: Vec<PackerKit> =
+            serde_json::from_slice(&raw).map_err(|e| refused(format!("packers.json: {e}")))?;
+        all.retain(|k| k.commit().is_some() && base::version_key(&k.peanuts).is_some());
+        all.sort_by_key(|k| std::cmp::Reverse(base::version_key(&k.peanuts)));
+        let mut update_needed = false;
+        for kit in all {
+            if kit.format > PACKER_FORMAT {
+                update_needed = true;
+            } else if kit.format == PACKER_FORMAT && kits(&kit.peanuts).refresh().is_ok() {
+                let url = format!("{}{}", self.base, kit.name);
+                return Ok((
+                    Some(Follow {
+                        kit,
+                        url,
+                        update_needed,
+                    }),
+                    update_needed,
+                ));
+            }
+        }
+        Ok((None, update_needed))
+    }
+
     fn folder(&self, kit: &PackerKit) -> Result<PathBuf, Error> {
         Ok(self.dir.join(
             kit.commit()
