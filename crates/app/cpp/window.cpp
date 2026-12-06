@@ -199,9 +199,13 @@ bool open(Window& w)
     w.backend = new Backend(&w.engine);
     // the objects backend holds, each with the names 1.2's QML reads
     Backend* b = w.backend;
-    b->setLog(new Log(b));
+    auto* log = new Log(b);
+    register_log(*log);
+    b->setLog(log);
     auto* queue = new BuildQueue(b);
-    queue->setModel(new Entries(queue));
+    auto* entries = new Entries(queue);
+    register_entries(*entries);
+    queue->setModel(entries);
     register_build_queue(*queue);
     b->setUpNext(queue);
     auto* library = new Library(b);
