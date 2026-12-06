@@ -18,7 +18,7 @@ use crate::objects::{
     watch::qobject::Watch,
     watched::qobject::Watched,
 };
-use cxx_qt::{CxxQtType, QObject};
+use cxx_qt::{CxxQtType, QObject, Threading};
 use cxx_qt_lib::{
     QHash, QHashPair_i32_QByteArray, QList, QMap, QMapPair_QString_QVariant, QModelIndex, QString,
     QStringList, QVariant,
@@ -125,6 +125,10 @@ struct State {
     settings: Settings,
     backend: *mut Backend,
     builder: Builder,
+    /// A new number for each game picture, so the QML asks for it again (1.2's _cover_number).
+    cover_number: u64,
+    /// When the page's clock last moved.
+    clock: Option<std::time::Instant>,
 }
 
 /// What the builder release says about itself (`release.json` beside the program): the Peanuts Native version it is based on and the
@@ -209,6 +213,8 @@ struct Objects {
     hub: Option<*mut Hub>,
     reports: Option<*mut Reports>,
     setup: Option<*mut Setup>,
+    log: Option<*mut Log>,
+    entries: Option<*mut Entries>,
 }
 
 thread_local! {
@@ -242,7 +248,9 @@ registers!(
     register_storage: Storage => storage,
     register_hub: Hub => hub,
     register_reports: Reports => reports,
-    register_setup: Setup => setup
+    register_setup: Setup => setup,
+    register_log: Log => log,
+    register_entries: Entries => entries
 );
 
 fn toast(words: &str) {
@@ -302,13 +310,161 @@ pub fn window_closed(_backend: Pin<&mut Backend>) {
 
 pub fn drain(_backend: Pin<&mut Backend>) {
     let events = with(|s| s.builder.drain()).unwrap_or_default();
+    let mut changed = !events.is_empty();
     for e in events {
         match e {
             build::builder::Event::Toast(words) => toast(&words),
-            build::builder::Event::Changed => show_watched(),
-            _ => {}
+            build::builder::Event::MoreWanted => {
+                if let Some(b) = backend() {
+                    b.more_wanted();
+                }
+            }
+            build::builder::Event::Finished => {
+                if let Some(b) = backend() {
+                    b.finished();
+                }
+            }
+            build::builder::Event::PackBuilt(built) => {
+                let game = serde_json::json!({ "app": built.app, "name": built.name, "version": built.version });
+                if let Some(b) = backend() {
+                    b.pack_built(obj(game));
+                }
+            }
+            build::builder::Event::Changed => {}
         }
     }
+    // the clock of a running tool moves once a second, as 1.2's
+    let tick = with(|s| {
+        let due =
+            s.builder.started.is_some() && s.clock.is_none_or(|c| c.elapsed().as_millis() >= 1000);
+        if due {
+            s.clock = Some(std::time::Instant::now());
+        }
+        due
+    })
+    .unwrap_or(false);
+    changed |= tick;
+    if changed {
+        show_pages();
+    }
+}
+
+/// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
+pub fn show_pages() {
+    struct Shown {
+        state: String,
+        busy: String,
+        game: Map<String, Value>,
+        progress: Map<String, Value>,
+        problem: Map<String, Value>,
+        result: Map<String, Value>,
+        more: Map<String, Value>,
+        options: Map<String, Value>,
+        entries: Vec<Value>,
+        waiting: i32,
+        finished: i32,
+        running: bool,
+        restored: i32,
+        summary: Map<String, Value>,
+        building: String,
+        lines: Vec<(String, String)>,
+        packs: Vec<Value>,
+    }
+    let Some(got) = with(|s| {
+        let b = &s.builder;
+        if b.game.picture_file.is_some() && s.cover_number == 0 {
+            s.cover_number = 1;
+        }
+        let shelf = s.cover_number;
+        Shown {
+            state: b.state.into(),
+            busy: b.busy.into(),
+            game: crate::pages::game(b, s.cover_number),
+            progress: crate::pages::progress(b, std::time::Instant::now()),
+            problem: crate::pages::problem(b),
+            result: crate::pages::result(b),
+            more: crate::pages::more(b),
+            options: crate::pages::options(b),
+            entries: b.queue.entries.iter().map(crate::pages::entry).collect(),
+            waiting: b.queue.waiting() as i32,
+            finished: b.queue.entries.iter().filter(|e| e.finished()).count() as i32,
+            running: b.queue.running,
+            restored: b.queue.restored as i32,
+            summary: crate::pages::summary(b),
+            building: if b.state == "building" {
+                b.queue.current.clone()
+            } else {
+                String::new()
+            },
+            lines: b
+                .log
+                .lines
+                .iter()
+                .map(|l| (l.clone(), build::build::Log::tone(l).to_string()))
+                .collect(),
+            packs: b
+                .library
+                .rows()
+                .iter()
+                .map(|r| crate::pages::pack(r, shelf))
+                .collect(),
+        }
+    }) else {
+        return;
+    };
+    if let Some(mut b) = backend() {
+        if b.state().to_string() != got.state {
+            b.as_mut().set_state(qs(&got.state));
+        }
+        if b.busy().to_string() != got.busy {
+            b.as_mut().set_busy(qs(&got.busy));
+        }
+        b.as_mut().set_game(qmap(&got.game));
+        b.as_mut().set_progress(qmap(&got.progress));
+        b.as_mut().set_problem(qmap(&got.problem));
+        b.as_mut().set_result(qmap(&got.result));
+        b.as_mut().set_more(qmap(&got.more));
+        b.as_mut().set_options(qmap(&got.options));
+    }
+    if let Some(mut q) = object!(up_next) {
+        q.as_mut().set_waiting(got.waiting);
+        q.as_mut().set_finished_count(got.finished);
+        q.as_mut().set_is_running(got.running);
+        q.as_mut().set_restored_count(got.restored);
+        q.as_mut().set_summary_card(qmap(&got.summary));
+        q.as_mut().set_building(qs(&got.building));
+        q.changed();
+    }
+    if let Some(mut e) = object!(entries)
+        && e.entries != got.entries
+    {
+        // SAFETY: the reset brackets the change of the rows, as Qt's models want
+        unsafe { e.as_mut().begin_reset_model() };
+        e.as_mut().rust_mut().entries = got.entries;
+        unsafe { e.as_mut().end_reset_model() };
+        let n = e.entries.len() as i32;
+        e.as_mut().set_count(n);
+    }
+    if let Some(mut l) = object!(log)
+        && l.lines != got.lines
+    {
+        // SAFETY: as above
+        unsafe { l.as_mut().begin_reset_model() };
+        l.as_mut().rust_mut().lines = got.lines;
+        unsafe { l.as_mut().end_reset_model() };
+        let n = l.lines.len() as i32;
+        l.as_mut().set_count(n);
+    }
+    if let Some(mut lib) = object!(library) {
+        lib.as_mut().set_packs(qlist(&got.packs));
+    }
+    show_watched();
+}
+
+/// Runs a change on the builder, then shows the pages again.
+fn on_builder(f: impl FnOnce(&mut Builder)) {
+    with(|s| f(&mut s.builder));
+    show_pages();
 }
 
 /// Settings › Library › Watched folders, and the notice of game files that landed in one.
@@ -339,13 +495,41 @@ pub fn look_again(backend: Pin<&mut Backend>) {
     }
 }
 
-pub fn cover_file(_key: &QString) -> QString {
-    QString::default()
+pub fn cover_file(key: &QString) -> QString {
+    let key = key.to_string();
+    let file = with(|s| {
+        let b = &s.builder;
+        if let Some(id) = key.strip_prefix('q') {
+            // a row of the Tasks list
+            return b
+                .queue
+                .get(id)
+                .map(|e| e.picture.clone())
+                .unwrap_or_default();
+        }
+        if let Some(app) = key.strip_prefix("shelf:") {
+            return b
+                .library
+                .covers()
+                .join(format!("{app}.png"))
+                .to_string_lossy()
+                .into_owned();
+        }
+        if key.chars().all(|c| c.is_ascii_digit()) {
+            // the chosen game's picture
+            return b.game.picture_file.clone().unwrap_or_default();
+        }
+        String::new()
+    })
+    .unwrap_or_default();
+    qs(&file)
 }
 
 pub fn picture_pages() -> QStringList {
     let mut pages = QStringList::default();
-    pages.append(qs("settings"));
+    for page in ["build", "library", "settings"] {
+        pages.append(qs(page));
+    }
     pages
 }
 
@@ -480,7 +664,28 @@ impl qobject::Backend {
         }
     }
 
-    pub fn set_option(self: Pin<&mut Self>, _name: QString, _value: QVariant) {}
+    pub fn set_option(self: Pin<&mut Self>, name: QString, value: QVariant) {
+        let name = name.to_string();
+        on_builder(|b| {
+            let mut o = b.options.clone();
+            let on = value.value::<bool>().unwrap_or(false);
+            let text = value
+                .value::<QString>()
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            match name.as_str() {
+                "update" => o.update = text,
+                "serial" => o.serial = text,
+                "anyVersion" => o.any_version = on,
+                "forceNup" => o.force_nup = on,
+                "noShaders" => o.no_shaders = on,
+                "dryRun" => o.dry_run = on,
+                "push" => o.push = on,
+                _ => return,
+            }
+            b.set_options(o);
+        });
+    }
 
     pub fn open(self: Pin<&mut Self>, link: QString) {
         qobject::open_url(&qs(if link.to_string() == "releases" {
@@ -504,18 +709,61 @@ impl qobject::Backend {
         }
     }
 
-    pub fn copy_log(self: Pin<&mut Self>) {}
-    pub fn add_files(self: Pin<&mut Self>, _urls: QList_QVariant) {}
-    pub fn add_more(self: Pin<&mut Self>, _urls: QList_QVariant) {}
-    pub fn add_found(self: Pin<&mut Self>) {}
-    pub fn remove_file(self: Pin<&mut Self>, _file: QString) {}
-    pub fn clear_game(self: Pin<&mut Self>) {}
-    pub fn build(self: Pin<&mut Self>) {}
-    pub fn stop(self: Pin<&mut Self>) {}
-    pub fn stop_now(self: Pin<&mut Self>) {}
-    pub fn check_files(self: Pin<&mut Self>) {}
-    pub fn export_to(self: Pin<&mut Self>, _url: QVariant) {}
-    pub fn open_output(self: Pin<&mut Self>) {}
+    pub fn copy_log(self: Pin<&mut Self>) {
+        let text = with(|s| s.builder.log.lines.join("\n")).unwrap_or_default();
+        qobject::copy_text(&qs(&text));
+        toast("Log copied");
+    }
+    pub fn add_files(self: Pin<&mut Self>, urls: QList_QVariant) {
+        let paths: Vec<String> = urls
+            .iter()
+            .map(local_path)
+            .filter(|p| !p.is_empty())
+            .collect();
+        on_builder(|b| b.add_files(paths));
+    }
+    pub fn add_more(self: Pin<&mut Self>, urls: QList_QVariant) {
+        let paths: Vec<String> = urls
+            .iter()
+            .map(local_path)
+            .filter(|p| !p.is_empty())
+            .collect();
+        on_builder(|b| b.add_more(paths));
+    }
+    pub fn add_found(self: Pin<&mut Self>) {
+        on_builder(|b| b.add_found());
+    }
+    pub fn remove_file(self: Pin<&mut Self>, file: QString) {
+        on_builder(|b| b.remove_file(&file.to_string()));
+    }
+    pub fn clear_game(self: Pin<&mut Self>) {
+        on_builder(|b| b.clear_game());
+        with(|s| s.cover_number += 1);
+    }
+    pub fn build(self: Pin<&mut Self>) {
+        on_builder(|b| {
+            b.build("");
+        });
+    }
+    pub fn stop(self: Pin<&mut Self>) {
+        on_builder(|b| b.stop());
+    }
+    pub fn stop_now(self: Pin<&mut Self>) {
+        on_builder(|b| b.stop_now());
+    }
+    pub fn check_files(self: Pin<&mut Self>) {
+        on_builder(|b| b.check_files());
+    }
+    pub fn export_to(self: Pin<&mut Self>, url: QVariant) {
+        let target = local_path(&url);
+        on_builder(|b| b.export_to(&target));
+    }
+    pub fn open_output(self: Pin<&mut Self>) {
+        if let Some(folder) = with(|s| s.builder.output_folder()).flatten() {
+            qobject::open_url(&qs(&folder.to_string_lossy()));
+        }
+    }
+    // the game profiles and the tools come with the packer kit (kits); the devices with pnb-devices in the next pull request
     pub fn update_profiles(self: Pin<&mut Self>) {}
     pub fn check_tools(self: Pin<&mut Self>) {}
     pub fn find_devices(self: Pin<&mut Self>) {}
@@ -614,17 +862,47 @@ pub struct BuildQueueRust {
 }
 
 impl BuildQueue {
-    pub fn add_current(self: Pin<&mut Self>) {}
-    pub fn move_up(self: Pin<&mut Self>, _id: QString) {}
-    pub fn move_down(self: Pin<&mut Self>, _id: QString) {}
-    pub fn remove(self: Pin<&mut Self>, _id: QString) {}
-    pub fn clear_finished(self: Pin<&mut Self>) {}
-    pub fn clear_waiting(self: Pin<&mut Self>) {}
-    pub fn dismiss_summary(self: Pin<&mut Self>) {}
-    pub fn open_entry(self: Pin<&mut Self>, _id: QString) {}
-    pub fn add_to(self: Pin<&mut Self>, _id: QString) {}
-    pub fn start(self: Pin<&mut Self>) {}
-    pub fn stop_all(self: Pin<&mut Self>) {}
+    pub fn add_current(self: Pin<&mut Self>) {
+        on_builder(|b| b.add_current());
+    }
+    pub fn move_up(self: Pin<&mut Self>, id: QString) {
+        on_builder(|b| {
+            b.queue.move_by(&id.to_string(), -1);
+        });
+    }
+    pub fn move_down(self: Pin<&mut Self>, id: QString) {
+        on_builder(|b| {
+            b.queue.move_by(&id.to_string(), 1);
+        });
+    }
+    pub fn remove(self: Pin<&mut Self>, id: QString) {
+        on_builder(|b| {
+            b.queue.remove(&id.to_string());
+        });
+    }
+    pub fn clear_finished(self: Pin<&mut Self>) {
+        on_builder(|b| b.queue.clear_finished());
+    }
+    pub fn clear_waiting(self: Pin<&mut Self>) {
+        on_builder(|b| b.queue.clear_waiting());
+    }
+    pub fn dismiss_summary(self: Pin<&mut Self>) {
+        on_builder(|b| b.queue.summary = None);
+    }
+    pub fn open_entry(self: Pin<&mut Self>, id: QString) {
+        on_builder(|b| b.open_entry(&id.to_string()));
+        with(|s| s.cover_number += 1);
+    }
+    pub fn add_to(self: Pin<&mut Self>, id: QString) {
+        on_builder(|b| b.add_to(&id.to_string()));
+    }
+    pub fn start(self: Pin<&mut Self>) {
+        on_builder(|b| b.start_list());
+    }
+    pub fn stop_all(self: Pin<&mut Self>) {
+        on_builder(|b| b.stop_all());
+    }
+    // device tasks, the plan sheet and Bring it up to date come with pnb-devices in the next pull request
     pub fn stop_task(self: Pin<&mut Self>, _id: QString) {}
     pub fn bring(self: Pin<&mut Self>, _serials: QList_QVariant) {}
     pub fn bring_all(self: Pin<&mut Self>) {}
@@ -642,15 +920,95 @@ pub struct LibraryRust {
 }
 
 impl Library {
+    /// The builder adds every pack it makes to the library itself.
     pub fn add(self: Pin<&mut Self>, _game: QMap_QString_QVariant) {}
-    pub fn refresh(self: Pin<&mut Self>) {}
-    pub fn copy_to_phone(self: Pin<&mut Self>, _id: QString) {}
-    pub fn export_to(self: Pin<&mut Self>, _id: QString, _url: QVariant) {}
-    pub fn show_folder(self: Pin<&mut Self>, _id: QString) {}
-    pub fn build_again(self: Pin<&mut Self>, _id: QString) -> QList_QVariant {
-        QList_QVariant::default()
+    pub fn refresh(self: Pin<&mut Self>) {
+        // sizes and states: a walk of the pack folders, as 1.2's thread did; it is short and runs when the tab opens
+        on_builder(|b| {
+            let (repo, peanuts) = (b.packer.repo.clone(), b.peanuts.clone());
+            b.library.refresh(&repo, &peanuts);
+        });
     }
-    pub fn remove(self: Pin<&mut Self>, _id: QString, _delete_pack: bool) {}
+    // copy to the phone comes with pnb-devices in the next pull request
+    pub fn copy_to_phone(self: Pin<&mut Self>, _id: QString) {}
+    pub fn export_to(mut self: Pin<&mut Self>, id: QString, url: QVariant) {
+        let target = local_path(&url);
+        let Some((pack, game)) = with(|s| {
+            s.builder.library.record(&id.to_string()).map(|r| {
+                (
+                    build::library::text(r, "pack").to_string(),
+                    build::library::text(r, "game").to_string(),
+                )
+            })
+        })
+        .flatten() else {
+            return;
+        };
+        if target.is_empty() {
+            return;
+        }
+        let Some(qt) = backend().map(|b| b.qt_thread()) else {
+            return;
+        };
+        self.as_mut().set_busy(qs("export"));
+        // a pack is large: it is copied on a thread, and the window hears back on its own
+        std::thread::spawn(move || {
+            let ok = build::build::export_for_phone(
+                &game,
+                std::path::Path::new(&pack),
+                std::path::Path::new(&target),
+            )
+            .is_ok();
+            let _ = qt.queue(move |_| {
+                if let Some(lib) = object!(library) {
+                    lib.set_busy(QString::default());
+                }
+                toast(if ok {
+                    "Exported"
+                } else {
+                    "The export did not finish"
+                });
+            });
+        });
+    }
+    pub fn show_folder(self: Pin<&mut Self>, id: QString) {
+        let pack = with(|s| {
+            s.builder
+                .library
+                .record(&id.to_string())
+                .map(|r| build::library::text(r, "pack").to_string())
+        })
+        .flatten();
+        if let Some(pack) = pack {
+            let folder = std::path::Path::new(&pack)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| pack.clone().into());
+            qobject::open_url(&qs(&folder.to_string_lossy()));
+        }
+    }
+    /// Build again: the files are read on the Build page, or the ones that are gone are given back.
+    pub fn build_again(self: Pin<&mut Self>, id: QString) -> QList_QVariant {
+        let got = with(|s| s.builder.library.build_again(&id.to_string()));
+        match got {
+            Some(Ok(inputs)) => {
+                on_builder(|b| {
+                    b.clear_game();
+                    b.add_files(inputs);
+                });
+                QList_QVariant::default()
+            }
+            Some(Err(gone)) => qlist(&gone.into_iter().map(Value::String).collect::<Vec<_>>()),
+            None => QList_QVariant::default(),
+        }
+    }
+    pub fn remove(self: Pin<&mut Self>, id: QString, delete_pack: bool) {
+        let got = with(|s| s.builder.library.remove(&id.to_string(), delete_pack));
+        if let Some(Err(e)) = got {
+            toast(&e);
+        }
+        show_pages();
+    }
 }
 
 #[derive(Default)]
