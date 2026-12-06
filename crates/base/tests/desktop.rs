@@ -161,3 +161,52 @@ fn the_entry_is_the_one_the_appimage_carries_with_its_path() {
         "{exec}"
     );
 }
+
+#[test]
+fn an_entry_of_our_name_without_our_marker_is_left_alone() {
+    let h = Home::new("foreign");
+    let m = h.menu("Apps/PeanutsBuilder.AppImage");
+    let theirs = "[Desktop Entry]\nName=Someone's own\nExec=/opt/other\n";
+    fs::create_dir_all(m.entry().parent().unwrap()).unwrap();
+    fs::write(m.entry(), theirs).unwrap();
+    fs::create_dir_all(m.icon().parent().unwrap()).unwrap();
+    fs::write(m.icon(), b"their icon").unwrap();
+    assert!(m.foreign() && m.managed());
+    assert_eq!(
+        state(Some(&m), &h.settings),
+        "",
+        "nothing asked over someone else's entry"
+    );
+    assert!(
+        set(&m, &h.settings, true).is_err(),
+        "add does not overwrite it"
+    );
+    assert_eq!(fs::read_to_string(m.entry()).unwrap(), theirs);
+    set(&m, &h.settings, false).unwrap();
+    assert_eq!(
+        fs::read_to_string(m.entry()).unwrap(),
+        theirs,
+        "remove does not delete it"
+    );
+    assert_eq!(fs::read(m.icon()).unwrap(), b"their icon");
+}
+
+#[test]
+fn our_marked_entry_is_overwritten_and_removed() {
+    let h = Home::new("marked");
+    let m = h.menu("Apps/PeanutsBuilder.AppImage");
+    set(&m, &h.settings, true).unwrap();
+    let text = fs::read_to_string(m.entry()).unwrap();
+    assert!(text.lines().any(|l| l == MARKER));
+    assert!(!m.foreign());
+    // an older entry of ours, pointing elsewhere, is replaced
+    fs::write(
+        m.entry(),
+        format!("[Desktop Entry]\nExec=/old/place\n{MARKER}\n"),
+    )
+    .unwrap();
+    follow(&m, &h.settings).unwrap();
+    assert_eq!(fs::read_to_string(m.entry()).unwrap(), m.text());
+    set(&m, &h.settings, false).unwrap();
+    assert!(!m.entry().exists() && !m.icon().exists());
+}

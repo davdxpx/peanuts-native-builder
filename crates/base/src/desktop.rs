@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub const ID: &str = "io.github.davdxpx.PeanutsNativeBuilder";
 /// The settings key of the answer: "on" or "off", missing while not asked.
 pub const KEY: &str = "appMenu";
+/// The line that marks an entry as the builder's own: only such an entry is overwritten or removed.
+pub const MARKER: &str = "X-PeanutsBuilder-Managed=true";
 /// The peanut, as the window draws it.
 pub const ICON: &[u8] = include_bytes!("../../../gui/qml/art/icon.svg");
 
@@ -87,8 +89,16 @@ impl Menu {
             .join(format!("{ID}.svg"))
     }
 
-    /// Whether another menu entry starts this AppImage already (one an AppImage manager wrote).
+    /// Whether an entry with our name is there without our marker: someone else's, which the builder leaves alone.
+    pub fn foreign(&self) -> bool {
+        fs::read_to_string(self.entry()).is_ok_and(|text| !text.lines().any(|l| l == MARKER))
+    }
+
+    /// Whether another menu entry starts this AppImage already (one an AppImage manager wrote), or one not ours has our name.
     pub fn managed(&self) -> bool {
+        if self.foreign() {
+            return true;
+        }
         let path = self.appimage.to_string_lossy();
         let ours = self.entry();
         fs::read_dir(self.data_home.join("applications"))
@@ -110,13 +120,19 @@ impl Menu {
         format!(
             "[Desktop Entry]\nType=Application\nName=Peanuts Native Builder\n\
              Comment=Builds Peanuts Native packs and looks after the devices that play them\n\
-             Exec={}\nTryExec={}\nIcon={ID}\nTerminal=false\nCategories=Game;\nStartupWMClass=PeanutsBuilder\n",
+             Exec={}\nTryExec={}\nIcon={ID}\nTerminal=false\nCategories=Game;\nStartupWMClass=PeanutsBuilder\n{MARKER}\n",
             exec_arg(&path),
             escape(&path)
         )
     }
 
+    /// Writes the entry and the icon; an entry of our name that is not ours stays as it is.
     pub fn add(&self) -> io::Result<()> {
+        if self.foreign() {
+            return Err(io::Error::other(
+                "a menu entry of that name is someone else's",
+            ));
+        }
         if self.appimage.to_string_lossy().contains(['\n', '\r']) {
             return Err(io::Error::other(
                 "the AppImage's path cannot stand in a menu entry",
@@ -132,8 +148,11 @@ impl Menu {
         Ok(())
     }
 
-    /// Takes the entry and the icon away; ones that are not there are fine.
+    /// Takes our entry and the icon away; ones that are not there are fine, and an entry that is not ours stays with its icon.
     pub fn remove(&self) -> io::Result<()> {
+        if self.foreign() {
+            return Ok(());
+        }
         for path in [self.entry(), self.icon()] {
             if let Err(e) = fs::remove_file(&path)
                 && e.kind() != io::ErrorKind::NotFound
