@@ -42,6 +42,7 @@ pub const MISMATCH: &str = "The download did not match the release, so it was th
 pub const UNSIGNED: &str = "This builder's release is not signed, so the app it names was not installed. Nothing was changed.";
 pub const NOT_OURS: &str = "This builder's release is not signed with the builder's key, so the app it names was not installed. \
      Nothing was changed.";
+pub const OTHER_RELEASE: &str = "The release found for this builder names another version, so the app it names was not installed. Nothing was changed.";
 /// What the app's first start asks, in its order.
 pub const PICKS: [&str; 2] = ["Allow access to all files", "Game folder: Peanut Roms"];
 pub const TITLES: [&str; 6] = [
@@ -106,14 +107,18 @@ pub type Get<'a> = &'a dyn Fn(&str) -> Got;
 pub type Download<'a> = &'a dyn Fn(&str, &Path, &str) -> std::result::Result<PathBuf, String>;
 
 /// The peanuts_apk of this builder's own release.json; a copy run from source, whose version has no release, reads the latest one.
-/// The file is taken only when one of `keys` (the builder's update keys) signed it (`release.json.sig` beside it).
+/// The file is taken only when one of `keys` (the builder's update keys) signed it (`release.json.sig` beside it), and the one of
+/// this builder's release only when it is this version's: an older signed release.json put there names an older app.
 pub fn fetch_entry(builder: &str, get: Get<'_>, keys: &[Key]) -> Result<ApkEntry> {
     let mut urls = Vec::new();
     if base::version_key(builder).is_some() {
-        urls.push(format!("https://github.com/davdxpx/peanuts-native-builder/releases/download/v{builder}/release.json"));
+        urls.push((
+            format!("https://github.com/davdxpx/peanuts-native-builder/releases/download/v{builder}/release.json"),
+            Some(builder),
+        ));
     }
-    urls.push(LATEST.into());
-    for url in urls {
+    urls.push((LATEST.to_string(), None));
+    for (url, version) in urls {
         let raw = match get(&url) {
             Got::Body(raw) => raw,
             Got::NotFound => continue,
@@ -131,6 +136,11 @@ pub fn fetch_entry(builder: &str, get: Get<'_>, keys: &[Key]) -> Result<ApkEntry
         }
         if !signature::check(keys, &raw, &sig) {
             return Err(setup(NOT_OURS));
+        }
+        if let Some(want) = version
+            && base::update::parse_release(&raw).is_none_or(|r| r.builder != want)
+        {
+            return Err(setup(OTHER_RELEASE));
         }
         let entry = std::str::from_utf8(&raw)
             .ok()

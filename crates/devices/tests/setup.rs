@@ -358,10 +358,26 @@ fn sign(n: u8, text: &[u8]) -> Vec<u8> {
     s.to_der().as_bytes().to_vec()
 }
 
+/// A builder release's release.json, as CI writes it, with or without the app.
+fn release_of(builder: &str, apk: bool) -> Vec<u8> {
+    let mut files = Map::new();
+    for name in [
+        format!("PeanutsBuilder-Setup-{builder}.exe"),
+        format!("PeanutsBuilder-Windows-Portable-{builder}.zip"),
+    ] {
+        files.insert(name, json!("a".repeat(64)));
+    }
+    let mut r =
+        json!({"builder": builder, "peanuts": "0.1.11", "upstream": "abd711af", "files": files});
+    if apk {
+        r["peanuts_apk"] =
+            json!({"name": "PeanutsNative-0.1.11.apk", "tag": "v0.1.11-1", "sha256": sha(APK)});
+    }
+    r.to_string().into_bytes()
+}
+
 fn release_body() -> Vec<u8> {
-    json!({"peanuts_apk": {"name": "PeanutsNative-0.1.11.apk", "tag": "v0.1.11-1", "sha256": sha(APK)}})
-        .to_string()
-        .into_bytes()
+    release_of("1.3.0", true)
 }
 
 /// GitHub's stand-in: `text` at release.json, `sig` at release.json.sig (404 for None).
@@ -404,15 +420,35 @@ fn the_entry_comes_from_this_builders_release() {
         setup::fetch_entry("", &|_| setup::Got::Offline, &keys()).unwrap_err(),
         Error::Setup(setup::OFFLINE.into())
     );
+    let no_apk = release_of("1.3.0", false);
     assert_eq!(
         setup::fetch_entry(
             "1.3.0",
-            &release_with(b"{}".to_vec(), Some(sign(1, b"{}"))),
+            &release_with(no_apk.clone(), Some(sign(1, &no_apk))),
             &keys()
         )
         .unwrap_err(),
         Error::Setup(setup::NO_APK.into())
     );
+}
+
+#[test]
+fn an_older_signed_release_put_at_this_version_is_refused() {
+    // a validly signed release.json of 1.2.9, served where 1.3.0's is: it would name 1.2.9's app
+    let old = release_of("1.2.9", true);
+    let replayed = release_with(old.clone(), Some(sign(1, &old)));
+    assert_eq!(
+        setup::fetch_entry("1.3.0", &replayed, &keys()).unwrap_err(),
+        Error::Setup(setup::OTHER_RELEASE.into())
+    );
+    // signed, but not a release.json at all
+    let junk = release_with(b"{}".to_vec(), Some(sign(1, b"{}")));
+    assert_eq!(
+        setup::fetch_entry("1.3.0", &junk, &keys()).unwrap_err(),
+        Error::Setup(setup::OTHER_RELEASE.into())
+    );
+    // a copy run from source has no release of its own: the latest, whichever version it is
+    assert_eq!(setup::fetch_entry("", &replayed, &keys()).unwrap(), entry());
 }
 
 #[test]
