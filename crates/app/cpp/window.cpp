@@ -187,6 +187,7 @@ struct Window
 {
     QQmlApplicationEngine engine;
     Backend* backend = nullptr;
+    Hub* hub = nullptr;
     QQuickWindow* window = nullptr;
 };
 
@@ -209,7 +210,9 @@ bool open(Window& w)
     register_build_queue(*queue);
     b->setUpNext(queue);
     auto* library = new Library(b);
-    library->setMoves(new Moves(library));
+    auto* moves = new Moves(library);
+    register_moves(*moves);
+    library->setMoves(moves);
     register_library(*library);
     b->setLibrary(library);
     auto* storage = new Storage(b);
@@ -221,13 +224,16 @@ bool open(Window& w)
     b->setUpdates(updates);
     auto* hub = new Hub(b);
     register_hub(*hub);
+    w.hub = hub;
     b->setHub(hub);
     b->setWatch(new Watch(b));
     auto* saves = new Saves(b);
     register_saves(*saves);
     b->setSaves(saves);
     auto* reports = new Reports(b);
-    reports->setLive(new LiveLines(reports));
+    auto* live = new LiveLines(reports);
+    register_live_lines(*live);
+    reports->setLive(live);
     register_reports(*reports);
     b->setReports(reports);
     auto* watched = new Watched(b);
@@ -453,6 +459,7 @@ int run_window()
     titleBar();
     QObject::connect(window, &QQuickWindow::colorChanged, window, titleBar);
     QObject::connect(backend, &Backend::finished, window, [window] { window->alert(0); });
+    QObject::connect(w.hub, &Hub::arrived, window, [window] { window->alert(0); });  // never takes the focus
     // what the builder's threads did, taken in every 80 ms (as 1.2)
     auto* drainer = new QTimer(backend);
     drainer->setInterval(80);

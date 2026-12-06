@@ -19,7 +19,9 @@ pub mod objects {
     pub mod watch;
     pub mod watched;
 }
+mod hub;
 mod pages;
+mod tasks;
 pub mod window;
 
 pub use objects::backend::qobject;
