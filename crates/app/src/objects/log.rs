@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_log(object: Pin<&mut Log>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -46,4 +51,4 @@ pub mod qobject {
     }
 }
 
-use crate::window::LogRust;
+use crate::window::{LogRust, register_log};
