@@ -17,6 +17,7 @@ class PackerKitTests(unittest.TestCase):
         for rel in ("env/python.exe", "env/Lib/site-packages/numpy/core.py", "env/Lib/site-packages/PySide6/QtCore.pyd",
                     "env/Lib/site-packages/shiboken6/x.pyd", "env/Lib/site-packages/PySide6_Essentials-6.12.1.dist-info/LICENSE",
                     "gui/builder_app.py", "tools/nximport_cli.exe", "upstream/scripts/peanuts_build.py",
+                    "upstream/dm/games/game.py", "upstream/dm/games/settings.tsv",
                     "upstream/dm/games/0100000011D90000/game.tsv", "upstream/dm/games/0100000011D90000/patches.py",
                     "upstream/dm/games/0100000011D90000/shader_map.tsv", "upstream/dm/games/0100000011D90000/sub/game.tsv"):
             (bundle / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -24,8 +25,10 @@ class PackerKitTests(unittest.TestCase):
         out = bundle.parent / (bundle.name + ".zip")
         packer_kit.make(bundle, out)
         with zipfile.ZipFile(out) as z:
+            # the packer's modules beside the game folders stay: pack_android.py imports dm/games/game.py
             self.assertEqual(sorted(z.namelist()), ["env/Lib/site-packages/numpy/core.py", "env/python.exe", "tools/nximport_cli.exe",
                                                     "upstream/dm/games/0100000011D90000/game.tsv", "upstream/dm/games/0100000011D90000/patches.py",
+                                                    "upstream/dm/games/game.py", "upstream/dm/games/settings.tsv",
                                                     "upstream/scripts/peanuts_build.py"])
 
     def test_an_entry_is_added_and_none_removed(self) -> None:
