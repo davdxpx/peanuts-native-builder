@@ -439,6 +439,7 @@ fn tool_env_finds_the_linux_kits_dotnet() {
         &Packer {
             python: py,
             repo: t.0.join("upstream"),
+            ..Packer::default()
         },
         None,
         [("PATH".to_string(), "/usr/bin".to_string())],
