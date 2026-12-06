@@ -92,3 +92,6 @@ for pair in "nximport_cli:$IMPORTER" "unoodle:$OOZ"; do
   echo "ok ${pair%%:*} starts (exit ${pair#*:})"
 done
 du -sh "$KIT"
+echo "=== the largest parts"
+du -sm "$KIT"/env/* "$KIT"/env/lib/* "$KIT"/env/lib/python3.*/* "$KIT"/upstream/* 2>/dev/null | sort -n | tail -25
+find "$KIT" -name '*.a' -size +1M -exec du -m {} + | sort -n | tail -10

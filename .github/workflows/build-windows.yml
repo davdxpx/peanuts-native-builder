@@ -387,7 +387,8 @@ jobs:
       - name: What the build, Qt's xcb plugin and the smoke start need
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake patch zlib1g-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
+          # lld: cxx-qt links its initializers in an order only lld takes; without it qt-build-utils falls back to gold
+          sudo apt-get install -y build-essential cmake patch lld zlib1g-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
             libxkbcommon-x11-0 libfontconfig1-dev libfuse2 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
             xvfb imagemagick fonts-dejavu-core

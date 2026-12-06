@@ -321,7 +321,8 @@ fn get_tells_not_found_another_status_and_offline_apart() {
 
 #[test]
 fn fetch_says_what_went_wrong() {
-    let release = Arc::new(Mutex::new(good().to_string().into_bytes()));
+    // a release with Windows and Linux files: this system's builder reads its own
+    let release = Arc::new(Mutex::new(with_linux("1.0.1").to_string().into_bytes()));
     let url = serve(release.clone());
     assert_eq!(
         fetch_release(&format!("{url}/release.json"))
