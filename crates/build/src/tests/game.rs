@@ -150,7 +150,17 @@ fn parse_progress_lines() {
 #[test]
 fn overall_progress_only_goes_up() {
     let steps = build_steps(true, false, true);
-    assert_eq!(steps, STEPS.iter().map(|s| s.0).collect::<Vec<_>>());
+    // the packer's own steps; a build with kits puts their two steps in front (builder.rs)
+    assert_eq!(steps, ["import", "code", "find", "make", "finish", "copy"]);
+    let mut with_kits = steps.clone();
+    with_kits.splice(0..0, ["packer", "kit"]);
+    assert_eq!(with_kits, STEPS.iter().map(|s| s.0).collect::<Vec<_>>());
+    let seen: Vec<f64> = with_kits
+        .iter()
+        .flat_map(|s| [0.0, 0.5, 1.0].map(|f| overall_fraction(&with_kits, s, f)))
+        .collect();
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]));
+    assert_eq!((seen[0], *seen.last().unwrap()), (0.0, 1.0));
     let seen: Vec<f64> = steps
         .iter()
         .flat_map(|s| [0.0, 0.5, 1.0].map(|f| overall_fraction(&steps, s, f)))
