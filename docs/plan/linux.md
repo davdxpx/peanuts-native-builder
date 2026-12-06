@@ -15,8 +15,10 @@ One pull request, after 1.3. The app needs nothing new.
 
 | File | Size | What it holds |
 |---|---|---|
-| `PeanutsBuilder-Linux-x86_64-<version>.AppImage` | about 50 MB | the program, the Qt runtime and the QML modules of its window, adb, the importer |
-| `packer-<upstream commit>-linux-x86_64.zip` | about 110 MB, once | the packer kit for Linux: Python, .NET, upstream's tools, no game tables |
+| `PeanutsBuilder-Linux-x86_64-<version>.AppImage` | 51 MB | the program, the Qt runtime and the QML modules of its window, adb, the importer |
+| `packer-<upstream commit>-linux-x86_64.zip` | 132 MB, once | the packer kit for Linux: Python, .NET, upstream's tools, no game tables |
+
+Measured in CI with Qt 6.10.1 and Peanuts Native 0.1.11. The program alone is 15 MB, the unpacked AppImage 159 MB.
 
 One AppImage and no tar.gz. An AppImage runs on most systems without installing anything, without root and without the system's Qt, and self-update swaps one file. A folder is still at hand: `--appimage-extract` unpacks the same files, and a system without FUSE starts the AppImage with `--appimage-extract-and-run`.
 
@@ -53,7 +55,7 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
 ## Devices and adb
 
 - **The same rule as on Windows:** the builder talks to the adb server that runs already. It starts the adb it brings only when none runs, and it never stops one. Without its own (run from source), it takes `adb` from `PATH`.
-- **USB needs a udev rule.** Linux lets a program open a USB device only when a udev rule allows it. Without one adb lists the device as `no permissions`, and the device's card says: "Linux does not let adb use it: add the udev rules for Android, then plug it in again". The rules come with the distribution: `android-sdk-platform-tools-common` on Debian and Ubuntu, `android-udev` on Arch. The builder installs nothing itself, since that needs root.
+- **USB needs a udev rule.** Linux lets a program open a USB device only when a udev rule allows it. Without one adb lists the device as `no permissions`, and the device's card says "Add the udev rules for Android, then plug it in again"; its details name the packages. The rules come with the distribution: `android-sdk-platform-tools-common` on Debian and Ubuntu, `android-udev` on Arch. The builder installs nothing itself, since that needs root.
 - Wi-Fi pairing, inventory, copies, saves, set up and the PC link work as on Windows.
 
 ## The packer kit for Linux
@@ -64,6 +66,8 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
   - `_nxyaz0` and `_nxaes` compiled for the kit's Python, in `upstream/peanuts/.build/pymod`;
   - the Oodle worker `unoodle` in `upstream/peanuts/.build/ooz`, with its GPL source in `upstream/dm/third_party/ooz`;
   - upstream's tools and scripts without `dm/games`, as in the Windows kit.
+
+  What the packer never runs stays out: the environment's headers, pip, the terminal database and the shared `libpython`, which the statically linked `python3.14` does not load. The kit's checks run on what remains.
 
   Upstream's builder compiles the importer, the two modules and the Oodle worker itself when they are missing. In the kit they are ready and newer than their sources, so a Linux PC builds without gcc, cmake or Python's headers.
 - **Links and modes stay.** The kit keeps the environment's symbolic links as links and every file's mode, so its programs run once it is unpacked.
