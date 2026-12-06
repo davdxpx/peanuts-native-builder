@@ -47,6 +47,24 @@ fn packages_release_first() {
 }
 
 #[test]
+fn a_package_manager_that_does_not_answer_is_no_empty_list() {
+    let tmp = scratch("packages-busy");
+    let busy = fake::shell(|_, command| {
+        if command.starts_with("pm list packages") {
+            Reply::new("", "Failure calling service package: Broken pipe (32)", 255)
+        } else {
+            Reply::out("")
+        }
+    });
+    let fake = FakeAdb::start(&tmp, THOR, Some(busy));
+    let got = control::packages(&fake.adb(), SERIAL);
+    assert!(
+        matches!(&got, Err(Error::Adb(t)) if t.contains("Broken pipe")),
+        "{got:?}"
+    );
+}
+
+#[test]
 fn no_status_before_the_first_command() {
     let (_tmp, _app, fake) = started("first");
     assert_eq!(

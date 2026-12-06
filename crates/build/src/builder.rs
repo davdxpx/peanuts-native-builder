@@ -16,8 +16,7 @@ use crate::build::{
 };
 use crate::game::{
     Found, FoundUpdate, Game, Importer, Packer, Reader, Support, Title, collect_import_files,
-    is_game_file, judge_added, pick_update, profile_builds, same_file, sort_inputs,
-    update_candidates,
+    is_game_file, judge_added, pick_update, same_file, sort_inputs, update_candidates,
 };
 use crate::library::{Built, Library};
 use crate::queue::{BuildResult, Entry, Options, Problem, Queue};
@@ -457,7 +456,7 @@ impl Builder {
         }
     }
 
-    /// Files join the game that is shown, which is read again with them.
+    /// Files join the game that is shown, which is read again with them on its card.
     fn join(&mut self, paths: &[String], refused: Vec<String>) {
         let have: Vec<String> = self.inputs.iter().map(|p| same_file(p)).collect();
         self.inputs.extend(
@@ -466,22 +465,17 @@ impl Builder {
                 .filter(|p| !have.contains(&same_file(p)))
                 .cloned(),
         );
-        self.read_inputs();
-        if !refused.is_empty() {
-            self.more = More {
-                refused,
-                ..More::default()
-            };
-            self.changed();
-        }
+        self.read(true);
+        self.more.refused = refused;
     }
 
-    /// Files can join the game that is shown: a game read from its files, and nothing runs.
+    /// Files can join the game that is shown: a game read from its files, and nothing runs or reads.
     fn adding(&self) -> bool {
         self.state == "ready"
             && self.game.kind == "files"
             && self.busy.is_empty()
             && !self.has_job()
+            && !self.more.checking
     }
 
     /// Add update or DLC: the picked files are read, and those that are an update or DLC of this game join it.
@@ -542,7 +536,7 @@ impl Builder {
             return;
         }
         self.inputs = left;
-        self.read_inputs();
+        self.read(true);
     }
 
     /// A game read without an update its profile supports: the update is looked for next to the base file, in the watched
@@ -569,12 +563,7 @@ impl Builder {
                 .unwrap_or_default();
             Work::Search(
                 number,
-                pick_update(
-                    &read,
-                    &candidates,
-                    &game,
-                    &profile_builds(&packer.repo, &game.app),
-                ),
+                pick_update(&read, &candidates, &game, &packer.builds(&game.app)),
             )
         });
     }
@@ -596,12 +585,23 @@ impl Builder {
     }
 
     fn read_inputs(&mut self) {
+        self.read(false);
+    }
+
+    /// Reads the files. In place, the game that is shown stays on its card while they are read (`more.checking`) and the card
+    /// changes once the read is done; otherwise the page shows the read.
+    fn read(&mut self, in_place: bool) {
         self.read_number += 1;
         let (number, inputs) = (self.read_number, self.inputs.clone());
         self.problem = Problem::default();
         self.more = More::default();
         self.options.update.clear();
-        self.set_state("reading");
+        if in_place && self.state == "ready" {
+            self.more.checking = true;
+            self.changed();
+        } else {
+            self.set_state("reading");
+        }
         let (packer, importer, keys, covers) = self.reader_parts();
         self.spawn(move || {
             let reader = Reader {
@@ -615,6 +615,7 @@ impl Builder {
     }
 
     fn read_done(&mut self, mut found: Vec<Found>) {
+        self.more.checking = false;
         if found.len() > 1 {
             // files of several games: one entry each
             let options = self.options.clone();
@@ -646,6 +647,22 @@ impl Builder {
             && self.game.tight != Some(true);
         if std::mem::take(&mut self.go) && buildable {
             self.build(""); // otherwise the page says why it cannot be built
+        }
+    }
+
+    /// New game tables (a kit index fetched or refreshed): the game that is shown is read again on its card, so its versions and
+    /// whether it builds follow them.
+    pub fn set_tables(&mut self, tables: crate::game::Tables) {
+        if self.packer.tables == tables {
+            return;
+        }
+        self.packer.tables = tables;
+        if self.state == "ready"
+            && !self.inputs.is_empty()
+            && self.busy.is_empty()
+            && !self.has_job()
+        {
+            self.read(true);
         }
     }
 
@@ -682,7 +699,10 @@ impl Builder {
 
     /// Builds the game on the page; entry: the list's entry it is (the list calls it so). False when it did not start.
     pub fn build(&mut self, entry: &str) -> bool {
-        if self.inputs.is_empty() || self.has_job() || matches!(self.state, "building" | "reading")
+        if self.inputs.is_empty()
+            || self.has_job()
+            || self.more.checking
+            || matches!(self.state, "building" | "reading")
         {
             return false;
         }
@@ -788,7 +808,11 @@ impl Builder {
         let stopped = self.stopping.load(Ordering::SeqCst);
         match got {
             Ok(packer) if !stopped => {
-                self.packer = packer;
+                // the game tables stay where they came from (the kit index)
+                self.packer = Packer {
+                    tables: std::mem::take(&mut self.packer.tables),
+                    ..packer
+                };
                 self.kits_ready = true;
                 self.state = "ready";
                 if !self.build(entry) {
@@ -1184,7 +1208,10 @@ impl Builder {
 
     /// Add to queue: the game on the page goes on the list without starting.
     pub fn add_current(&mut self) {
-        if self.state != "ready" || self.game.app.is_empty() && self.game.name.is_empty() {
+        if self.state != "ready"
+            || self.more.checking
+            || self.game.app.is_empty() && self.game.name.is_empty()
+        {
             return;
         }
         self.queue.add(
@@ -1209,6 +1236,7 @@ impl Builder {
             self.options = o.clone();
         }
         self.read_number += 1; // a read of the page that still runs is not shown over it
+        self.more = More::default();
         self.game = entry.game.clone().unwrap_or_default();
         self.result = entry.result.clone();
         self.problem = entry.problem.clone();
@@ -1403,13 +1431,13 @@ impl Builder {
 
     /// Reads the watched folders now (on a thread).
     pub fn read_watched(&mut self) {
-        let (skip, records, repo, keys) = (
+        let (skip, records, packer, keys) = (
             self.own_folders(),
             self.library.records.clone(),
-            self.packer.repo.clone(),
+            self.packer.clone(),
             self.keys.clone(),
         );
-        self.watched.read(skip, records, repo, keys);
+        self.watched.read(skip, records, packer, keys);
     }
 
     /// Build: the watched folders' new games go on the page or, while a build runs, on the list.

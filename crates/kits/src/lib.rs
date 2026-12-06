@@ -462,6 +462,12 @@ impl Kits {
         parse_manifest(&self.kept(&self.manifest_name())?, &self.app)
     }
 
+    /// The signed game index in hand (`kits-index-<version>.tsv`, the games' tables a build reads); None without one. Its signature
+    /// is checked here; `build::game::parse_index` reads it.
+    pub fn index(&self) -> Option<String> {
+        self.kept(&format!("kits-index-{}.tsv", self.app))
+    }
+
     /// The game's kit, ready for a build: the one on this PC when the manifest in hand names it, else downloaded (with the user's yes).
     /// With downloads allowed, a newer manifest is looked for first; without the network the one in hand is used.
     pub fn get(
@@ -485,6 +491,12 @@ impl Kits {
                 self.app
             ))
         })?;
+        self.fetch(row, progress)
+    }
+
+    /// The kit a manifest row names: the one on this PC, else downloaded (with the user's yes), checked. The game's older kits go:
+    /// the PC keeps one kit per game.
+    fn fetch(&self, row: &Row, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<Kit, Error> {
         let path = self.dir.join(&row.file);
         if !(path.is_file() && sha256_file(&path)? == row.sha256) {
             consent(&self.settings)?;
@@ -496,14 +508,35 @@ impl Kits {
                 progress,
             )?;
         }
-        if let Err(e) = check_kit(&path, title_id) {
+        if let Err(e) = check_kit(&path, &row.title_id) {
             let _ = fs::remove_file(&path);
             return Err(e);
+        }
+        for e in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name != row.file && kit_title(&name) == Some(row.title_id.as_str()) {
+                let _ = fs::remove_file(e.path());
+            }
         }
         Ok(Kit {
             row: row.clone(),
             path,
         })
+    }
+
+    /// Update profiles: every game with a kit on this PC gets the kit the manifest in hand names (call `refresh` first); the
+    /// number fetched.
+    pub fn update(&self) -> Result<usize, Error> {
+        let manifest = self.manifest().unwrap_or_default();
+        let mut ids: Vec<String> = self.list().into_iter().map(|l| l.title_id).collect();
+        ids.dedup();
+        let mut fetched = 0;
+        for row in ids.iter().filter_map(|id| manifest.get(id)) {
+            let new = !self.dir.join(&row.file).is_file();
+            self.fetch(row, &mut |_, _| true)?;
+            fetched += usize::from(new);
+        }
+        Ok(fetched)
     }
 
     /// Puts the game's kit where the packer reads it: `<repo>/dm/games/<title ID>/` is replaced by the kit's, keeping the packer's own
