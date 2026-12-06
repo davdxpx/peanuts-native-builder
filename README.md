@@ -29,7 +29,9 @@ It has two files; take one:
 | **Setup** (`.exe`) | You want it installed. It installs for your user only, no admin rights needed, with a Start menu entry and a desktop icon, and keeps itself up to date. |
 | **Portable** (`.zip`) | You want nothing installed. Unpack it into a folder anywhere, also on a USB stick, and start `PeanutsBuilder.exe`. It updates itself in that folder. |
 
-- **Windows 10 or 11, 64-bit.** Everything else comes with it: Python, the packer, the shader translator, .NET and adb.
+- **Windows 10 or 11, 64-bit.** The download is small: the builder, its window and adb. Before the first build it
+  asks to fetch the packer kit (the packer, the shader translator, Python and .NET) once, and each game's build kit
+  when you build that game. **Settings › Kits** shows them and removes the ones you no longer need.
 - **The files are not signed.** If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.
 - **Bring your own `prod.keys` and game dumps.** The builder contains no keys, firmware or game files and never
   downloads any. It only builds games you dumped from your own console.
@@ -102,23 +104,21 @@ A device is the console: it keeps only the games it plays, their packs and their
 
 ## Development
 
+The builder is a Rust program with a Qt Quick window ([docs/plan/rust.md](docs/plan/rust.md)). The Cargo workspace is
+at the repository root, one crate per job in `crates/`:
+
 | Path | What it is |
 |---|---|
-| `gui/peanuts_gui_win.py` | The core: everything without a window. |
-| `gui/builder_app.py` | The window's state. |
+| `crates/base` | The data folder, the versions, the settings and the files the builder keeps. |
+| `crates/adb` | The adb server's protocol and the app's control interface. |
+| `crates/devices` | Devices, copies, saves, problem reports, set up and the PC link. |
+| `crates/kits` | The packer kit and the build kits. |
+| `crates/build` | Reading game files, builds through the packer kit, watched folders. |
+| `crates/app` | The program: it drives the window in `gui/qml` through cxx-qt. |
 | `gui/qml/` | What the window draws. `Look.qml` has the colours, type and motion. |
-| `tests/` | The tests, with a stand-in adb server in `fake_adb.py`. |
+| `tests/` | The tests of the release scripts in `.github/scripts`. |
 
-Put the `env`, `tools` and `upstream` folders of the portable release beside `gui`, then:
-
-```bat
-env\python.exe gui\peanuts_gui_win.py
-env\python.exe -m unittest discover -s tests -v
-```
-
-### Rust
-
-1.3 moves the builder to Rust ([docs/plan/rust.md](docs/plan/rust.md)). The Cargo workspace is at the repository root, one crate per job in `crates/`; `base` holds the data folder, the versions and the files the builder keeps. With Rust stable installed ([rustup](https://rustup.rs)):
+With Rust stable ([rustup](https://rustup.rs)) and Qt 6 (with `qmake` on the PATH) installed:
 
 ```bat
 cargo build
@@ -127,16 +127,16 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-The tests of `base` read files the Python builder wrote, in `crates/base/tests/fixtures/`. After a change to what the Python builder writes, run `python crates/base/tests/fixtures/make_fixtures.py` with PySide6 installed to write them again.
+The tests of `base` and `devices` read files the 1.2 Python builder wrote, kept in their `tests/fixtures/`.
 
 ## Roadmap
 
-1.3 brings a much smaller download, with the game data the builder needs fetched only when a game needs it. What is
-planned is in [docs/plan](docs/plan/README.md).
+What is planned is in [docs/plan](docs/plan/README.md).
 
 ## Credits and licence
 
-- The window is made with [Qt for Python](https://doc.qt.io/qtforpython-6/), licensed under the LGPL-3.0.
+- The window is made with [Qt](https://www.qt.io) 6, licensed under the LGPL-3.0, and driven from Rust with
+  [CXX-Qt](https://github.com/KDAB/cxx-qt).
 - The icons and the peanut come from [Peanuts Native](https://github.com/igawa6/peanuts-native).
 - The builder is released under the [MIT License](LICENSE), copyright 2026 Alliance-Sky.
 

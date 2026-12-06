@@ -1,6 +1,6 @@
 <!-- Developed by @davdxpx -->
 <!-- The text of every release; the workflow fills in the builder version, the Peanuts Native version, the upstream commit and the checksums. -->
-**Peanuts Native Builder {builder}**, based on **Peanuts Native {version}**. It builds Peanuts Native packs on a Windows PC. Everything it needs comes with it: Python, the packer, the shader translator, .NET and adb. You bring your own `prod.keys` and your own game files.
+**Peanuts Native Builder {builder}**, based on **Peanuts Native {version}**. It builds Peanuts Native packs on a Windows PC. The download is the builder with adb; the packer and each game's build kit are fetched when a build needs them, after you allowed it. You bring your own `prod.keys` and your own game files.
 
 ## Download
 
@@ -12,6 +12,13 @@
 Windows 10 or 11, 64-bit. The space a game needs is shown before a build starts.
 
 The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.
+
+## New in 1.3
+
+- **A download of 35 MB instead of 245 MB.** The builder is now one Rust program with the same window. Python, the packer and the tables of all 223 games are no longer part of it.
+- **Kits, fetched when needed.** Before the first build the builder asks once, then fetches the packer kit (about 110 MB) and, for each game you build, its build kit of a few hundred KB, checked against upstream's signature. **Settings › Kits** shows what is on the PC and removes what you no longer build. With kits on the PC, building works offline, and **Import kits** takes kit files you brought.
+- **Faster start.** The window is there at once: no Python to load first.
+- **Coming from 1.2.** The update installs by itself as before. Your library, devices, saves, tasks and settings stay as they are, and the files of the Python builder are removed at the first start.
 
 ## New in 1.2.2
 
