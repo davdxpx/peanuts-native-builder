@@ -2021,7 +2021,9 @@ impl Moves {
         }) else {
             return;
         };
-        self.as_mut().set_state(obj(serde_json::json!({ "busy": "move", "serial": serial, "package": package, "name": name })));
+        let busy = serde_json::json!({ "busy": "move", "serial": serial, "package": package, "name": name });
+        with(|s| s.moving = busy.as_object().cloned().unwrap_or_default());
+        self.as_mut().set_state(obj(busy));
         self.as_mut().changed();
         let Some(qt) = qt() else { return };
         std::thread::spawn(move || {
