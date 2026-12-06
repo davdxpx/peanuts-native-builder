@@ -2490,7 +2490,6 @@ fn pref<'a>(s: &'a mut Settings, name: &str) -> Option<&'a mut String> {
     })
 }
 
-/// The prod.keys in use: the chosen one while it is there, else `NX_KEYS` or `~/.switch/prod.keys` when that is there (as 1.2).
 /// Writes the window's settings over what the file holds now, so what others kept there meanwhile stays (the kit-download answer,
 /// which `kits` writes).
 fn save_settings(settings: &mut Settings, path: &std::path::Path) -> std::io::Result<()> {
@@ -2498,6 +2497,7 @@ fn save_settings(settings: &mut Settings, path: &std::path::Path) -> std::io::Re
     settings.save(path)
 }
 
+/// The prod.keys in use: the chosen one while it is there, else `NX_KEYS` or `~/.switch/prod.keys` when that is there (as 1.2).
 fn keys_file(saved: &str) -> String {
     if !saved.is_empty() && std::path::Path::new(saved).is_file() {
         return saved.into();
