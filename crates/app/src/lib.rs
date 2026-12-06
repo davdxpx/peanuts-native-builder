@@ -7,6 +7,7 @@ pub mod objects {
     pub mod build_queue;
     pub mod entries;
     pub mod hub;
+    pub mod kit_list;
     pub mod library;
     pub mod live_lines;
     pub mod log;

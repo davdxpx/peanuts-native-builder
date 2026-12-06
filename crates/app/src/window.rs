@@ -6,6 +6,7 @@ use crate::objects::{
     build_queue::qobject::BuildQueue,
     entries::qobject::Entries,
     hub::qobject::Hub,
+    kit_list::qobject::KitList,
     library::qobject::Library,
     live_lines::qobject::LiveLines,
     log::qobject::Log,
@@ -332,6 +333,7 @@ struct Objects {
     entries: Option<*mut Entries>,
     live: Option<*mut LiveLines>,
     moves: Option<*mut Moves>,
+    kit_list: Option<*mut KitList>,
 }
 
 thread_local! {
@@ -369,7 +371,8 @@ registers!(
     register_log: Log => log,
     register_entries: Entries => entries,
     register_live_lines: LiveLines => live,
-    register_moves: Moves => moves
+    register_moves: Moves => moves,
+    register_kit_list: KitList => kit_list
 );
 
 fn toast(words: &str) {
@@ -458,6 +461,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     show_hub();
     show_reports();
     load_profiles();
+    show_kits();
     with(|s| {
         // the device rows of the Tasks list, run by devices
         let output = if s.settings.output.is_empty() {
@@ -1252,6 +1256,198 @@ fn refresh_kits() {
     });
 }
 
+// ---- Settings › Kits ----
+
+#[derive(Default)]
+pub struct KitListRust {
+    pub(crate) allowed: bool,
+    pub(crate) asked: bool,
+    pub(crate) packer: QString,
+    pub(crate) update_needed: bool,
+    pub(crate) list: QList_QVariant,
+    pub(crate) size: QString,
+}
+
+/// What Settings › Kits shows, worked out from what kits keeps on this PC.
+pub struct KitView {
+    pub packer: String,
+    pub update_needed: bool,
+    pub list: Vec<Value>,
+    pub size: String,
+}
+
+/// A build kit's row: its game, version, size and what's new in it.
+pub fn kit_words(version: &str, size: u64, notes: &[(String, String)]) -> String {
+    let mut parts = Vec::new();
+    if !version.is_empty() {
+        parts.push(format!("Version {version}"));
+    }
+    parts.push(crate::prepare::size_words(size));
+    let notes: Vec<&str> = notes.iter().map(|(_, s)| s.as_str()).collect();
+    if !notes.is_empty() {
+        parts.push(notes.join(" "));
+    }
+    parts.join("  ·  ")
+}
+
+/// Settings › Kits, on a thread (the packer's follow may ask GitHub when kit downloads are allowed).
+fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
+    let source = kit_source();
+    let follow = source.floor.clone().map(|floor| {
+        source
+            .packers
+            .follow(floor, &source.floor_url, &|app: &str| kits::Kits::new(app))
+    });
+    let (packer, update_needed, app) = match &follow {
+        Some(f) => {
+            let version = if f.kit.peanuts.is_empty() {
+                source.peanuts.clone()
+            } else {
+                f.kit.peanuts.clone()
+            };
+            let words = match source.packers.path(&f.kit) {
+                Some(dir) => format!(
+                    "Peanuts Native {version}  ·  {}",
+                    crate::prepare::size_words(folder_size(&dir))
+                ),
+                None => format!(
+                    "Peanuts Native {version}. Not on this PC yet ({}): it is fetched before the first build.",
+                    crate::prepare::size_words(f.kit.size)
+                ),
+            };
+            (words, f.update_needed, version)
+        }
+        None => (
+            "The packer of the builder's own folder (a copy without release.json)".to_string(),
+            false,
+            source.peanuts.clone(),
+        ),
+    };
+    let listed = kits::Kits::new(&app).list();
+    let total: u64 = listed.iter().map(|l| l.size).sum();
+    let list = listed
+        .iter()
+        .map(|l| {
+            let name = names.get(&l.title_id.to_uppercase()).cloned().unwrap_or_else(|| l.title_id.clone());
+            serde_json::json!({ "titleId": l.title_id, "name": name, "words": kit_words(&l.version, l.size, &l.notes) })
+        })
+        .collect();
+    KitView {
+        packer,
+        update_needed,
+        list,
+        size: crate::prepare::size_words(total),
+    }
+}
+
+fn folder_size(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => folder_size(&e.path()),
+            _ => e.metadata().map(|m| m.len()).unwrap_or(0),
+        })
+        .sum()
+}
+
+/// Settings › Kits again: the answer at once, the packer and the kits from a thread.
+fn show_kits() {
+    let answer = kits::allowed(&base::settings_file());
+    if let Some(mut k) = object!(kit_list) {
+        k.as_mut().set_allowed(answer == Some(true));
+        k.as_mut().set_asked(answer.is_some());
+    }
+    let names: std::collections::HashMap<String, String> = with(|s| {
+        let mut names: std::collections::HashMap<String, String> = s
+            .builder
+            .library
+            .records
+            .iter()
+            .map(|r| {
+                (
+                    build::library::text(r, "app").to_uppercase(),
+                    build::library::text(r, "name").to_string(),
+                )
+            })
+            .collect();
+        for g in s.builder.packer.list_games() {
+            names.entry(g.app.to_uppercase()).or_insert(g.name);
+        }
+        names
+    })
+    .unwrap_or_default();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let view = kit_view(names);
+        let _ = qt.queue(move |_| {
+            if let Some(mut k) = object!(kit_list) {
+                k.as_mut().set_packer(qs(&view.packer));
+                k.as_mut().set_update_needed(view.update_needed);
+                k.as_mut().set_list(qlist(&view.list));
+                k.as_mut().set_size(qs(&view.size));
+                k.changed();
+            }
+        });
+    });
+}
+
+impl KitList {
+    /// Allow kit downloads, or turn them off again.
+    pub fn allow(self: Pin<&mut Self>, on: bool) {
+        if kits::set_allowed(&base::settings_file(), on).is_err() {
+            toast("The answer could not be kept");
+        }
+        show_kits();
+    }
+    /// Removes a game's build kit from this PC; a pack built with it stays as it is.
+    pub fn remove(self: Pin<&mut Self>, title_id: QString) {
+        let app = followed_app().unwrap_or_else(|| release().0);
+        match kits::Kits::new(&app).remove(&title_id.to_string()) {
+            Ok(_) => toast("Kit removed"),
+            Err(_) => toast("The kit could not be removed"),
+        }
+        show_kits();
+    }
+    /// Import kits: kit files the user picked, each taken only when the signed manifest on this PC names it and it holds no code.
+    pub fn import_kits(self: Pin<&mut Self>, urls: QList_QVariant) {
+        let files: Vec<String> = urls
+            .iter()
+            .map(local_path)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let app = followed_app().unwrap_or_else(|| release().0);
+        let all = kits::Kits::new(&app);
+        let taken = files
+            .iter()
+            .filter(|f| all.import(std::path::Path::new(f)).is_ok())
+            .count();
+        toast(&import_words(taken, files.len()));
+        show_kits();
+    }
+}
+
+/// The Peanuts Native version of the packer kit the builder follows now (the floor's when nothing newer was followed).
+fn followed_app() -> Option<String> {
+    let f = base::read_json::<kits::Follow>(&kits::Packer::default().dir.join("followed.json"))
+        .and_then(Result::ok)?;
+    Some(f.kit.peanuts).filter(|p| !p.is_empty())
+}
+
+/// Import kits' toast.
+pub fn import_words(taken: usize, picked: usize) -> String {
+    match (taken, picked) {
+        (n, m) if n == m && n == 1 => "Kit imported".into(),
+        (n, m) if n == m => format!("{n} kits imported"),
+        (0, _) => "No signed manifest on this PC names these files. Connect to the internet once, then import them again".into(),
+        (n, m) => format!("{n} of {m} kits imported. The others are not named by the signed manifest on this PC"),
+    }
+}
+
 // ---- Games ----
 
 /// The games a profile exists for, and the profiles' commit (builder_app._load_profiles), read on a thread.
@@ -1649,6 +1845,8 @@ pub fn show_pages() {
         with(|s| s.busy.swap(now, std::sync::atomic::Ordering::SeqCst) != now).unwrap_or(false);
     if flipped {
         with_updates(|u| u.builds_changed());
+        // a build may have fetched the packer or a kit
+        show_kits();
     }
 }
 
@@ -2238,6 +2436,7 @@ pub struct BackendRust {
     pub(crate) reports: *mut QObject,
     pub(crate) watched: *mut QObject,
     pub(crate) setup: *mut QObject,
+    pub(crate) kits: *mut QObject,
 }
 
 impl qobject::Backend {
@@ -2405,6 +2604,7 @@ impl qobject::Backend {
         if kits::set_allowed(&base::settings_file(), true).is_err() {
             toast("The answer could not be kept");
         }
+        show_kits();
         if let Some(then) = then {
             go_on(then);
         }
@@ -3817,6 +4017,20 @@ impl Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_kits_say_each_kit_and_what_an_import_took() {
+        let notes = vec![("fix".to_string(), "Shaders for 1.3.0.".to_string())];
+        assert_eq!(
+            kit_words("2", 312 << 10, &notes),
+            "Version 2  ·  312 KB  ·  Shaders for 1.3.0."
+        );
+        assert_eq!(kit_words("", 286 << 10, &[]), "286 KB");
+        assert_eq!(import_words(1, 1), "Kit imported");
+        assert_eq!(import_words(3, 3), "3 kits imported");
+        assert!(import_words(0, 2).starts_with("No signed manifest on this PC names these files"));
+        assert!(import_words(1, 2).starts_with("1 of 2 kits imported"));
+    }
 
     #[test]
     fn a_refresh_of_the_kits_reads_as_the_profile_update_of_1_2() {

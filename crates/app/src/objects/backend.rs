@@ -90,6 +90,7 @@ pub mod qobject {
         #[qproperty(*mut QObject, reports)]
         #[qproperty(*mut QObject, watched)]
         #[qproperty(*mut QObject, setup)]
+        #[qproperty(*mut QObject, kits)]
         type Backend = super::BackendRust;
 
         #[qsignal]
