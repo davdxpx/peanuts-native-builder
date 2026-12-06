@@ -160,6 +160,10 @@ struct State {
     updates: Option<base::update::Updates>,
     /// Whether a build or the task list runs, for the self-update's thread.
     busy: Arc<std::sync::atomic::AtomicBool>,
+    pclink: devices::pclink::PcLink,
+    /// This PC's name in pc.json.
+    pc_name: String,
+    pc_looked: Option<std::time::Instant>,
 }
 
 /// Tools › Storage.
@@ -359,6 +363,13 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             moving: Map::new(),
             updates: None,
             busy: Default::default(),
+            pclink: Default::default(),
+            pc_name: std::env::var("COMPUTERNAME")
+                .or_else(|_| std::env::var("HOSTNAME"))
+                .ok()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "PC".into()),
+            pc_looked: None,
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -471,6 +482,7 @@ pub fn drain(_backend: Pin<&mut Backend>) {
         show_pages();
     }
     take_live();
+    pc_link_tick();
 }
 
 /// The device tasks that ended and the progress of those that run; the list goes on (build_queue's `then`).
@@ -531,6 +543,201 @@ fn update_links() -> bool {
     })
     .flatten()
     .unwrap_or(false)
+}
+
+// ---- The PC link: pc.json on each connected device, and the requests its app makes ----
+
+/// Every LOOK_EVERY seconds: a look at each connected device (pclink.tick).
+fn pc_link_tick() {
+    let Some(new) = with(|s| {
+        let due = s
+            .pc_looked
+            .is_none_or(|t| t.elapsed().as_secs_f64() >= devices::pclink::LOOK_EVERY);
+        if !due {
+            return None;
+        }
+        s.pc_looked = Some(std::time::Instant::now());
+        let links: Vec<(String, String)> = s
+            .tasks
+            .links
+            .lock()
+            .map(|l| l.iter().map(|(a, b)| (a.clone(), b.clone())).collect())
+            .unwrap_or_default();
+        Some((
+            s.pclink.connected(&links),
+            links
+                .into_iter()
+                .map(|(serial, _)| serial)
+                .collect::<Vec<_>>(),
+        ))
+    })
+    .flatten() else {
+        return;
+    };
+    let (came, all) = new;
+    for serial in came {
+        pc_offers(serial);
+    }
+    for serial in all {
+        pc_cycle(serial, true);
+    }
+}
+
+/// A device task started or ended: the bar is written at once where it changed (pclink.moved).
+fn pc_link_moved() {
+    let serials: Vec<String> =
+        with(|s| s.pclink.links.keys().cloned().collect()).unwrap_or_default();
+    for serial in serials {
+        pc_cycle(serial, false);
+    }
+}
+
+/// One look at the device; pc.json is written when it is due, the bar changed or a request was taken.
+fn pc_cycle(serial: String, look: bool) {
+    let Some(job) = with(|s| {
+        let package = s
+            .devices
+            .hub
+            .record(&serial)
+            .and_then(|r| r.get("app").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string();
+        let q = &s.builder.queue;
+        let rows: Vec<base::Task> = q.entries.iter().filter_map(crate::tasks::to_task).collect();
+        let building = if s.builder.state == "building" {
+            q.current.clone()
+        } else {
+            String::new()
+        };
+        let overall = if building.is_empty() {
+            0.0
+        } else {
+            s.builder.progress.overall
+        };
+        let bar = devices::pclink::bar(&rows, &serial, &q.run, &building, overall);
+        s.pclink.cycle(&serial, &package, bar, look)
+    })
+    .flatten() else {
+        return;
+    };
+    let (Some((adb, pc)), Some(qt)) = (with(|s| (s.devices.adb.clone(), s.pc_name.clone())), qt())
+    else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let got = devices::pclink::cycle(&adb, &base::data_dir(), &pc, &job);
+        let _ = qt.queue(move |_| {
+            let Some((requests, again)) = with(|s| s.pclink.cycled(&job, got)) else {
+                return;
+            };
+            for request in requests {
+                pc_take(job.serial.clone(), request);
+            }
+            if again {
+                pc_cycle(job.serial.clone(), true);
+            }
+        });
+    });
+}
+
+/// A device of a request or of its offers: what the plan needs of it.
+fn pc_device(s: &State, serial: &str) -> Option<devices::tasks::PlanDevice> {
+    let h = &s.devices.hub;
+    let record = h.record(serial)?;
+    let findings = h
+        .extra
+        .get(serial)
+        .and_then(|x| x.findings.clone())
+        .or_else(|| record.get("inventory").and_then(Value::as_object).cloned())
+        .unwrap_or_default();
+    crate::tasks::plan_device(
+        &base::data_dir(),
+        serial,
+        record,
+        Some(&findings),
+        !h.transport(serial).is_empty(),
+    )
+}
+
+/// The offers for a device, from the library judged on a thread; written with the next look.
+fn pc_offers(serial: String) {
+    let Some((device, library, watched, repo, peanuts)) = with(|s| {
+        let device = pc_device(s, &serial)?;
+        Some((
+            device,
+            s.builder.library.records.clone(),
+            s.builder.watched.records(),
+            s.builder.packer.repo.clone(),
+            s.builder.peanuts.clone(),
+        ))
+    })
+    .flatten() else {
+        return;
+    };
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let offers = devices::pclink::offers(&records, &device.games, device.free);
+        let _ = qt.queue(move |_| {
+            with(|s| s.pclink.set_offers(&serial, offers));
+        });
+    });
+}
+
+/// A new request becomes tasks for the device, once; its id goes into handled whatever came of it, so the app drops it.
+fn pc_take(serial: String, request: devices::pclink::Request) {
+    let Some((device, library, watched, repo, peanuts)) = with(|s| {
+        let device = pc_device(s, &serial)?;
+        Some((
+            device,
+            s.builder.library.records.clone(),
+            s.builder.watched.records(),
+            s.builder.packer.repo.clone(),
+            s.builder.peanuts.clone(),
+        ))
+    })
+    .flatten() else {
+        return;
+    };
+    let version = device
+        .games
+        .iter()
+        .find(|g| {
+            g.get("title_id")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case(&request.title_id))
+        })
+        .and_then(|g| g.get("version").and_then(Value::as_u64));
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let plan = devices::pclink::request_plan(&device, &request, &records, version);
+        let records: std::collections::HashMap<String, Map<String, Value>> = records
+            .into_iter()
+            .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r)))
+            .collect();
+        let _ = qt.queue(move |_| {
+            let rows: Vec<base::Task> = with(|s| {
+                s.builder
+                    .queue
+                    .entries
+                    .iter()
+                    .filter_map(crate::tasks::to_task)
+                    .collect()
+            })
+            .unwrap_or_default();
+            match devices::pclink::take_plan(&rows, &serial, &device.name, &request, &plan) {
+                Some(Ok(())) => run_plan(&plan, &records),
+                Some(Err(line)) => {
+                    with(|s| s.builder.log.add(&line, ""));
+                }
+                None => {} // already on the list
+            }
+            with(|s| s.pclink.taken(&serial, &request));
+            pc_cycle(serial, false);
+            show_pages();
+        });
+    });
 }
 
 // ---- Games ----
@@ -773,11 +980,28 @@ fn make_plan(serials: Vec<String>, auto: bool) {
 
 /// Start: the ticked lines become tasks on the list, and the list runs.
 fn start_plan() {
-    with(|s| {
-        let plan = s.plan.plan.take();
+    let taken = with(|s| {
         s.plan.sheet.clear();
-        let Some(plan) = plan else { return };
-        let made = crate::tasks::plan_entries(&plan, &s.plan.records, &s.builder.options);
+        s.plan
+            .plan
+            .take()
+            .map(|p| (p, std::mem::take(&mut s.plan.records)))
+    })
+    .flatten();
+    if let Some((plan, records)) = taken {
+        run_plan(&plan, &records);
+    }
+    show_plan();
+    show_pages();
+}
+
+/// A plan's ticked lines become tasks on the list, and the list runs (build_queue.run_plan).
+fn run_plan(
+    plan: &devices::tasks::Plan,
+    records: &std::collections::HashMap<String, Map<String, Value>>,
+) {
+    with(|s| {
+        let made = crate::tasks::plan_entries(plan, records, &s.builder.options);
         if made.is_empty() {
             return;
         }
@@ -792,8 +1016,6 @@ fn start_plan() {
             s.builder.start_list();
         }
     });
-    show_plan();
-    show_pages();
 }
 
 /// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
@@ -907,6 +1129,7 @@ pub fn show_pages() {
     }
     show_watched();
     show_storage();
+    pc_link_moved();
     let now = got.state == "building" || got.running;
     let flipped =
         with(|s| s.busy.swap(now, std::sync::atomic::Ordering::SeqCst) != now).unwrap_or(false);
