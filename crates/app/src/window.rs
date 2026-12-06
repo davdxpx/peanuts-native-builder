@@ -18,14 +18,17 @@ use crate::objects::{
     watch::qobject::Watch,
     watched::qobject::Watched,
 };
-use cxx_qt::QObject;
+use cxx_qt::{CxxQtType, QObject};
 use cxx_qt_lib::{
     QHash, QHashPair_i32_QByteArray, QList, QMap, QMapPair_QString_QVariant, QModelIndex, QString,
     QStringList, QVariant,
 };
 
+#[allow(non_camel_case_types)]
 type QMap_QString_QVariant = QMap<QMapPair_QString_QVariant>;
+#[allow(non_camel_case_types)]
 type QList_QVariant = QList<QVariant>;
+#[allow(non_camel_case_types)]
 type QHash_i32_QByteArray = QHash<QHashPair_i32_QByteArray>;
 use base::Settings;
 use build::builder::{Builder, Setup as BuildSetup};
@@ -103,7 +106,8 @@ fn obj(v: Value) -> QMap_QString_QVariant {
 pub fn local_path(v: &QVariant) -> String {
     let text = v
         .value::<QUrl>()
-        .map(|u| u.to_local_file().to_string())
+        .and_then(|u| u.to_local_file())
+        .map(|f| f.to_string())
         .filter(|s| !s.is_empty());
     text.or_else(|| v.value::<QString>().map(|s| s.to_string()))
         .map(|s| {
@@ -404,34 +408,34 @@ fn show_look(mut b: Pin<&mut Backend>, s: &Settings) {
 
 #[derive(Default)]
 pub struct BackendRust {
-    state: QString,
-    game: QMap_QString_QVariant,
-    problem: QMap_QString_QVariant,
-    result: QMap_QString_QVariant,
-    options: QMap_QString_QVariant,
-    prefs: QMap_QString_QVariant,
-    tools: QMap_QString_QVariant,
-    profiles: QMap_QString_QVariant,
-    devices: QMap_QString_QVariant,
-    busy: QString,
-    more: QMap_QString_QVariant,
-    progress: QMap_QString_QVariant,
-    dark: bool,
-    reduced: bool,
-    builder_version: QString,
-    keys_file: QString,
-    version: QString,
-    log: *mut QObject,
-    up_next: *mut QObject,
-    library: *mut QObject,
-    storage: *mut QObject,
-    updates: *mut QObject,
-    hub: *mut QObject,
-    watch: *mut QObject,
-    saves: *mut QObject,
-    reports: *mut QObject,
-    watched: *mut QObject,
-    setup: *mut QObject,
+    pub(crate) state: QString,
+    pub(crate) game: QMap_QString_QVariant,
+    pub(crate) problem: QMap_QString_QVariant,
+    pub(crate) result: QMap_QString_QVariant,
+    pub(crate) options: QMap_QString_QVariant,
+    pub(crate) prefs: QMap_QString_QVariant,
+    pub(crate) tools: QMap_QString_QVariant,
+    pub(crate) profiles: QMap_QString_QVariant,
+    pub(crate) devices: QMap_QString_QVariant,
+    pub(crate) busy: QString,
+    pub(crate) more: QMap_QString_QVariant,
+    pub(crate) progress: QMap_QString_QVariant,
+    pub(crate) dark: bool,
+    pub(crate) reduced: bool,
+    pub(crate) builder_version: QString,
+    pub(crate) keys_file: QString,
+    pub(crate) version: QString,
+    pub(crate) log: *mut QObject,
+    pub(crate) up_next: *mut QObject,
+    pub(crate) library: *mut QObject,
+    pub(crate) storage: *mut QObject,
+    pub(crate) updates: *mut QObject,
+    pub(crate) hub: *mut QObject,
+    pub(crate) watch: *mut QObject,
+    pub(crate) saves: *mut QObject,
+    pub(crate) reports: *mut QObject,
+    pub(crate) watched: *mut QObject,
+    pub(crate) setup: *mut QObject,
 }
 
 impl qobject::Backend {
@@ -506,13 +510,13 @@ const USER_ROLE: i32 = 0x0100;
 
 #[derive(Default)]
 pub struct LogRust {
-    count: i32,
+    pub(crate) count: i32,
     pub lines: Vec<(String, String)>,
 }
 
 #[derive(Default)]
 pub struct LiveLinesRust {
-    count: i32,
+    pub(crate) count: i32,
     pub lines: Vec<(String, String)>,
 }
 
@@ -557,7 +561,7 @@ impl LiveLines {
 
 #[derive(Default)]
 pub struct EntriesRust {
-    count: i32,
+    pub(crate) count: i32,
     pub entries: Vec<Value>,
 }
 
@@ -582,14 +586,14 @@ impl Entries {
 
 #[derive(Default)]
 pub struct BuildQueueRust {
-    model: *mut QObject,
-    waiting: i32,
-    finished_count: i32,
-    is_running: bool,
-    restored_count: i32,
-    summary_card: QMap_QString_QVariant,
-    building: QString,
-    plan_sheet: QMap_QString_QVariant,
+    pub(crate) model: *mut QObject,
+    pub(crate) waiting: i32,
+    pub(crate) finished_count: i32,
+    pub(crate) is_running: bool,
+    pub(crate) restored_count: i32,
+    pub(crate) summary_card: QMap_QString_QVariant,
+    pub(crate) building: QString,
+    pub(crate) plan_sheet: QMap_QString_QVariant,
 }
 
 impl BuildQueue {
@@ -614,10 +618,10 @@ impl BuildQueue {
 
 #[derive(Default)]
 pub struct LibraryRust {
-    busy: QString,
-    moves: *mut QObject,
-    copying: QMap_QString_QVariant,
-    packs: QList_QVariant,
+    pub(crate) busy: QString,
+    pub(crate) moves: *mut QObject,
+    pub(crate) copying: QMap_QString_QVariant,
+    pub(crate) packs: QList_QVariant,
 }
 
 impl Library {
@@ -634,7 +638,7 @@ impl Library {
 
 #[derive(Default)]
 pub struct MovesRust {
-    state: QMap_QString_QVariant,
+    pub(crate) state: QMap_QString_QVariant,
 }
 
 impl Moves {
@@ -651,11 +655,11 @@ impl Moves {
 
 #[derive(Default)]
 pub struct StorageRust {
-    state: QString,
-    summary: QMap_QString_QVariant,
-    progress: QMap_QString_QVariant,
-    result: QMap_QString_QVariant,
-    blocked: bool,
+    pub(crate) state: QString,
+    pub(crate) summary: QMap_QString_QVariant,
+    pub(crate) progress: QMap_QString_QVariant,
+    pub(crate) result: QMap_QString_QVariant,
+    pub(crate) blocked: bool,
 }
 
 impl Storage {
@@ -669,14 +673,14 @@ impl Storage {
 
 /// Bound to `base::update` once the switch lands it; until then it says it has not looked.
 pub struct UpdatesRust {
-    state: QString,
-    release: QMap_QString_QVariant,
-    message: QString,
-    on_start: bool,
-    shown: bool,
-    building: bool,
-    progress: QMap_QString_QVariant,
-    last: QString,
+    pub(crate) state: QString,
+    pub(crate) release: QMap_QString_QVariant,
+    pub(crate) message: QString,
+    pub(crate) on_start: bool,
+    pub(crate) shown: bool,
+    pub(crate) building: bool,
+    pub(crate) progress: QMap_QString_QVariant,
+    pub(crate) last: QString,
 }
 
 impl Default for UpdatesRust {
@@ -710,9 +714,9 @@ impl Updates {
 
 #[derive(Default)]
 pub struct HubRust {
-    cards: QList_QVariant,
-    panel: QMap_QString_QVariant,
-    busy: QString,
+    pub(crate) cards: QList_QVariant,
+    pub(crate) panel: QMap_QString_QVariant,
+    pub(crate) busy: QString,
 }
 
 impl Hub {
@@ -736,9 +740,9 @@ impl Watch {
 
 #[derive(Default)]
 pub struct SavesRust {
-    summary: QMap_QString_QVariant,
-    busy: QString,
-    offer: QMap_QString_QVariant,
+    pub(crate) summary: QMap_QString_QVariant,
+    pub(crate) busy: QString,
+    pub(crate) offer: QMap_QString_QVariant,
 }
 
 /// Settings › Saves: the store's size, its backups and their games, in 1.2's words.
@@ -797,11 +801,11 @@ impl Saves {
 
 #[derive(Default)]
 pub struct ReportsRust {
-    stops: QMap_QString_QVariant,
-    report: QMap_QString_QVariant,
-    live: *mut QObject,
-    live_state: QMap_QString_QVariant,
-    watching: QString,
+    pub(crate) stops: QMap_QString_QVariant,
+    pub(crate) report: QMap_QString_QVariant,
+    pub(crate) live: *mut QObject,
+    pub(crate) live_state: QMap_QString_QVariant,
+    pub(crate) watching: QString,
 }
 
 impl Reports {
@@ -817,8 +821,8 @@ impl Reports {
 
 #[derive(Default)]
 pub struct WatchedRust {
-    notice: QMap_QString_QVariant,
-    folders: QList_QVariant,
+    pub(crate) notice: QMap_QString_QVariant,
+    pub(crate) folders: QList_QVariant,
 }
 
 impl Watched {
@@ -851,8 +855,8 @@ fn add_watched(path: &str) {
 
 #[derive(Default)]
 pub struct SetupRust {
-    sheet: QMap_QString_QVariant,
-    updating: QMap_QString_QVariant,
+    pub(crate) sheet: QMap_QString_QVariant,
+    pub(crate) updating: QMap_QString_QVariant,
 }
 
 impl Setup {
