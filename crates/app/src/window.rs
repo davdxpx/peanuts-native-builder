@@ -157,6 +157,9 @@ struct State {
     storage: Counting,
     /// Move to the PC: busy, words, question, detail, serial, package, name, and what was moved.
     moving: Map<String, Value>,
+    updates: Option<base::update::Updates>,
+    /// Whether a build or the task list runs, for the self-update's thread.
+    busy: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Tools › Storage.
@@ -354,6 +357,8 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             plan: Default::default(),
             storage: Default::default(),
             moving: Map::new(),
+            updates: None,
+            busy: Default::default(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -374,24 +379,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
         .set_devices(obj(serde_json::json!({ "state": "", "list": [] })));
     b.as_mut()
         .set_progress(obj(serde_json::json!({ "elapsed": "0:00" })));
-    if let Some(mut u) = object!(updates) {
-        u.as_mut()
-            .set_progress(obj(serde_json::json!({ "fraction": 0.0, "words": "" })));
-        let saved = update_state();
-        u.as_mut().rust_mut().on_start = saved
-            .get("onStart")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        u.as_mut().on_start_changed();
-        let last = last_words(
-            saved
-                .get("last")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            chrono::Local::now().naive_local(),
-        );
-        u.as_mut().set_last(qs(&last));
-    }
+    start_updates();
     show_watched();
     show_prefs(b.as_mut());
     if let Some(s) = object!(saves) {
@@ -919,6 +907,12 @@ pub fn show_pages() {
     }
     show_watched();
     show_storage();
+    let now = got.state == "building" || got.running;
+    let flipped =
+        with(|s| s.busy.swap(now, std::sync::atomic::Ordering::SeqCst) != now).unwrap_or(false);
+    if flipped {
+        with_updates(|u| u.builds_changed());
+    }
 }
 
 // ---- The devices ----
@@ -2302,53 +2296,86 @@ impl Default for UpdatesRust {
     }
 }
 
-/// 1.2's self-update keeps its own file, `<data dir>/update/state.json`: onStart (on by default), last, skipped.
-fn update_state_file() -> PathBuf {
-    base::data_dir().join("update").join("state.json")
-}
-
-fn update_state() -> Map<String, Value> {
-    match base::read_json::<Value>(&update_state_file()) {
-        Some(Ok(Value::Object(m))) => m,
-        _ => Map::new(),
-    }
-}
-
-/// When the builder last looked, in 1.2's words.
-fn last_words(last: &str, now: chrono::NaiveDateTime) -> String {
-    let Ok(when) =
-        chrono::NaiveDateTime::parse_from_str(last.get(..19).unwrap_or(last), "%Y-%m-%dT%H:%M:%S")
-    else {
-        return "Not looked yet".into();
-    };
-    let day = if when.date() == now.date() {
-        "today".to_string()
-    } else {
-        when.format("%d %b %Y").to_string()
-    };
-    format!("Last looked {day} at {}", when.format("%H:%M"))
-}
-
 impl Updates {
-    pub fn check(self: Pin<&mut Self>) {}
-    pub fn set_on_start(mut self: Pin<&mut Self>, on: bool) {
-        self.as_mut().rust_mut().on_start = on;
-        self.on_start_changed();
-        // kept where 1.2 keeps it, with what else is in the file
-        let mut saved = update_state();
-        saved.insert("onStart".into(), Value::Bool(on));
-        let file = update_state_file();
-        if let Some(folder) = file.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let _ = base::write_json(&file, &saved, 2);
+    pub fn check(self: Pin<&mut Self>) {
+        with_updates(|u| u.check());
     }
-    pub fn dismiss(self: Pin<&mut Self>) {}
+    pub fn set_on_start(self: Pin<&mut Self>, on: bool) {
+        with_updates(|u| u.set_on_start(on));
+    }
+    pub fn dismiss(self: Pin<&mut Self>) {
+        with_updates(|u| u.dismiss());
+    }
     pub fn whats_new(self: Pin<&mut Self>) {
-        qobject::open_url(&qs(RELEASES_URL));
+        if let Some(url) = with(|s| s.updates.as_ref().map(|u| u.whats_new_url())).flatten() {
+            qobject::open_url(&qs(&url));
+        }
     }
-    pub fn update(self: Pin<&mut Self>) {}
-    pub fn cancel(self: Pin<&mut Self>) {}
+    pub fn update(self: Pin<&mut Self>) {
+        with_updates(|u| u.update());
+    }
+    pub fn cancel(self: Pin<&mut Self>) {
+        with_updates(|u| u.cancel());
+    }
+}
+
+/// The self-update (base::update), as rust-switch.md binds it: its hooks queue onto the Qt thread.
+fn start_updates() {
+    let Some(qt) = qt() else { return };
+    let busy = with(|s| s.busy.clone()).unwrap_or_default();
+    let (changed, leave) = (qt.clone(), qt);
+    let hooks = base::update::Hooks {
+        changed: Box::new(move || {
+            let _ = changed.queue(|_| show_updates());
+        }),
+        leave: Box::new(move || {
+            let _ = leave.queue(|_| {
+                if let Some(u) = object!(updates) {
+                    u.leave();
+                }
+            });
+        }),
+        busy: Box::new(move || busy.load(std::sync::atomic::Ordering::SeqCst)),
+        ..base::update::Hooks::new()
+    };
+    let updates = base::update::Updates::for_builder(hooks);
+    with(|s| s.updates = Some(updates.clone()));
+    show_updates();
+    // the tidying after an update, then a look at most once a day
+    updates.startup();
+}
+
+fn with_updates(f: impl FnOnce(&base::update::Updates)) {
+    // cloned out first: its hooks may call back into the window
+    if let Some(u) = with(|s| s.updates.clone()).flatten() {
+        f(&u);
+    }
+}
+
+/// `backend.updates` as base::update has it now.
+fn show_updates() {
+    let Some(u) = with(|s| s.updates.clone()).flatten() else {
+        return;
+    };
+    let Some(mut q) = object!(updates) else {
+        return;
+    };
+    let release = u.release().map(|r| serde_json::json!({ "builder": r.builder, "peanuts": r.peanuts, "upstream": r.upstream, "files": r.files }));
+    let (fraction, words) = u.progress();
+    q.as_mut().set_state(qs(&u.state()));
+    q.as_mut().set_release(obj(release.unwrap_or(Value::Null)));
+    q.as_mut().set_message(qs(&u.message()));
+    if q.on_start != u.on_start() {
+        q.as_mut().rust_mut().on_start = u.on_start();
+        q.as_mut().on_start_changed();
+    }
+    q.as_mut().set_shown(u.shown());
+    q.as_mut().set_building(u.building());
+    q.as_mut().set_progress(obj(
+        serde_json::json!({ "fraction": fraction, "words": words }),
+    ));
+    q.as_mut().set_last(qs(&u.last()));
+    q.changed();
 }
 
 #[derive(Default)]
@@ -2787,22 +2814,5 @@ mod tests {
             ("onConnect!", "liveLog!")
         );
         assert!(pref(&mut s, "nothing").is_none());
-    }
-
-    #[test]
-    fn the_last_look_reads_as_in_1_2() {
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 6)
-            .unwrap()
-            .and_hms_opt(10, 0, 0)
-            .unwrap();
-        assert_eq!(last_words("", now), "Not looked yet");
-        assert_eq!(
-            last_words("2026-12-06T08:05:01.123456", now),
-            "Last looked today at 08:05"
-        );
-        assert_eq!(
-            last_words("2026-12-04T21:30:00", now),
-            "Last looked 04 Dec 2026 at 21:30"
-        );
     }
 }
