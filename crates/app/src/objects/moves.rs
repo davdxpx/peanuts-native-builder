@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_moves(object: Pin<&mut Moves>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -43,4 +48,4 @@ pub mod qobject {
     }
 }
 
-use crate::window::MovesRust;
+use crate::window::{MovesRust, register_moves};

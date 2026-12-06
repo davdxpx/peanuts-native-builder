@@ -152,6 +152,36 @@ struct State {
     devices: crate::hub::Devices,
     saves: devices::saves::SavesModel,
     reports: Reporting,
+    tasks: Arc<crate::tasks::Shared>,
+    plan: Planning,
+    storage: Counting,
+    /// Move to the PC: busy, words, question, detail, serial, package, name, and what was moved.
+    moving: Map<String, Value>,
+}
+
+/// Tools › Storage.
+#[derive(Default)]
+struct Counting {
+    /// "", counting, done, deleting
+    state: String,
+    lines: Vec<build::storage::Line>,
+    /// {title ID: its cover file}, for the rows' pictures.
+    pictures: std::collections::BTreeMap<String, String>,
+    summary: Map<String, Value>,
+    progress: Map<String, Value>,
+    result: Map<String, Value>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The plan sheet (Bring it up to date).
+#[derive(Default)]
+struct Planning {
+    /// What the sheet shows (`upNext.planSheet`): busy, auto, title, top, lines, notes; `{}` while closed.
+    sheet: Map<String, Value>,
+    plan: Option<devices::tasks::Plan>,
+    records: std::collections::HashMap<String, Map<String, Value>>,
+    /// Devices whose plan starts by itself once they are read (When a device connects › Bring it up to date without asking).
+    auto: std::collections::HashSet<String>,
 }
 
 /// The problem reports and the live log of the device the Devices tab shows.
@@ -252,6 +282,7 @@ struct Objects {
     log: Option<*mut Log>,
     entries: Option<*mut Entries>,
     live: Option<*mut LiveLines>,
+    moves: Option<*mut Moves>,
 }
 
 thread_local! {
@@ -288,7 +319,8 @@ registers!(
     register_setup: Setup => setup,
     register_log: Log => log,
     register_entries: Entries => entries,
-    register_live_lines: LiveLines => live
+    register_live_lines: LiveLines => live,
+    register_moves: Moves => moves
 );
 
 fn toast(words: &str) {
@@ -318,6 +350,10 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             devices,
             saves: Default::default(),
             reports: Default::default(),
+            tasks: Default::default(),
+            plan: Default::default(),
+            storage: Default::default(),
+            moving: Map::new(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -373,6 +409,28 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
         );
     }
     show_hub();
+    show_reports();
+    load_profiles();
+    with(|s| {
+        // the device rows of the Tasks list, run by devices
+        let output = if s.settings.output.is_empty() {
+            base::data_dir()
+        } else {
+            PathBuf::from(&s.settings.output)
+        };
+        s.builder.queue.devices = Some(Box::new(crate::tasks::DeviceWork {
+            adb: s.devices.adb.clone(),
+            data: base::data_dir(),
+            folder: output.join("Moved from devices"),
+            shared: s.tasks.clone(),
+        }));
+        // Copy to the phone after a build, through the devices' copy
+        s.builder.phone = Some(Arc::new(crate::hub::PhoneLink {
+            adb: s.devices.adb.clone(),
+            data: base::data_dir(),
+            adb_exe: devices::devices::bundled_adb(&base::app_root()),
+        }));
+    });
 }
 
 pub fn window_closed(_backend: Pin<&mut Backend>) {
@@ -420,10 +478,334 @@ pub fn drain(_backend: Pin<&mut Backend>) {
     })
     .unwrap_or(false);
     changed |= tick;
+    changed |= take_task_ends();
     if changed {
         show_pages();
     }
     take_live();
+}
+
+/// The device tasks that ended and the progress of those that run; the list goes on (build_queue's `then`).
+fn take_task_ends() -> bool {
+    let Some((ended, rescans, was, now)) = with(|s| {
+        let shared = s.tasks.clone();
+        let q = &mut s.builder.queue;
+        let was = q.running;
+        let (ended, rescans) = crate::tasks::take_ends(&shared, &mut q.entries, &mut q.run);
+        let moved = crate::tasks::show_progress(&shared, &mut q.entries);
+        if ended {
+            q.save();
+            s.builder.pump();
+        }
+        (ended || moved, rescans, was, s.builder.queue.running)
+    }) else {
+        return false;
+    };
+    for serial in rescans {
+        // the device's games as they are now
+        let look = with(|s| {
+            let d = &mut s.devices;
+            d.watch.look_again(&d.hub, &serial)
+        })
+        .flatten();
+        if let Some(look) = look {
+            read_device(look);
+        }
+    }
+    if was
+        && !now
+        && let Some(b) = backend()
+    {
+        b.finished();
+    }
+    ended
+}
+
+/// {serial: connection} of every device that can take tasks now: plugged in, allowed, its app answering.
+fn update_links() -> bool {
+    with(|s| {
+        let h = &s.devices.hub;
+        let links: std::collections::HashMap<String, String> = h
+            .records
+            .iter()
+            .filter_map(|(serial, record)| {
+                let transport = h.transport(serial);
+                let ready = record
+                    .as_object()
+                    .is_some_and(|r| devices::devices::app_state(r) == "ready");
+                (!transport.is_empty() && ready).then(|| (serial.clone(), transport))
+            })
+            .collect();
+        let mut kept = s.tasks.links.lock().ok()?;
+        let changed = *kept != links;
+        *kept = links;
+        Some(changed)
+    })
+    .flatten()
+    .unwrap_or(false)
+}
+
+// ---- Games ----
+
+/// The games a profile exists for, and the profiles' commit (builder_app._load_profiles), read on a thread.
+fn load_profiles() {
+    let (Some(packer), Some(qt)) = (with(|s| s.builder.packer.clone()), qt()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let (games, sha) = (packer.list_games(), packer.profile_sha());
+        let _ = qt.queue(move |_| {
+            if let Some(mut b) = backend() {
+                let mut profiles = crate::window::from_qmap(&b.profiles().clone());
+                profiles.insert(
+                    "games".into(),
+                    serde_json::to_value(&games).unwrap_or_default(),
+                );
+                profiles.insert("sha".into(), Value::String(sha));
+                b.as_mut().set_profiles(qmap(&profiles));
+            }
+        });
+    });
+}
+
+// ---- Tools › Storage ----
+
+/// Where the builder keeps what it makes, for the count.
+fn places(s: &State) -> build::storage::Places {
+    build::storage::Places {
+        output: s.settings.output.clone(),
+        data: base::data_dir(),
+        builder: s.builder.packer.repo.clone(),
+        temp: std::env::temp_dir(),
+        keep: vec![s.builder.covers.to_string_lossy().into_owned()],
+        names: s
+            .builder
+            .library
+            .records
+            .iter()
+            .map(|r| {
+                (
+                    build::library::text(r, "app").to_string(),
+                    build::library::text(r, "name").to_string(),
+                )
+            })
+            .collect(),
+    }
+}
+
+fn row(r: &build::storage::Row) -> Value {
+    serde_json::json!({
+        "kind": r.kind, "label": r.label, "path": r.path, "paths": r.paths, "size": r.size, "sizeText": r.size_text,
+        "app": r.app, "name": r.name, "deletable": r.deletable,
+    })
+}
+
+/// The section's summary, in 1.2's map.
+fn storage_summary(got: &build::storage::Scan) -> Map<String, Value> {
+    let s = build::storage::summarise(got);
+    let games: Vec<Value> = s
+        .games
+        .iter()
+        .map(|g| {
+            let picture = if g.picture.is_empty() { String::new() } else { format!("image://cover/{}", g.app) };
+            serde_json::json!({ "app": g.app, "name": g.name, "lines": g.rows.iter().map(row).collect::<Vec<_>>(), "size": g.size, "sizeText": g.size_text, "picture": picture })
+        })
+        .collect();
+    let groups: Vec<Value> = s.groups.iter().map(|(title, rows)| serde_json::json!({ "title": title, "lines": rows.iter().map(row).collect::<Vec<_>>() })).collect();
+    match serde_json::json!({
+        "total": s.total, "empty": s.empty, "games": games, "groups": groups, "free": s.free, "freeText": s.free_text,
+        "freeCachesText": s.free_caches_text, "caches": s.caches,
+    }) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+fn show_storage() {
+    let Some((state, summary, progress, result, blocked)) = with(|s| {
+        let c = &s.storage;
+        (
+            c.state.clone(),
+            c.summary.clone(),
+            c.progress.clone(),
+            c.result.clone(),
+            s.builder.building(),
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut st) = object!(storage) {
+        st.as_mut().set_state(qs(&state));
+        st.as_mut().set_summary(qmap(&summary));
+        st.as_mut().set_progress(qmap(&progress));
+        st.as_mut().set_result(qmap(&result));
+        st.as_mut().set_blocked(blocked);
+        st.changed();
+    }
+}
+
+fn count_storage() {
+    let Some(places) = with(|s| {
+        if matches!(s.storage.state.as_str(), "counting" | "deleting") {
+            return None;
+        }
+        s.storage.state = "counting".into();
+        Some(places(s))
+    })
+    .flatten() else {
+        return;
+    };
+    show_storage();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let got = build::storage::scan(&places);
+        let _ = qt.queue(move |_| {
+            with(|s| {
+                s.storage.state = "done".into();
+                s.storage.summary = storage_summary(&got);
+                s.storage.lines = got.lines;
+                s.storage.pictures = got.pictures;
+            });
+            show_storage();
+        });
+    });
+}
+
+// ---- Bring it up to date ----
+
+fn show_plan() {
+    let sheet = with(|s| s.plan.sheet.clone()).unwrap_or_default();
+    if let Some(mut q) = object!(up_next) {
+        q.as_mut().set_plan_sheet(qmap(&sheet));
+        q.plan_changed();
+    }
+}
+
+/// The plan of these devices: made on a thread, then the sheet shows it (or, made by itself, it starts).
+fn make_plan(serials: Vec<String>, auto: bool) {
+    let data = base::data_dir();
+    let Some(found) = with(|s| {
+        let h = &s.devices.hub;
+        serials
+            .iter()
+            .filter_map(|serial| {
+                let record = h.record(serial)?;
+                let findings = h
+                    .extra
+                    .get(serial)
+                    .and_then(|x| x.findings.clone())
+                    .or_else(|| record.get("inventory").and_then(Value::as_object).cloned());
+                crate::tasks::plan_device(
+                    &data,
+                    serial,
+                    record,
+                    findings.as_ref(),
+                    !h.transport(serial).is_empty(),
+                )
+            })
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    if found.is_empty() {
+        if !auto {
+            toast("Plug the device in once so the PC can see what it needs");
+        }
+        return;
+    }
+    let open = with(|s| {
+        s.plan
+            .sheet
+            .get("busy")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || (auto && !s.plan.sheet.is_empty())
+    })
+    .unwrap_or(true);
+    if open {
+        return; // one plan at a time; the sheet that is open stays
+    }
+    let title = if found.len() == 1 {
+        format!("Bring the {} up to date", found[0].name)
+    } else {
+        "Bring all devices up to date".into()
+    };
+    let sheet = serde_json::json!({ "busy": true, "auto": auto, "title": title, "lines": [], "notes": [], "top": "Looking at what is needed" });
+    let Some((library, watched, repo, peanuts)) = with(|s| {
+        s.plan.sheet = sheet.as_object().cloned().unwrap_or_default();
+        (
+            s.builder.library.records.clone(),
+            s.builder.watched.records(),
+            s.builder.packer.repo.clone(),
+            s.builder.peanuts.clone(),
+        )
+    }) else {
+        return;
+    };
+    show_plan();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let plan = devices::tasks::plan(&found, &records);
+        let _ = qt.queue(move |_| {
+            let start = with(|s| {
+                if !s
+                    .plan
+                    .sheet
+                    .get("busy")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    return false; // closed meanwhile
+                }
+                let mut sheet = serde_json::to_value(&plan)
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                sheet.insert("busy".into(), Value::Bool(false));
+                sheet.insert("auto".into(), Value::Bool(auto));
+                sheet.insert("title".into(), Value::String(title));
+                sheet.insert("top".into(), Value::String(devices::tasks::summary(&plan)));
+                s.plan.sheet = sheet;
+                s.plan.records = records
+                    .into_iter()
+                    .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r)))
+                    .collect();
+                s.plan.plan = Some(plan);
+                auto
+            })
+            .unwrap_or(false);
+            show_plan();
+            if start {
+                start_plan();
+            }
+        });
+    });
+}
+
+/// Start: the ticked lines become tasks on the list, and the list runs.
+fn start_plan() {
+    with(|s| {
+        let plan = s.plan.plan.take();
+        s.plan.sheet.clear();
+        let Some(plan) = plan else { return };
+        let made = crate::tasks::plan_entries(&plan, &s.plan.records, &s.builder.options);
+        if made.is_empty() {
+            return;
+        }
+        for e in made {
+            s.builder.queue.push(e);
+        }
+        s.builder.queue.save();
+        // the Build page's own game stays where it is; a build that runs on its own is waited for
+        if s.builder.queue.running {
+            s.builder.pump();
+        } else {
+            s.builder.start_list();
+        }
+    });
+    show_plan();
+    show_pages();
 }
 
 /// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
@@ -536,6 +918,7 @@ pub fn show_pages() {
         lib.as_mut().set_packs(qlist(&got.packs));
     }
     show_watched();
+    show_storage();
 }
 
 // ---- The devices ----
@@ -657,6 +1040,9 @@ fn after_hub() {
                 }
             }
             devices::devices::HubEvent::Found(serial) => {
+                if with(|s| s.plan.auto.remove(&serial)).unwrap_or(false) {
+                    make_plan(vec![serial.clone()], true);
+                }
                 let job = with(|s| {
                     let carry = s.settings.continue_saves != "off";
                     s.saves.found(&s.devices.hub, &serial, carry)
@@ -685,6 +1071,10 @@ fn after_hub() {
             }
             devices::devices::HubEvent::Changed => {}
         }
+    }
+    if update_links() {
+        with(|s| s.builder.pump());
+        show_pages();
     }
     show_hub();
 }
@@ -988,6 +1378,10 @@ pub fn cover_file(key: &QString) -> QString {
                 .join(format!("{app}.png"))
                 .to_string_lossy()
                 .into_owned();
+        }
+        if let Some(file) = s.storage.pictures.get(&key) {
+            // a game of Tools › Storage
+            return file.clone();
         }
         if key.chars().all(|c| c.is_ascii_digit()) {
             // the chosen game's picture
@@ -1376,13 +1770,57 @@ impl BuildQueue {
     pub fn stop_all(self: Pin<&mut Self>) {
         on_builder(|b| b.stop_all());
     }
-    // device tasks, the plan sheet and Bring it up to date come with pnb-devices in the next pull request
-    pub fn stop_task(self: Pin<&mut Self>, _id: QString) {}
-    pub fn bring(self: Pin<&mut Self>, _serials: QList_QVariant) {}
-    pub fn bring_all(self: Pin<&mut Self>) {}
-    pub fn tick(self: Pin<&mut Self>, _key: QString, _on: bool) {}
-    pub fn close_plan(self: Pin<&mut Self>) {}
-    pub fn start_plan(self: Pin<&mut Self>) {}
+    /// Stop on a device row: it ends at its next block.
+    pub fn stop_task(self: Pin<&mut Self>, id: QString) {
+        with(|s| {
+            if let Some(stop) = s
+                .tasks
+                .stops
+                .lock()
+                .ok()
+                .and_then(|st| st.get(&id.to_string()).cloned())
+            {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+    /// Bring it up to date, on one device or the ones the panel shows: the plan sheet opens once the plan is made.
+    pub fn bring(self: Pin<&mut Self>, serials: QList_QVariant) {
+        make_plan(serials.iter().map(local_path).collect(), false);
+    }
+    /// Bring all devices up to date: one plan for every known device, plugged in or not.
+    pub fn bring_all(self: Pin<&mut Self>) {
+        let all = with(|s| s.devices.hub.records.keys().cloned().collect()).unwrap_or_default();
+        make_plan(all, false);
+    }
+    pub fn tick(self: Pin<&mut Self>, key: QString, on: bool) {
+        let key = key.to_string();
+        with(|s| {
+            let Some(plan) = s.plan.plan.as_mut() else {
+                return;
+            };
+            for line in plan.lines.iter_mut().filter(|l| l.key == key) {
+                line.ticked = on && line.can;
+            }
+            if let Ok(Value::Array(lines)) = serde_json::to_value(&plan.lines) {
+                s.plan.sheet.insert("lines".into(), Value::Array(lines));
+            }
+            s.plan
+                .sheet
+                .insert("top".into(), Value::String(devices::tasks::summary(plan)));
+        });
+        show_plan();
+    }
+    pub fn close_plan(self: Pin<&mut Self>) {
+        with(|s| {
+            s.plan.sheet.clear();
+            s.plan.plan = None;
+        });
+        show_plan();
+    }
+    pub fn start_plan(self: Pin<&mut Self>) {
+        start_plan();
+    }
 }
 
 #[derive(Default)]
@@ -1403,8 +1841,72 @@ impl Library {
             b.library.refresh(&repo, &peanuts);
         });
     }
-    // copy to the phone comes with pnb-devices in the next pull request
-    pub fn copy_to_phone(self: Pin<&mut Self>, _id: QString) {}
+    /// Copy to the phone: the pack and its game file to the phone picked (or the one connected), on a thread.
+    pub fn copy_to_phone(mut self: Pin<&mut Self>, id: QString) {
+        let job = with(|s| {
+            let r = s.builder.library.record(&id.to_string())?;
+            let (pack, game) = (
+                build::library::text(r, "pack").to_string(),
+                build::library::text(r, "game").to_string(),
+            );
+            Some((
+                pack,
+                game,
+                s.builder.options.serial.clone(),
+                s.devices.adb.clone(),
+            ))
+        })
+        .flatten();
+        let (Some((pack, game, serial, adb)), Some(qt)) = (job, qt()) else {
+            return;
+        };
+        if !self.busy().is_empty() {
+            return;
+        }
+        self.as_mut().set_busy(qs("copy"));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        std::thread::spawn(move || {
+            let qt2 = qt.clone();
+            let progress = move |c: build::builder::Copying| {
+                let _ = qt2.queue(move |_| {
+                    if let Some(lib) = object!(library) {
+                        lib.set_copying(obj(serde_json::json!({ "done": c.done, "total": c.total, "words": c.words })));
+                    }
+                });
+            };
+            let game = Some(std::path::PathBuf::from(&game))
+                .filter(|g| !g.as_os_str().is_empty() && g.exists());
+            let got = crate::hub::copy(
+                &adb,
+                &base::data_dir(),
+                &serial,
+                std::path::Path::new(&pack),
+                game.as_deref(),
+                devices::devices::bundled_adb(&base::app_root()).as_deref(),
+                &progress,
+                &|| stop.load(std::sync::atomic::Ordering::SeqCst),
+            );
+            let _ = qt.queue(move |_| {
+                if let Some(mut lib) = object!(library) {
+                    lib.as_mut().set_busy(QString::default());
+                    lib.as_mut().set_copying(QMap_QString_QVariant::default());
+                }
+                use build::builder::CopyError;
+                let (line, words) = match got {
+                    Ok(c) => (
+                        format!("Copied {} changed files ({}) in {:.0} s.", c.files, c.sent, c.took),
+                        format!("Copied to the phone{}", if c.note.is_empty() { String::new() } else { format!(". {}", c.note) }),
+                    ),
+                    Err(CopyError::Transfer(e)) => (format!("[ERROR] {e}"), format!("The pack was not copied. {e}")),
+                    Err(CopyError::Other(e) | CopyError::Stopped(e)) => {
+                        (format!("[ERROR] {e}"), "The pack was not copied. Check the cable and that USB debugging is allowed".into())
+                    }
+                };
+                with(|s| s.builder.log.add(&line, ""));
+                toast(&words);
+            });
+        });
+    }
     pub fn export_to(mut self: Pin<&mut Self>, id: QString, url: QVariant) {
         let target = local_path(&url);
         let Some((pack, game)) = with(|s| {
@@ -1491,15 +1993,171 @@ pub struct MovesRust {
 }
 
 impl Moves {
+    /// Move to the PC: the game files are pulled and checked on both sides, and only then the question whether they go from the
+    /// device (1.2's order: serial, package, name, paths).
     pub fn start(
-        self: Pin<&mut Self>,
-        _serial: QString,
-        _name: QString,
-        _app: QString,
-        _games: QList_QVariant,
+        mut self: Pin<&mut Self>,
+        serial: QString,
+        package: QString,
+        name: QString,
+        paths: QList_QVariant,
     ) {
+        if from_qmap(&self.state().clone())
+            .get("busy")
+            .and_then(Value::as_str)
+            .is_some_and(|b| !b.is_empty())
+        {
+            return;
+        }
+        let (serial, package, name) = (serial.to_string(), package.to_string(), name.to_string());
+        let paths: Vec<String> = paths.iter().map(local_path).collect();
+        let Some((adb, folder)) = with(|s| {
+            let output = if s.settings.output.is_empty() {
+                base::data_dir()
+            } else {
+                PathBuf::from(&s.settings.output)
+            };
+            (s.devices.adb.clone(), output.join("Moved from devices"))
+        }) else {
+            return;
+        };
+        let busy = serde_json::json!({ "busy": "move", "serial": serial, "package": package, "name": name });
+        with(|s| s.moving = busy.as_object().cloned().unwrap_or_default());
+        self.as_mut().set_state(obj(busy));
+        self.as_mut().changed();
+        let Some(qt) = qt() else { return };
+        std::thread::spawn(move || {
+            let shown = qt.clone();
+            let mut on = move |p: &devices::transfers::Progress| {
+                let words = devices::transfers::speed_words(p);
+                let _ = shown.queue(move |_| {
+                    set_move(|m| {
+                        m.insert("words".into(), Value::String(words));
+                    })
+                });
+            };
+            let opts = devices::transfers::MoveOptions {
+                progress: Some(&mut on),
+                name: name.clone(),
+                ..Default::default()
+            };
+            let got = devices::transfers::move_to_pc(&adb, &serial, &paths, &folder, opts);
+            let _ = qt.queue(move |_| moved(serial, package, name, folder, got));
+        });
     }
-    pub fn answer(self: Pin<&mut Self>, _remove: bool) {}
+    pub fn answer(mut self: Pin<&mut Self>, remove: bool) {
+        let state = with(|s| std::mem::take(&mut s.moving)).unwrap_or_default();
+        self.as_mut().set_state(QMap_QString_QVariant::default());
+        self.as_mut().changed();
+        if !remove {
+            return;
+        }
+        let s = |k: &str| {
+            state
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (serial, package, name) = (s("serial"), s("package"), s("name"));
+        let items: Vec<devices::transfers::Confirmed> = state
+            .get("moved")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.get("ok").and_then(Value::as_bool) == Some(true))
+            .map(|o| devices::transfers::Confirmed {
+                path: o
+                    .get("device")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+                size: o.get("size").and_then(Value::as_u64).unwrap_or(0),
+                mtime: o.get("mtime").and_then(Value::as_u64).unwrap_or(0),
+            })
+            .collect();
+        let (Some(adb), Some(qt)) = (with(|s| s.devices.adb.clone()), qt()) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let got = devices::transfers::remove(&adb, &serial, &package, &items, None);
+            let _ = qt.queue(move |_| match got {
+                Ok(gone) => toast(&format!("Removed {} game files from {name}", gone.len())),
+                Err(e) => toast(&format!("Nothing was removed. {e}")),
+            });
+        });
+    }
+}
+
+/// Changes what Move to the PC shows (`library.moves.state`); what it moved is kept on the Rust side only.
+fn set_move(f: impl FnOnce(&mut Map<String, Value>)) {
+    let Some(shown) = with(|s| {
+        f(&mut s.moving);
+        let mut shown = s.moving.clone();
+        shown.remove("moved");
+        shown
+    }) else {
+        return;
+    };
+    if let Some(mut m) = object!(moves) {
+        m.as_mut().set_state(qmap(&shown));
+        m.as_mut().changed();
+    }
+}
+
+fn moved(
+    serial: String,
+    package: String,
+    name: String,
+    folder: PathBuf,
+    got: devices::Result<Vec<devices::transfers::Moved>>,
+) {
+    let clear = || set_move(|m| m.clear());
+    let got = match got {
+        Ok(got) => got,
+        Err(e) => {
+            clear();
+            toast(&format!("Nothing was moved. {e}"));
+            return;
+        }
+    };
+    if !got.iter().any(|o| o.ok) {
+        clear();
+        toast("The copies on the PC did not check out. The files stay on the device");
+        return;
+    }
+    let failed: Vec<String> = got
+        .iter()
+        .filter(|o| !o.ok)
+        .map(|o| {
+            std::path::Path::new(&o.device)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let detail = format!(
+        "{}The PC's copy is in {}.",
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} did not check out and stays on {name}. ",
+                failed.join(", ")
+            )
+        },
+        folder.display()
+    );
+    let question = devices::transfers::removal_question(&got, &name);
+    let moved: Vec<Value> = got.iter().map(|o| serde_json::json!({ "device": o.device, "size": o.size, "mtime": o.mtime, "ok": o.ok })).collect();
+    set_move(|m| {
+        *m = serde_json::json!({
+            "busy": "", "words": "", "serial": serial, "package": package, "name": name, "question": question, "detail": detail, "moved": moved,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    });
 }
 
 #[derive(Default)]
@@ -1512,12 +2170,109 @@ pub struct StorageRust {
 }
 
 impl Storage {
-    pub fn count(self: Pin<&mut Self>) {}
-    pub fn plan(self: Pin<&mut Self>, _all: bool) -> QMap_QString_QVariant {
-        QMap_QString_QVariant::default()
+    pub fn count(self: Pin<&mut Self>) {
+        count_storage();
     }
-    pub fn remove(self: Pin<&mut Self>, _keys: QList_QVariant) {}
-    pub fn stop(self: Pin<&mut Self>) {}
+    /// What Free would delete: its paths, size and how many places.
+    pub fn plan(self: Pin<&mut Self>, caches: bool) -> QMap_QString_QVariant {
+        let lines = with(|s| s.storage.lines.clone()).unwrap_or_default();
+        let (paths, size) = build::storage::plan(&lines, caches);
+        let n = paths.len();
+        obj(
+            serde_json::json!({ "paths": paths, "size": size, "sizeText": build::storage::gigabytes(size), "count": n }),
+        )
+    }
+    /// Deletes for good, file by file, what a fresh count still allows; never while the builder works.
+    pub fn remove(self: Pin<&mut Self>, paths: QList_QVariant) {
+        let wanted: Vec<String> = paths
+            .iter()
+            .map(local_path)
+            .filter(|p| !p.is_empty())
+            .collect();
+        let Some((places, stop)) = with(|s| {
+            if s.storage.state == "deleting" || s.builder.building() || wanted.is_empty() {
+                return None;
+            }
+            s.storage.state = "deleting".into();
+            s.storage.result.clear();
+            s.storage.progress = serde_json::json!({ "fraction": 0.0, "name": "" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            s.storage
+                .stop
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            Some((places(s), s.storage.stop.clone()))
+        })
+        .flatten() else {
+            return;
+        };
+        show_storage();
+        let Some(qt) = qt() else { return };
+        std::thread::spawn(move || {
+            // every path is checked again against the disk as it is now
+            let fresh = build::storage::scan(&places).lines;
+            let shown = qt.clone();
+            let got = build::storage::delete(
+                &wanted,
+                &fresh,
+                || stop.load(std::sync::atomic::Ordering::SeqCst),
+                move |done, all, name| {
+                    let (fraction, name) = (
+                        if all > 0 {
+                            done as f64 / all as f64
+                        } else {
+                            0.0
+                        },
+                        name.to_string(),
+                    );
+                    let _ = shown.queue(move |_| {
+                        with(|s| {
+                            if s.storage.state == "deleting" {
+                                s.storage.progress =
+                                    serde_json::json!({ "fraction": fraction, "name": name })
+                                        .as_object()
+                                        .cloned()
+                                        .unwrap_or_default();
+                            }
+                        });
+                        show_storage();
+                    });
+                },
+            );
+            let _ = qt.queue(move |_| {
+                let names: Vec<String> = got
+                    .skipped
+                    .iter()
+                    .map(|p| {
+                        std::path::Path::new(p)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                with(|s| {
+                    s.storage.result = serde_json::json!({
+                        "freed": got.freed, "skipped": got.skipped, "stopped": got.stopped,
+                        "freedText": build::storage::gigabytes(got.freed), "skippedNames": names,
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                    s.storage.state = String::new();
+                });
+                show_storage();
+                count_storage();
+            });
+        });
+    }
+    pub fn stop(self: Pin<&mut Self>) {
+        with(|s| {
+            s.storage
+                .stop
+                .store(true, std::sync::atomic::Ordering::SeqCst)
+        });
+    }
 }
 
 /// Bound to `base::update` once the switch lands it; until then it says it has not looked.
