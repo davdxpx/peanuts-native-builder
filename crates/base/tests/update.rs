@@ -450,6 +450,29 @@ fn swap_in(cmd: &[String], dir: &Path) -> Option<i32> {
 
 #[cfg(windows)]
 #[test]
+fn the_helper_runs_when_started_apart_from_the_builder() {
+    // started as start_swap starts it; PowerShell started without any console (DETACHED_PROCESS) ran nothing
+    let dir = scratch("apart");
+    fs::create_dir_all(&dir).unwrap();
+    let ran = dir.join("ran.txt");
+    let cmd = [
+        "powershell.exe".to_string(),
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-Command".into(),
+        format!("Set-Content -LiteralPath '{}' -Value ran", ran.display()),
+    ];
+    spawn_apart(&cmd).unwrap();
+    let start = std::time::Instant::now();
+    while !ran.is_file() && start.elapsed() < std::time::Duration::from_secs(60) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(ran.is_file(), "the helper did not run");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 fn the_swap_works_beside_the_folder_also_when_it_sits_inside_it() {
     let dir = scratch("swap-inside");
     let (root, new) = (dir.join("PeanutsBuilder"), dir.join("PeanutsBuilder.new"));
