@@ -161,10 +161,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python .github/scripts/packer_kit.py dist\packer dist\packer-${{ needs.check.outputs.commit }}.zip
           if ($LASTEXITCODE -ne 0) { throw "packer_kit.py failed" }
-          # unpacked as the builder does: the packer's entry points with their module-level imports (none of them builds)
-          Expand-Archive -Path dist\packer-${{ needs.check.outputs.commit }}.zip -DestinationPath kit-check -Force
-          .\kit-check\env\python.exe -c "import runpy, sys; [runpy.run_path(p, run_name='kit_check') for p in sys.argv[1:]]; print('ok', len(sys.argv) - 1, 'entry points')" kit-check\upstream\scripts\pack_android.py kit-check\upstream\dm\tools\recommend.py kit-check\upstream\dm\tools\docs_patches.py
-          if ($LASTEXITCODE -ne 0) { throw "the packer kit misses a module the packer imports" }
+          # unpacked as the builder unpacks it: every module the packer imports at its start must be in the kit
+          $kit = "$env:RUNNER_TEMP\packer-kit-check"
+          Expand-Archive -Path dist\packer-${{ needs.check.outputs.commit }}.zip -DestinationPath $kit -Force
+          foreach ($script in "peanuts\scripts\peanuts_build.py", "scripts\pack_android.py") {
+            & "$kit\env\python.exe" "$kit\upstream\$script" --help > $null
+            if ($LASTEXITCODE -ne 0) { throw "$script does not start from the packer kit" }
+          }
+          Remove-Item -Recurse -Force $kit
 
       - uses: actions/upload-artifact@v4
         with:
