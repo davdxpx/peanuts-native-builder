@@ -53,7 +53,7 @@ jobs:
           cargo build -p app
           # its own data folder and home: the pictures show a first start, and nothing of the runner's
           mkdir -p "$RUNNER_TEMP/pnb-home" "$RUNNER_TEMP/pnb-data"
-          QT_QPA_PLATFORM=offscreen PEANUTS_BUILDER_DATA="$RUNNER_TEMP/pnb-data" USERPROFILE="$RUNNER_TEMP/pnb-home"             PATH="$QT_ROOT_DIR/bin:$PATH" target/debug/PeanutsBuilder --pictures pictures
+          QT_FORCE_STDERR_LOGGING=1 QT_QPA_PLATFORM=offscreen PEANUTS_BUILDER_DATA="$RUNNER_TEMP/pnb-data" USERPROFILE="$RUNNER_TEMP/pnb-home"             PATH="$QT_ROOT_DIR/bin:$PATH" target/debug/PeanutsBuilder --pictures pictures
           ls pictures
       - name: The pictures
         if: runner.os == 'Windows'
