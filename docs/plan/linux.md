@@ -71,7 +71,7 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
 
   Upstream's builder compiles the importer, the two modules and the Oodle worker itself when they are missing. In the kit they are ready and newer than their sources, so a Linux PC builds without gcc, cmake or Python's headers.
 - **Links and modes stay.** The kit keeps the environment's symbolic links as links and every file's mode, so its programs run once it is unpacked.
-- **Games with Oodle shaders build on the PC.** On Linux upstream's builder decodes them with `unoodle`, so the games the Windows builder leaves to the device ("Its shaders are packed in a way only the device can read") are built on a Linux PC. Which games those are is each game's `pc_build.tsv` upstream.
+- **Games with Oodle shaders.** The Windows builder leaves them to the device ("Its shaders are packed in a way only the device can read"). On Linux it does not stop them: upstream's builder decodes their shaders with the kit's `unoodle` for the games whose `pc_build.tsv` says `decode oodle` and refuses the others. This is upstream's code; no such game was built with the Linux builder yet.
 - **One listing per system.** Windows' kits stay in `packers.json`, which 1.3.0 reads. Linux kits are listed in `packers-linux-x86_64.json` on the same `packer` release, with the same entry shape and the same `format`. 1.3.0 takes every entry of `packers.json` it can drive, so a Linux entry there would reach Windows builders.
 - `packer-kit.yml` builds both kits for each new Peanuts Native release, each on its own system, and adds each to its own listing. A listing that lacks the release gets its kit on the next run, so the first run after this change also makes the Linux kit of the newest release.
 
