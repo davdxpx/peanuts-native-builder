@@ -79,6 +79,26 @@ pub fn qv(v: &Value) -> QVariant {
     }
 }
 
+/// What the QML hands back, as JSON: the reverse of `qv`.
+pub fn from_qvariant(v: &QVariant) -> Value {
+    if let Some(m) = v.value::<QMap_QString_QVariant>() {
+        return Value::Object(from_qmap(&m));
+    }
+    if let Some(l) = v.value::<QList_QVariant>() {
+        return Value::Array(l.iter().map(from_qvariant).collect());
+    }
+    // shortcut: numbers and booleans the QML hands back come as their text; what it hands back today is paths and words
+    v.value::<QString>()
+        .map(|s| Value::String(s.to_string()))
+        .unwrap_or(Value::Null)
+}
+
+pub fn from_qmap(m: &QMap_QString_QVariant) -> Map<String, Value> {
+    m.iter()
+        .map(|(k, v)| (k.to_string(), from_qvariant(v)))
+        .collect()
+}
+
 pub fn qmap(m: &Map<String, Value>) -> QMap_QString_QVariant {
     let mut out = QMap_QString_QVariant::default();
     for (k, v) in m {
@@ -129,6 +149,22 @@ struct State {
     cover_number: u64,
     /// When the page's clock last moved.
     clock: Option<std::time::Instant>,
+    devices: crate::hub::Devices,
+    saves: devices::saves::SavesModel,
+    reports: Reporting,
+}
+
+/// The problem reports and the live log of the device the Devices tab shows.
+#[derive(Default)]
+struct Reporting {
+    fetching: std::collections::HashSet<String>,
+    report: Map<String, Value>,
+    live: devices::reports::Live,
+    /// The device whose logcat is followed ("" for none), and how to stop it.
+    following: String,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Lines the logcat thread read, taken in by the drain.
+    incoming: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 /// What the builder release says about itself (`release.json` beside the program): the Peanuts Native version it is based on and the
@@ -215,6 +251,7 @@ struct Objects {
     setup: Option<*mut Setup>,
     log: Option<*mut Log>,
     entries: Option<*mut Entries>,
+    live: Option<*mut LiveLines>,
 }
 
 thread_local! {
@@ -250,7 +287,8 @@ registers!(
     register_reports: Reports => reports,
     register_setup: Setup => setup,
     register_log: Log => log,
-    register_entries: Entries => entries
+    register_entries: Entries => entries,
+    register_live_lines: LiveLines => live
 );
 
 fn toast(words: &str) {
@@ -268,6 +306,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     let backend_ptr = unsafe { backend.get_unchecked_mut() as *mut Backend };
     let builder = engine(&keys_file(&settings.keys), &settings.output, &settings.jobs);
     let version = builder.peanuts.clone();
+    let devices = crate::hub::Devices::new(&base::data_dir(), &version, &settings.on_connect);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             settings_file,
@@ -276,6 +315,9 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             builder,
             cover_number: 0,
             clock: None,
+            devices,
+            saves: Default::default(),
+            reports: Default::default(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -319,9 +361,26 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     if let Some(s) = object!(saves) {
         s.count();
     }
+    // the devices: the adb server is followed from now until the window closes
+    if let Some(qt) = self::backend().map(|b| b.qt_thread())
+        && let Some((adb, stop)) = with(|s| (s.devices.adb.clone(), s.devices.stop.clone()))
+    {
+        crate::hub::start(
+            qt,
+            adb,
+            stop,
+            devices::devices::bundled_adb(&base::app_root()),
+        );
+    }
+    show_hub();
 }
 
 pub fn window_closed(_backend: Pin<&mut Backend>) {
+    with(|s| {
+        s.devices
+            .stop
+            .store(true, std::sync::atomic::Ordering::SeqCst)
+    });
     STATE.with(|s| *s.borrow_mut() = None);
 }
 
@@ -364,6 +423,7 @@ pub fn drain(_backend: Pin<&mut Backend>) {
     if changed {
         show_pages();
     }
+    take_live();
 }
 
 /// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
@@ -476,6 +536,403 @@ pub fn show_pages() {
         lib.as_mut().set_packs(qlist(&got.packs));
     }
     show_watched();
+}
+
+// ---- The devices ----
+
+fn qt() -> Option<cxx_qt::CxxQtThread<Backend>> {
+    backend().map(|b| b.qt_thread())
+}
+
+/// The whole list of connections, after every change: probes for the ones that came.
+pub fn hub_seen(found: Vec<devices::adb::Connection>, gone: bool) {
+    let Some((probes, adb)) = with(|s| (s.devices.hub.seen(&found, gone), s.devices.adb.clone()))
+    else {
+        return;
+    };
+    if let Some(qt) = qt() {
+        for (transport, wanted) in probes {
+            crate::hub::probe(qt.clone(), adb.clone(), transport, wanted);
+        }
+    }
+    after_hub();
+}
+
+pub fn hub_probed(
+    transport: String,
+    wanted: String,
+    got: devices::Result<devices::devices::Probe>,
+) {
+    with(|s| s.devices.hub.probed(&transport, &wanted, got));
+    after_hub();
+}
+
+/// What the PC knows now, for a read of a device on a thread.
+fn context(s: &State) -> devices::inventory::Context {
+    let b = &s.builder;
+    let packer = b.packer.clone();
+    devices::inventory::Context {
+        peanuts: b.peanuts.clone(),
+        packer: packer.profile_sha(),
+        chain: devices::inventory::chain(&packer.repo),
+        repo: packer.repo.clone(),
+        records: b
+            .library
+            .records
+            .iter()
+            .filter_map(|r| serde_json::to_value(r).ok()?.as_object().cloned())
+            .collect(),
+        downloaded: b.watched.versions().into_iter().collect(),
+        phone_only: Arc::new(move |app: &str| packer.phone_only_reason(app)),
+    }
+}
+
+fn read_device(look: devices::inventory::Look) {
+    let Some((adb, ctx)) = with(|s| (s.devices.adb.clone(), context(s))) else {
+        return;
+    };
+    if let Some(qt) = qt() {
+        crate::hub::read(qt, adb, base::data_dir(), look, ctx);
+    }
+}
+
+pub fn inventory_read(
+    look: devices::inventory::Look,
+    got: devices::Result<(devices::inventory::Inventory, devices::inventory::Findings)>,
+) {
+    with(|s| {
+        let d = &mut s.devices;
+        d.watch.read_done(&mut d.hub, &look, got);
+    });
+    after_hub();
+}
+
+pub fn app_opened(serial: String, got: devices::Result<Map<String, Value>>) {
+    with(|s| s.devices.hub.opened(&serial, got));
+    after_hub();
+}
+
+pub fn device_paired(got: devices::Result<String>) {
+    with(|s| s.devices.hub.paired(got));
+    after_hub();
+}
+
+pub fn cleaned(job: devices::inventory::CleanUp, got: devices::Result<Vec<String>>) {
+    let again = with(|s| {
+        let d = &mut s.devices;
+        d.watch.cleaned(&mut d.hub, &job, got)
+    })
+    .flatten();
+    if let Some(look) = again {
+        read_device(look);
+    }
+    after_hub();
+}
+
+/// Acts on what the hub said, then shows the Devices tab and the panel again.
+fn after_hub() {
+    let events = with(|s| crate::hub::events(&mut s.devices.hub)).unwrap_or_default();
+    for e in events {
+        match e {
+            devices::devices::HubEvent::DeviceReady {
+                serial,
+                transport,
+                package,
+            } => {
+                let look = with(|s| s.devices.watch.look(&serial, &transport, &package)).flatten();
+                if let Some(look) = look {
+                    read_device(look);
+                }
+                if let Some(h) = object!(hub) {
+                    h.device_ready(qs(&serial), qs(&transport), qs(&package));
+                }
+            }
+            devices::devices::HubEvent::Settled {
+                serial,
+                transport,
+                package,
+            } => {
+                if let Some(h) = object!(hub) {
+                    h.settled(qs(&serial), qs(&transport), qs(&package));
+                }
+            }
+            devices::devices::HubEvent::Found(serial) => {
+                let job = with(|s| {
+                    let carry = s.settings.continue_saves != "off";
+                    s.saves.found(&s.devices.hub, &serial, carry)
+                })
+                .flatten();
+                if let Some(job) = job {
+                    back_up(job);
+                }
+                if let Some(h) = object!(hub) {
+                    h.found(qs(&serial));
+                }
+            }
+            devices::devices::HubEvent::Arrived => {
+                if let Some(h) = object!(hub) {
+                    h.arrived();
+                }
+            }
+            devices::devices::HubEvent::Paired(ok) => {
+                if let Some(h) = object!(hub) {
+                    h.paired(ok);
+                }
+            }
+            devices::devices::HubEvent::Toast(words) => toast(&words),
+            devices::devices::HubEvent::Log(line) => {
+                with(|s| s.builder.log.add(&line, ""));
+            }
+            devices::devices::HubEvent::Changed => {}
+        }
+    }
+    show_hub();
+}
+
+/// The Devices tab's cards, the panel, and `backend.devices` for the phone pickers.
+fn show_hub() {
+    let Some((cards, panel, busy, phones)) = with(|s| {
+        let h = &s.devices.hub;
+        (
+            serde_json::to_value(h.cards()).unwrap_or_default(),
+            serde_json::to_value(h.panel()).unwrap_or_default(),
+            h.busy().to_string(),
+            crate::hub::phones(h),
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut h) = object!(hub) {
+        h.as_mut().set_cards(qlist(
+            cards.as_array().map(Vec::as_slice).unwrap_or_default(),
+        ));
+        h.as_mut().set_panel(obj(panel));
+        h.as_mut().set_busy(qs(&busy));
+    }
+    if let Some(mut b) = backend() {
+        b.as_mut().set_devices(qmap(&phones));
+    }
+}
+
+// ---- Saves ----
+
+/// A backup of a device that settled, on a thread.
+fn back_up(job: devices::saves::BackupJob) {
+    let (Some(adb), Some(qt)) = (with(|s| s.devices.adb.clone()), qt()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let got = devices::saves::backup_settled(&adb, &base::data_dir(), &job);
+        let _ = qt.queue(move |_| backed_up(job, got));
+    });
+}
+
+fn backed_up(job: devices::saves::BackupJob, got: devices::Result<devices::saves::Settled>) {
+    let line = with(|s| s.saves.backed_up(&s.devices.hub, &job, got)).flatten();
+    if let Some(line) = line {
+        with(|s| s.builder.log.add(&line, ""));
+    }
+    show_saves();
+}
+
+/// `backend.saves`: Settings › Saves' line, busy, and the Continue question shown now.
+fn show_saves() {
+    let space = devices::saves::space(&base::data_dir());
+    let mut summary = serde_json::to_value(&space)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    summary.insert(
+        "words".into(),
+        Value::String(devices::saves::summary_words(&space)),
+    );
+    let Some((busy, offer)) = with(|s| {
+        (
+            s.saves.busy.clone(),
+            s.saves
+                .offers
+                .first()
+                .and_then(|q| serde_json::to_value(q).ok()),
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut sv) = object!(saves) {
+        sv.as_mut().set_summary(qmap(&summary));
+        sv.as_mut().set_busy(qs(&busy));
+        sv.as_mut().set_offer(obj(offer.unwrap_or(Value::Null)));
+        sv.changed();
+    }
+}
+
+fn save_put(serial: String, got: devices::Result<devices::saves::Put>) {
+    let done = with(|s| s.saves.put_done(&s.devices.hub, &serial, &got));
+    if let Some((words, ok)) = done {
+        toast(&words);
+        if ok {
+            // its game's save time, and a backup of the save it has now
+            let look = with(|s| {
+                let d = &mut s.devices;
+                d.watch.look_again(&d.hub, &serial)
+            })
+            .flatten();
+            if let Some(look) = look {
+                read_device(look);
+            }
+        }
+    }
+    show_saves();
+}
+
+// ---- Problem reports and the live log ----
+
+/// A device's logs, fetched when it settled (a failed fetch is tried again when it next settles).
+fn fetch_logs(serial: String, transport: String, package: String) {
+    if !with(|s| s.reports.fetching.insert(serial.clone())).unwrap_or(false) {
+        return;
+    }
+    let (Some(adb), Some(qt)) = (with(|s| s.devices.adb.clone()), qt()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let _ = devices::reports::fetch(&adb, &base::data_dir(), &serial, &transport, &package);
+        let _ = qt.queue(move |_| {
+            with(|s| s.reports.fetching.remove(&serial));
+            show_reports();
+        });
+    });
+}
+
+/// `backend.reports`: the stops of each device, the report made, the live log's state.
+fn show_reports() {
+    let data = base::data_dir();
+    let Some((serials, report, live, paused)) = with(|s| {
+        let serials: Vec<String> = s.devices.hub.records.keys().cloned().collect();
+        let r = &s.reports;
+        (
+            serials,
+            r.report.clone(),
+            r.following.clone(),
+            r.live.paused,
+        )
+    }) else {
+        return;
+    };
+    let stops: Map<String, Value> = serials
+        .iter()
+        .map(|serial| {
+            (
+                serial.clone(),
+                serde_json::to_value(devices::reports::stops(&data, serial)).unwrap_or_default(),
+            )
+        })
+        .collect();
+    if let Some(mut r) = object!(reports) {
+        r.as_mut().set_stops(qmap(&stops));
+        r.as_mut().set_report(qmap(&report));
+        let state =
+            serde_json::json!({ "serial": live, "paused": paused, "following": !live.is_empty() });
+        r.as_mut().set_live_state(obj(state));
+    }
+}
+
+/// Follows the watched device's logcat while Show the device's live log is on and it is connected; stops otherwise. Then takes in
+/// what the logcat thread read.
+fn take_live() {
+    let watching = object!(reports)
+        .map(|r| r.watching().to_string())
+        .unwrap_or_default();
+    let Some((want, transport, following)) = with(|s| {
+        let want = if s.settings.live_log == "on" {
+            watching.clone()
+        } else {
+            String::new()
+        };
+        let transport = if want.is_empty() {
+            String::new()
+        } else {
+            s.devices.hub.transport(&want)
+        };
+        (want, transport, s.reports.following.clone())
+    }) else {
+        return;
+    };
+    let target = if transport.is_empty() {
+        String::new()
+    } else {
+        want
+    };
+    if target != following {
+        with(|s| {
+            if let Some(stop) = s.reports.stop.take() {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            s.reports.live.clear();
+            s.reports.following = target.clone();
+        });
+        if !target.is_empty()
+            && let Some((adb, incoming)) =
+                with(|s| (s.devices.adb.clone(), s.reports.incoming.clone()))
+        {
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            with(|s| s.reports.stop = Some(stop.clone()));
+            std::thread::spawn(move || {
+                devices::reports::follow_live(
+                    &adb,
+                    &transport,
+                    || stop.load(std::sync::atomic::Ordering::SeqCst),
+                    |line| {
+                        if let Ok(mut lines) = incoming.lock() {
+                            lines.push(line);
+                        }
+                    },
+                );
+            });
+        }
+        show_reports();
+        show_live();
+    }
+    let came = with(|s| {
+        s.reports
+            .incoming
+            .lock()
+            .map(|mut l| std::mem::take(&mut *l))
+            .unwrap_or_default()
+    })
+    .unwrap_or_default();
+    if !came.is_empty() {
+        with(|s| s.reports.live.add(came));
+        show_live();
+    }
+}
+
+/// The live log's lines, with their tones.
+fn show_live() {
+    let Some(lines) = with(|s| {
+        s.reports
+            .live
+            .lines
+            .iter()
+            .map(|l| (l.clone(), devices::reports::tone(l).to_string()))
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    let Some(mut l) = object!(live) else { return };
+    if l.lines != lines {
+        // SAFETY: the reset brackets the change of the rows
+        unsafe { l.as_mut().begin_reset_model() };
+        l.as_mut().rust_mut().lines = lines;
+        unsafe { l.as_mut().end_reset_model() };
+        let n = l.lines.len() as i32;
+        l.as_mut().set_count(n);
+    }
+}
+
+/// Runs a change on the hub, then shows it again.
+fn on_hub(f: impl FnOnce(&mut crate::hub::Devices)) {
+    with(|s| f(&mut s.devices));
+    after_hub();
 }
 
 /// Runs a change on the builder, then shows the pages again.
@@ -1147,22 +1604,94 @@ pub struct HubRust {
 }
 
 impl Hub {
-    pub fn set_findings(self: Pin<&mut Self>, _serial: QString, _findings: QMap_QString_QVariant) {}
-    pub fn close_panel(self: Pin<&mut Self>) {}
-    pub fn rename(self: Pin<&mut Self>, _serial: QString, _name: QString) {}
-    pub fn forget(self: Pin<&mut Self>, _serial: QString) {}
-    pub fn choose_app(self: Pin<&mut Self>, _serial: QString, _package: QString) {}
-    pub fn open_app(self: Pin<&mut Self>, _serial: QString) {}
-    pub fn pair(self: Pin<&mut Self>, _address: QString, _code: QString) {}
+    pub fn set_findings(self: Pin<&mut Self>, serial: QString, findings: QMap_QString_QVariant) {
+        let map = crate::window::from_qmap(&findings);
+        on_hub(|d| d.hub.set_findings(&serial.to_string(), map));
+    }
+    pub fn close_panel(self: Pin<&mut Self>) {
+        on_hub(|d| d.hub.close_panel());
+    }
+    pub fn rename(self: Pin<&mut Self>, serial: QString, name: QString) {
+        on_hub(|d| d.hub.rename(&serial.to_string(), &name.to_string()));
+    }
+    pub fn forget(self: Pin<&mut Self>, serial: QString) {
+        on_hub(|d| d.hub.forget(&serial.to_string()));
+    }
+    pub fn choose_app(self: Pin<&mut Self>, serial: QString, package: QString) {
+        on_hub(|d| d.hub.choose_app(&serial.to_string(), &package.to_string()));
+    }
+    pub fn open_app(self: Pin<&mut Self>, serial: QString) {
+        let serial = serial.to_string();
+        let job = with(|s| {
+            s.devices
+                .hub
+                .open_app(&serial)
+                .map(|(t, p)| (t, p, s.devices.adb.clone()))
+        })
+        .flatten();
+        if let (Some((transport, package, adb)), Some(qt)) = (job, qt()) {
+            crate::hub::open_app(qt, adb, serial, transport, package);
+        }
+        after_hub();
+    }
+    /// 1.2's order: the six digits, then the address.
+    pub fn pair(self: Pin<&mut Self>, code: QString, address: QString) {
+        let job = with(|s| {
+            s.devices
+                .hub
+                .pair(code.to_string().trim(), address.to_string().trim())
+                .map(|c| (c, s.devices.adb.clone()))
+        })
+        .flatten();
+        if let (Some((command, adb)), Some(qt)) = (job, qt()) {
+            crate::hub::pair(qt, adb, command);
+        }
+        after_hub();
+    }
 }
 
 #[derive(Default)]
 pub struct WatchRust;
 
 impl Watch {
-    pub fn look(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
-    pub fn look_again(self: Pin<&mut Self>, _serial: QString) {}
-    pub fn clean_up(self: Pin<&mut Self>, _serial: QString, _paths: QList_QVariant) {}
+    pub fn look(self: Pin<&mut Self>, serial: QString, transport: QString, package: QString) {
+        let look = with(|s| {
+            s.devices.watch.look(
+                &serial.to_string(),
+                &transport.to_string(),
+                &package.to_string(),
+            )
+        })
+        .flatten();
+        if let Some(look) = look {
+            read_device(look);
+        }
+    }
+    pub fn look_again(self: Pin<&mut Self>, serial: QString) {
+        let look = with(|s| {
+            let d = &mut s.devices;
+            d.watch.look_again(&d.hub, &serial.to_string())
+        })
+        .flatten();
+        if let Some(look) = look {
+            read_device(look);
+        }
+        after_hub();
+    }
+    pub fn clean_up(self: Pin<&mut Self>, serial: QString, shown: QList_QVariant) {
+        let shown: Vec<Value> = shown.iter().map(from_qvariant).collect();
+        let job = with(|s| {
+            let d = &mut s.devices;
+            d.watch
+                .clean_up(&mut d.hub, &serial.to_string(), &shown)
+                .map(|j| (j, d.adb.clone()))
+        })
+        .flatten();
+        if let (Some((job, adb)), Some(qt)) = (job, qt()) {
+            crate::hub::clean_up(qt, adb, job);
+        }
+        after_hub();
+    }
 }
 
 #[derive(Default)]
@@ -1172,58 +1701,129 @@ pub struct SavesRust {
     pub(crate) offer: QMap_QString_QVariant,
 }
 
-/// Settings › Saves: the store's size, its backups and their games, in 1.2's words.
-fn space_words(size: u64, backups: usize, games: usize) -> String {
-    if backups == 0 {
-        return "No backups yet".into();
-    }
-    let size = if size >= 1 << 30 {
-        format!("{:.1} GB", size as f64 / (1u64 << 30) as f64)
-    } else {
-        format!("{} MB", (size as f64 / (1u64 << 20) as f64).round())
-    };
-    let s = |n: usize| if n != 1 { "s" } else { "" };
-    format!(
-        "{size} · {backups} backup{} of {games} game{}",
-        s(backups),
-        s(games)
-    )
-}
-
 impl Saves {
-    pub fn settled(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
-    pub fn carry_on(self: Pin<&mut Self>, _ident: QString) {}
-    pub fn count(mut self: Pin<&mut Self>) {
-        // a short walk of the store, as 1.2's thread did; it is small and runs once a window opens
-        let got = devices::saves::space(&base::data_dir());
-        let mut map = serde_json::to_value(&got)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        map.insert(
-            "words".into(),
-            Value::String(space_words(got.size, got.backups, got.games)),
-        );
-        self.as_mut().set_summary(qmap(&map));
-        self.changed();
+    pub fn settled(self: Pin<&mut Self>, serial: QString, transport: QString, package: QString) {
+        let job = with(|s| {
+            let (on, carry) = (
+                s.settings.backup_saves != "off",
+                s.settings.continue_saves != "off",
+            );
+            s.saves.settled(
+                &serial.to_string(),
+                &transport.to_string(),
+                &package.to_string(),
+                on,
+                carry,
+            )
+        })
+        .flatten();
+        if let Some(job) = job {
+            back_up(job);
+        }
+    }
+    /// The answer to the Continue question: the other device's save is put, or not offered there again until it changes.
+    pub fn carry_on(self: Pin<&mut Self>, ident: QString) {
+        match with(|s| s.saves.carry_on(&ident.to_string())).flatten() {
+            Some(devices::saves::CarryOn::Put {
+                serial,
+                title_id,
+                ident,
+            }) => start_put(serial, title_id, ident),
+            Some(devices::saves::CarryOn::No {
+                device,
+                title_id,
+                theirs,
+            }) => {
+                devices::saves::see(&base::data_dir(), &device, &title_id, None, Some(&theirs));
+            }
+            None => {}
+        }
+        show_saves();
+    }
+    pub fn count(self: Pin<&mut Self>) {
+        show_saves();
     }
     pub fn for_game(
         self: Pin<&mut Self>,
-        _serial: QString,
-        _title_id: QString,
+        serial: QString,
+        title_id: QString,
     ) -> QMap_QString_QVariant {
-        QMap_QString_QVariant::default()
+        let got = with(|s| {
+            s.saves.for_game(
+                &base::data_dir(),
+                &serial.to_string(),
+                &title_id.to_string(),
+            )
+        });
+        obj(got
+            .and_then(|g| serde_json::to_value(g).ok())
+            .unwrap_or(Value::Null))
     }
+    /// The restore question for one of forGame's rows.
     pub fn ask(
         self: Pin<&mut Self>,
-        _serial: QString,
-        _title_id: QString,
-        _ident: QString,
-        _name: QString,
+        serial: QString,
+        title_id: QString,
+        game: QString,
+        ident: QString,
     ) -> QString {
-        QString::default()
+        let (serial, tid) = (serial.to_string(), title_id.to_string().to_uppercase());
+        let words = with(|s| {
+            let device = s
+                .devices
+                .hub
+                .record(&serial)
+                .and_then(|r| r.get("name").and_then(Value::as_str))
+                .unwrap_or("device")
+                .to_string();
+            let save = s
+                .devices
+                .watch
+                .last
+                .get(&serial)
+                .and_then(|inv| inv.games.iter().find(|g| g.title_id == tid))
+                .and_then(|g| g.save)
+                .map(|(_, time)| time as f64);
+            s.saves.ask_restore(
+                &base::data_dir(),
+                &device,
+                &tid,
+                &game.to_string(),
+                &ident.to_string(),
+                save,
+            )
+        });
+        qs(&words.unwrap_or_default())
     }
-    pub fn put(self: Pin<&mut Self>, _serial: QString, _title_id: QString, _ident: QString) {}
+    /// Put this save on the device, after its question.
+    pub fn put(self: Pin<&mut Self>, serial: QString, title_id: QString, ident: QString) {
+        start_put(serial.to_string(), title_id.to_string(), ident.to_string());
+    }
+}
+
+/// A save put on a device, on a thread.
+fn start_put(serial: String, title_id: String, ident: String) {
+    let job = with(|s| {
+        s.saves
+            .put(&s.devices.hub, &serial)
+            .map(|(t, p)| (t, p, s.devices.adb.clone()))
+    })
+    .flatten();
+    show_saves();
+    let (Some((transport, package, adb)), Some(qt)) = (job, qt()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let got = devices::saves::put(
+            &adb,
+            &base::data_dir(),
+            &transport,
+            &package,
+            &title_id,
+            &ident,
+        );
+        let _ = qt.queue(move |_| save_put(serial, got));
+    });
 }
 
 #[derive(Default)]
@@ -1236,14 +1836,135 @@ pub struct ReportsRust {
 }
 
 impl Reports {
-    pub fn fetch(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
-    pub fn make(self: Pin<&mut Self>, _serial: QString, _words: QString) {}
-    pub fn copy_text(self: Pin<&mut Self>) {}
-    pub fn open_folder(self: Pin<&mut Self>) {}
-    pub fn close_report(self: Pin<&mut Self>) {}
-    pub fn pause_live(self: Pin<&mut Self>, _paused: bool) {}
-    pub fn clear_live(self: Pin<&mut Self>) {}
-    pub fn save_live(self: Pin<&mut Self>, _url: QVariant) {}
+    pub fn fetch(self: Pin<&mut Self>, serial: QString, transport: QString, package: QString) {
+        fetch_logs(
+            serial.to_string(),
+            transport.to_string(),
+            package.to_string(),
+        );
+    }
+    /// A report of one run: made on a thread, then its folder opens.
+    pub fn make(self: Pin<&mut Self>, serial: QString, run: QString) {
+        let (serial, run) = (serial.to_string(), run.to_string());
+        let data = base::data_dir();
+        let runs = devices::reports::read_runs(&data, &serial);
+        let Some(job) = with(|s| {
+            let record = s.devices.hub.record(&serial)?.clone();
+            runs.get(&run)?;
+            let pc = vec![
+                base::home().to_string_lossy().into_owned(),
+                s.settings.output.clone(),
+                data.to_string_lossy().into_owned(),
+            ];
+            Some((
+                devices::reports::DeviceInfo::of(&record),
+                pc,
+                s.builder.packer.repo.clone(),
+            ))
+        })
+        .flatten() else {
+            return;
+        };
+        let Some(qt) = qt() else { return };
+        std::thread::spawn(move || {
+            let (device, pc, repo) = job;
+            let tid = run.get(..16).unwrap_or(&run).to_uppercase();
+            let version = runs
+                .get(&run)
+                .and_then(|r| r.get("version"))
+                .and_then(Value::as_u64);
+            let label = version
+                .and_then(|v| {
+                    devices::inventory::profile_builds(&repo, &tid)
+                        .get(&v)
+                        .cloned()
+                })
+                .unwrap_or_default();
+            let got = devices::reports::make(&data, &serial, &run, &device, &pc, &label).map(|folder| {
+                let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+                files.sort();
+                let files: Vec<Value> = files
+                    .iter()
+                    .map(|f| serde_json::json!({ "name": f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "size": devices::reports::size_words(f.metadata().map(|m| m.len()).unwrap_or(0)) }))
+                    .collect();
+                let name = runs.get(&run).and_then(|r| r.get("name")).and_then(Value::as_str).unwrap_or_default().to_string();
+                let text = std::fs::read_to_string(folder.join("report.md")).unwrap_or_default();
+                serde_json::json!({ "folder": folder.to_string_lossy(), "name": name, "files": files, "text": text })
+            });
+            let _ = qt.queue(move |_| match got {
+                Ok(Value::Object(report)) => {
+                    let folder = report
+                        .get("folder")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    with(|s| s.reports.report = report);
+                    show_reports();
+                    qobject::open_url(&qs(&folder));
+                }
+                Ok(_) => {}
+                Err(e) => toast(&format!("The report was not made. {e}")),
+            });
+        });
+    }
+    /// report.md as it is now on disk, with what the user wrote in it.
+    pub fn copy_text(self: Pin<&mut Self>) {
+        let folder = with(|s| {
+            s.reports
+                .report
+                .get("folder")
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
+        .flatten();
+        match folder
+            .and_then(|f| std::fs::read_to_string(std::path::Path::new(&f).join("report.md")).ok())
+        {
+            Some(text) => {
+                qobject::copy_text(&qs(&text));
+                toast("Report copied. Nothing was posted");
+            }
+            None => toast("The report is gone from its folder"),
+        }
+    }
+    pub fn open_folder(self: Pin<&mut Self>) {
+        if let Some(folder) = with(|s| {
+            s.reports
+                .report
+                .get("folder")
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
+        .flatten()
+        {
+            qobject::open_url(&qs(&folder));
+        }
+    }
+    pub fn close_report(self: Pin<&mut Self>) {
+        with(|s| s.reports.report.clear());
+        show_reports();
+    }
+    pub fn pause_live(self: Pin<&mut Self>, paused: bool) {
+        with(|s| s.reports.live.pause(paused));
+        show_reports();
+        show_live();
+    }
+    pub fn clear_live(self: Pin<&mut Self>) {
+        with(|s| s.reports.live.clear());
+        show_live();
+    }
+    pub fn save_live(self: Pin<&mut Self>, url: QVariant) {
+        let path = local_path(&url);
+        if path.is_empty() {
+            return;
+        }
+        let text = with(|s| s.reports.live.text()).unwrap_or_default();
+        toast(if std::fs::write(&path, text).is_ok() {
+            "Saved"
+        } else {
+            "The live log was not saved"
+        });
+    }
 }
 
 #[derive(Default)]
@@ -1328,15 +2049,5 @@ mod tests {
             last_words("2026-12-04T21:30:00", now),
             "Last looked 04 Dec 2026 at 21:30"
         );
-    }
-
-    #[test]
-    fn the_saves_line_reads_as_in_1_2() {
-        assert_eq!(space_words(0, 0, 0), "No backups yet");
-        assert_eq!(
-            space_words(18_350_080, 7, 3),
-            "18 MB · 7 backups of 3 games"
-        );
-        assert_eq!(space_words(3 << 30, 1, 1), "3.0 GB · 1 backup of 1 game");
     }
 }

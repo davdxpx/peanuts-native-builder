@@ -22,6 +22,11 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_live_lines(object: Pin<&mut LiveLines>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -46,4 +51,4 @@ pub mod qobject {
     }
 }
 
-use crate::window::LiveLinesRust;
+use crate::window::{LiveLinesRust, register_live_lines};
