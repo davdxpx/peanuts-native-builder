@@ -240,11 +240,13 @@ jobs:
             Copy-Item -Force "$env:SystemRoot\System32\$dll" dist\PeanutsBuilder\
           }
 
-      - name: Bundle latest Android Platform Tools (adb)
+      - name: Bundle Android Platform Tools (adb), a fixed release
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile "platform-tools.zip"
+          # a fixed adb, checked: a new platform-tools cannot change a release by itself
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip" -OutFile "platform-tools.zip" -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash platform-tools.zip -Algorithm SHA256).Hash.ToLower() -ne "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d") { throw "platform-tools.zip is not the pinned r37.0.3" }
           Expand-Archive -Path "platform-tools.zip" -DestinationPath "platform-tools-tmp" -Force
           foreach ($f in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
             Copy-Item -Force "platform-tools-tmp\platform-tools\$f" "dist\PeanutsBuilder\tools\$f"
@@ -261,7 +263,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          # a fixed micromamba, checked: a new one cannot change or break a packer kit by itself
+          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash micromamba.exe -Algorithm SHA256).Hash.ToLower() -ne "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a") { throw "micromamba.exe is not the pinned 2.10.0-0" }
           .\micromamba.exe create -y -p dist\packer\env -f upstream\android\environment.yml
 
       - name: Pre-compile _nxyaz0 and _nxaes Python C extensions
