@@ -133,6 +133,8 @@ AppPage {
             }
         }
 
+        KitSettings { width: parent.width }
+
         Section { text: "Library" }
         WatchedFolders { width: parent.width; onAddWanted: page.watchWanted() }
 

@@ -28,6 +28,7 @@
 #include "app/src/objects/build_queue.cxxqt.h"
 #include "app/src/objects/entries.cxxqt.h"
 #include "app/src/objects/hub.cxxqt.h"
+#include "app/src/objects/kit_list.cxxqt.h"
 #include "app/src/objects/library.cxxqt.h"
 #include "app/src/objects/live_lines.cxxqt.h"
 #include "app/src/objects/log.cxxqt.h"
@@ -241,6 +242,9 @@ bool open(Window& w)
     auto* watched = new Watched(b);
     register_watched(*watched);
     b->setWatched(watched);
+    auto* kitList = new KitList(b);
+    register_kit_list(*kitList);
+    b->setKits(kitList);
     auto* setup = new Setup(b);
     register_setup(*setup);
     b->setSetup(setup);
@@ -507,11 +511,15 @@ int draw_pictures(const QString& folder)
         QMetaObject::invokeMethod(w.backend, "setPref", Q_ARG(QString, QStringLiteral("theme")), Q_ARG(QVariant, theme));
         for (const QString& page : pages) {
             w.window->setProperty("page", page);
-            for (const QSize size : { QSize(1440, 900), QSize(900, 860) }) {
+            // Settings also tall, so its Kits and Library sections are seen
+            QList<QSize> sizes { QSize(1440, 900), QSize(900, 860) };
+            if (page == QLatin1String("settings"))
+                sizes.append(QSize(1440, 1900));
+            for (const QSize size : sizes) {
                 w.window->resize(size);
                 settle(700);
                 const QString file = QStringLiteral("%1/builder-%2%3%4.png").arg(folder, page, theme == QLatin1String("Dark") ? QStringLiteral("-dark") : QString(),
-                                                                                  size.width() == 900 ? QStringLiteral("-900") : QString());
+                                                                                  size.width() == 900 ? QStringLiteral("-900") : size.height() > 900 ? QStringLiteral("-tall") : QString());
                 w.window->grabWindow().save(file);
             }
         }
