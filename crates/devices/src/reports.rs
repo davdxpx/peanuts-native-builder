@@ -44,9 +44,10 @@ static STORAGE_ROOT: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static PC_HOME: LazyLock<Regex> = LazyLock::new(|| {
-    // a home folder on Windows (C:\Users\<name>) or on Linux (/home/<name>)
+    // a home folder on Windows (C:\Users\<name>) or on Linux (/home/<name>); /home/ only where a path starts, so a Windows
+    // path with a folder called home (D:/Games/home/...) keeps its names
     Regex::new(
-        r#"(?i)(?:[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]|/home/)[^\\/\s"'<>|]+"#,
+        r#"(?im)(?:[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]|(?P<pre>^|[\s"'=(\[])/home/)[^\\/\s"'<>|]+"#,
     )
     .unwrap()
 });
@@ -456,7 +457,9 @@ pub fn private(text: &str, folders: &[String], serial: &str) -> String {
         search = end.max(m.start() + 1);
     }
     out.push_str(&text[from..]);
-    let text = PC_HOME.replace_all(&out, YOURS).into_owned();
+    let text = PC_HOME
+        .replace_all(&out, format!("${{pre}}{YOURS}").as_str())
+        .into_owned();
     if serial.is_empty() {
         return text;
     }
