@@ -267,6 +267,7 @@ pub fn state_line(state: &str) -> Option<&'static str> {
     Some(match state {
         "game" => "A game is running. The PC waits until you close it.",
         "unauthorized" => "Allow USB debugging on the device",
+        "noperm" => "Add the udev rules for Android, then plug it in again",
         "offline" => "Unplug it and plug it in again",
         "looking" => "Looking at it…",
         "noapp" => "Peanuts Native is not on this device",
@@ -785,7 +786,7 @@ impl Hub {
             "game"
         } else if !transport.is_empty() {
             app_state(record)
-        } else if matches!(raw, "unauthorized" | "offline" | "broken") {
+        } else if matches!(raw, "unauthorized" | "noperm" | "offline" | "broken") {
             raw
         } else if live.is_some_and(|l| l.probing) {
             "looking"

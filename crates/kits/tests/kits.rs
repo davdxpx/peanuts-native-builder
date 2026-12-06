@@ -341,7 +341,7 @@ fn nothing_is_fetched_without_the_users_yes() {
         base: w.kits.base.clone(),
     };
     let pk = PackerKit {
-        name: "packer-663e598b.zip".into(),
+        name: kn("663e598b"),
         sha256: "0".repeat(64),
         size: 1,
         format: kits::PACKER_FORMAT,
@@ -437,6 +437,36 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
+/// This system's packer kit of an upstream commit.
+fn kn(commit: &str) -> String {
+    format!("packer-{commit}{}", kits::packer_suffix())
+}
+
+#[test]
+fn each_system_has_its_own_packer_kits() {
+    assert_eq!(kits::packers_list_for(false), "packers.json");
+    assert_eq!(kits::packer_suffix_for(false), ".zip");
+    if std::env::consts::ARCH == "x86_64" {
+        assert_eq!(kits::packers_list_for(true), "packers-linux-x86_64.json");
+        assert_eq!(kits::packer_suffix_for(true), "-linux-x86_64.zip");
+    }
+    let named = |name: String| PackerKit {
+        name,
+        sha256: "0".repeat(64),
+        size: 1,
+        format: kits::PACKER_FORMAT,
+        peanuts: APP.into(),
+        upstream: "663e598b".into(),
+    };
+    let windows = named("packer-663e598b.zip".into());
+    let linux = named(format!("packer-663e598b{}", kits::packer_suffix_for(true)));
+    assert_eq!(windows.commit_for(false), Some("663e598b"));
+    assert_eq!(linux.commit_for(true), Some("663e598b"));
+    // a kit of the other system is not one
+    assert_eq!(windows.commit_for(true), None);
+    assert_eq!(linux.commit_for(false), None);
+}
+
 fn packer_zip() -> Vec<u8> {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o =
@@ -455,15 +485,15 @@ fn packer_zip() -> Vec<u8> {
 fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
     let w = World::new("packer", true);
     let zip = packer_zip();
-    w.put("packer-663e598b.zip", &zip);
-    let url = format!("{}packer-663e598b.zip", w.kits.base);
+    w.put(&kn("663e598b"), &zip);
+    let url = format!("{}{}", w.kits.base, kn("663e598b"));
     let p = Packer {
         dir: w.tmp.0.join("packer"),
         settings: w.kits.settings.clone(),
         base: w.kits.base.clone(),
     };
     let kit = PackerKit {
-        name: "packer-663e598b.zip".into(),
+        name: kn("663e598b"),
         sha256: sha(&zip),
         size: zip.len() as u64,
         format: kits::PACKER_FORMAT,
@@ -485,12 +515,12 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
 
     // an old kit, and a part of this one's download
     fs::create_dir_all(p.dir.join("11111111/env")).unwrap();
-    fs::write(p.dir.join("packer-663e598b.zip.part"), &zip[..10]).unwrap();
+    fs::write(p.dir.join(format!("{}.part", kn("663e598b"))), &zip[..10]).unwrap();
     let dir = p.ensure(&kit, &url, &mut go).unwrap();
-    assert!(w.requests().contains(&"packer-663e598b.zip 10".to_string()));
+    assert!(w.requests().contains(&format!("{} 10", kn("663e598b"))));
     assert_eq!(fs::read(dir.join("env/python.exe")).unwrap(), b"py");
     assert!(
-        !p.dir.join("packer-663e598b.zip").exists(),
+        !p.dir.join(kn("663e598b")).exists(),
         "the zip goes once unpacked"
     );
 
@@ -517,7 +547,7 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
 
 fn entry(app: &str, commit: &str, zip: &[u8], format: u32) -> PackerKit {
     PackerKit {
-        name: format!("packer-{commit}.zip"),
+        name: kn(commit),
         sha256: sha(zip),
         size: zip.len() as u64,
         format,
@@ -547,7 +577,7 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
         entry("0.1.13", "44444444", &zip, kits::PACKER_FORMAT + 1),
         entry("0.1.14", "55555555", &zip, kits::PACKER_FORMAT),
     ];
-    w.put("packers.json", &serde_json::to_vec(&all).unwrap());
+    w.put(&kits::packers_list(), &serde_json::to_vec(&all).unwrap());
     for k in &all {
         w.put(&k.name, &zip);
     }
@@ -565,7 +595,7 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
 
     let f = p.follow(floor.clone(), "http://floor/", &make);
     assert_eq!(f.kit, all[1]);
-    assert_eq!(f.url, format!("{}packer-33333333.zip", w.kits.base));
+    assert_eq!(f.url, format!("{}{}", w.kits.base, kn("33333333")));
     assert!(f.update_needed, "0.1.13 needs a newer builder");
     // that version's manifest is the one in hand
     assert_eq!(make("0.1.12").manifest().unwrap()[ID].version, "1.3.2");
@@ -600,7 +630,7 @@ fn a_newer_floor_wins_over_older_published_kits() {
     let w = World::new("floor", true);
     let zip = packer_zip();
     w.put(
-        "packers.json",
+        &kits::packers_list(),
         &serde_json::to_vec(&[entry("0.1.10", "22222222", &zip, 1)]).unwrap(),
     );
     w.publish_for("0.1.10", &kit(ID, &[]));

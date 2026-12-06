@@ -91,8 +91,11 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
 ## The menu entry and the icon
 
 - The AppImage carries `io.github.davdxpx.PeanutsNativeBuilder.desktop` and the peanut icon (`gui/qml/art/icon.svg`), so AppImage managers such as Gear Lever and AppImageLauncher show both.
-- Started as an AppImage, the builder adds itself to the app menu: `~/.local/share/applications/io.github.davdxpx.PeanutsNativeBuilder.desktop` and `~/.local/share/icons/hicolor/scalable/apps/io.github.davdxpx.PeanutsNativeBuilder.svg`. The entry's `Exec` and `TryExec` name the AppImage where it is now, and every start puts its current place there, so a moved AppImage keeps its entry. Once the AppImage is deleted, `TryExec` hides the entry. When another menu entry starts this AppImage already (an AppImage manager made it), the builder writes none.
-- The window's app id is the entry's name, so Wayland desktops show the peanut in the dock and the window switcher.
+- **Asked once.** At the first start as an AppImage the Build page asks: "Add Peanuts Native Builder to the app menu?" with **Add** and **Not now**, and the answer is kept. Like the Windows portable zip, the AppImage puts nothing in the menu without that yes.
+- **Add** writes `~/.local/share/applications/io.github.davdxpx.PeanutsNativeBuilder.desktop` and `~/.local/share/icons/hicolor/scalable/apps/io.github.davdxpx.PeanutsNativeBuilder.svg`. The entry's `Exec` and `TryExec` name the AppImage where it is. While the answer is yes, a start from another place puts that place in the entry, so a moved AppImage keeps its entry; once the AppImage is deleted, `TryExec` hides it.
+- **Settings › App › In the app menu** adds the entry or removes it, the icon with it.
+- When another menu entry starts this AppImage already (an AppImage manager made it), the builder neither asks nor shows the row, and writes nothing.
+- The window's app id is the entry's name, so Wayland desktops show the peanut in the dock and the window switcher once the entry is there.
 
 ## What stays the same
 

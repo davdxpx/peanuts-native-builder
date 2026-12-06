@@ -1,6 +1,11 @@
 # Developed by @davdxpx
 import importlib.util
+import json
+import os
 import re
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -38,6 +43,59 @@ class PackerKitTests(unittest.TestCase):
         self.assertEqual((new[1]["size"], new[1]["format"]), (3, packer_kit.FORMAT))
         with self.assertRaises(SystemExit):
             packer_kit.add(new, kit, "0.1.12", "663e598b")
+
+    def test_each_listing_takes_only_its_own_systems_kits(self) -> None:
+        folder = Path(tempfile.mkdtemp())
+        windows, linux = folder / "packer-663e598b.zip", folder / "packer-663e598b-linux-x86_64.zip"
+        for kit in (windows, linux):
+            kit.write_bytes(b"kit")
+        self.assertEqual(packer_kit.add([], linux, "0.1.12", "663e598b", "packers-linux-x86_64.json")[0]["name"], linux.name)
+        self.assertEqual(packer_kit.add([], windows, "0.1.12", "663e598b", "packers.json")[0]["name"], windows.name)
+        # packers.json, which 1.3.0 reads, never gets a Linux kit; the Linux listing never a Windows one
+        for listing, kit in (("packers.json", linux), ("packers-linux-x86_64.json", windows), ("packers-other.json", windows)):
+            with self.assertRaises(SystemExit, msg=f"{kit.name} in {listing}"):
+                packer_kit.add([], kit, "0.1.12", "663e598b", listing)
+
+    def test_the_command_line_names_the_listing_by_its_file(self) -> None:
+        folder = Path(tempfile.mkdtemp())
+        linux = folder / "packer-663e598b-linux-x86_64.zip"
+        linux.write_bytes(b"kit")
+        script = Path(packer_kit.__file__)
+        bad = subprocess.run([sys.executable, str(script), "add", str(folder / "packers.json"), str(linux), "0.1.12", "663e598b"],
+                             capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertFalse((folder / "packers.json").exists())
+        listing = folder / "packers-linux-x86_64.json"
+        subprocess.run([sys.executable, str(script), "add", str(listing), str(linux), "0.1.12", "663e598b"], check=True)
+        self.assertEqual([e["name"] for e in json.loads(listing.read_text(encoding="utf-8"))], [linux.name])
+
+    @unittest.skipIf(os.name == "nt", "the Linux environment's links and modes")
+    def test_links_and_modes_stay(self) -> None:
+        bundle = Path(tempfile.mkdtemp())
+        outside = Path(tempfile.mkdtemp()) / "libc.so"
+        outside.write_bytes(b"libc")
+        (bundle / "env/bin").mkdir(parents=True)
+        (bundle / "env/lib/dotnet").mkdir(parents=True)
+        (bundle / "env/bin/python3.14").write_bytes(b"ELF")
+        (bundle / "env/bin/python3.14").chmod(0o755)
+        (bundle / "env/lib/dotnet/dotnet").write_bytes(b"ELF")
+        os.symlink("python3.14", bundle / "env/bin/python3")
+        os.symlink("../lib/dotnet/dotnet", bundle / "env/bin/dotnet")
+        os.symlink("../lib", bundle / "env/bin/libs")  # a folder: kept as a link, not followed
+        os.symlink(str(outside), bundle / "env/bin/libc.so")  # outside the kit: the file itself
+        out = bundle.parent / (bundle.name + ".zip")
+        self.assertEqual(packer_kit.make(bundle, out), 6)
+        with zipfile.ZipFile(out) as z:
+            infos = {i.filename: i for i in z.infolist()}
+            self.assertEqual(sorted(infos), ["env/bin/dotnet", "env/bin/libc.so", "env/bin/libs", "env/bin/python3", "env/bin/python3.14",
+                                             "env/lib/dotnet/dotnet"])
+            link = lambda n: stat.S_ISLNK(infos[n].external_attr >> 16)
+            self.assertTrue(link("env/bin/python3") and link("env/bin/dotnet") and link("env/bin/libs"))
+            self.assertEqual(z.read("env/bin/python3"), b"python3.14")
+            self.assertEqual(z.read("env/bin/dotnet"), b"../lib/dotnet/dotnet")
+            self.assertFalse(link("env/bin/libc.so"))
+            self.assertEqual(z.read("env/bin/libc.so"), b"libc")
+            self.assertEqual((infos["env/bin/python3.14"].external_attr >> 16) & 0o777, 0o755)
 
     def test_the_format_is_the_one_the_builder_drives(self) -> None:
         lib = (Path(__file__).resolve().parents[1] / "crates" / "kits" / "src" / "lib.rs").read_text(encoding="utf-8")

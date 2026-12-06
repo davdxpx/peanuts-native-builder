@@ -3,7 +3,7 @@
 //! older builder never loses what the other wrote. A field is typed here only when the Python builder always writes it.
 
 use crate::json::{read_json, set_aside, write_json};
-use crate::{data_dir, home};
+use crate::{LINUX, data_dir, env_var, home_from, xdg_dir};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
@@ -12,7 +12,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub fn settings_file() -> PathBuf {
-    home().join(".peanuts_builder_win.json")
+    settings_file_from(&env_var, LINUX)
+}
+/// The settings file: on Linux `$XDG_CONFIG_HOME/PeanutsNativeBuilder/settings.json`, on Windows `%USERPROFILE%\.peanuts_builder_win.json`
+/// as 1.2 keeps it.
+pub fn settings_file_from(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    linux: bool,
+) -> PathBuf {
+    if linux {
+        xdg_dir(var, "XDG_CONFIG_HOME", ".config")
+            .join("PeanutsNativeBuilder")
+            .join("settings.json")
+    } else {
+        home_from(var).join(".peanuts_builder_win.json")
+    }
 }
 pub fn library_file() -> PathBuf {
     data_dir().join("library.json")
@@ -67,7 +81,7 @@ fn load_or_set_aside<T: DeserializeOwned + Default>(
     }
 }
 
-// ---- Settings: ~/.peanuts_builder_win.json ----
+// ---- Settings: settings_file() ----
 
 macro_rules! settings {
     ($($field:ident $key:literal $default:literal,)*) => {

@@ -1,6 +1,6 @@
 <!-- Developed by @davdxpx -->
 <!-- The text of every release; the workflow fills in the builder version, the Peanuts Native version, the upstream commit and the checksums. -->
-**Peanuts Native Builder {builder}**, based on **Peanuts Native {version}**. It builds Peanuts Native packs on a Windows PC. The download is the builder with adb; the packer and each game's build kit are fetched when a build needs them, after you allowed it. You bring your own `prod.keys` and your own game files.
+**Peanuts Native Builder {builder}**, based on **Peanuts Native {version}**. It builds Peanuts Native packs on a Windows or Linux PC. The download is the builder with adb; the packer and each game's build kit are fetched when a build needs them, after you allowed it. You bring your own `prod.keys` and your own game files.
 
 ## Download
 
@@ -8,10 +8,16 @@
 |---|---|
 | **PeanutsBuilder-Setup-{builder}.exe** | Installs for your user only, no admin rights needed, with a Start menu entry and a desktop icon. Over an older version it replaces the program and keeps your settings. |
 | **PeanutsBuilder-Windows-Portable-{builder}.zip** | Nothing to install: unpack it into its own folder and start `PeanutsBuilder.exe`. |
+| **PeanutsBuilder-Linux-x86_64-{builder}.AppImage** | Linux: one file, nothing to install and no root. Make it executable (its Properties, or `chmod +x`), then start it. It updates itself where it is. |
 
-Windows 10 or 11, 64-bit. The space a game needs is shown before a build starts.
+Windows 10 or 11, 64-bit, or Linux on 64-bit x86 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and newer), X11 or Wayland. The space a game needs is shown before a build starts.
 
-The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.
+The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**. On Linux, a device plugged in by USB needs the udev rules for Android (`android-sdk-platform-tools-common` on Debian and Ubuntu, `android-udev` on Arch); the device's card says so when they are missing.
+
+## New in 1.4
+
+- **Linux.** The builder runs on a Linux PC as one AppImage, with the same window, devices, saves, tasks, kits and self-update. Its packer kit is made for Linux and brings the importer and the parts upstream's Linux builder would compile, so the PC needs no compiler, Python or .NET of its own.
+- **Your folders, the Linux way.** The data lives in `~/.local/share/PeanutsNativeBuilder`, the settings in `~/.config/PeanutsNativeBuilder`. At the first start the builder asks once whether to go into the app menu; **Settings › App** changes the answer.
 
 ## New in 1.3
 
