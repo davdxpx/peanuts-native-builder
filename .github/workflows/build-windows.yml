@@ -380,11 +380,12 @@ jobs:
       - name: Checkout builder repo
         uses: actions/checkout@v4
 
-      - name: Checkout upstream peanuts-native (dev)
+      - name: Checkout upstream peanuts-native at its latest release
+        # the same release as build-windows: both packer kits come from the Peanuts Native release players have
         uses: actions/checkout@v4
         with:
           repository: igawa6/peanuts-native
-          ref: dev
+          ref: ${{ needs.check-upstream.outputs.app_tag }}
           path: upstream
 
       - name: What the build, Qt's xcb plugin and the smoke start need
@@ -398,7 +399,7 @@ jobs:
 
       - name: The Linux packer kit (Python, .NET, the importer, _nxyaz0, _nxaes, the Oodle worker), checked
         run: |
-          bash .github/scripts/linux_packer.sh upstream dist/packer dev ${{ needs.check-upstream.outputs.upstream_sha }}
+          bash .github/scripts/linux_packer.sh upstream dist/packer "${{ needs.check-upstream.outputs.app_tag }}" "${{ needs.check-upstream.outputs.upstream_sha }}"
           python3 .github/scripts/packer_kit.py dist/packer "dist/$KIT"
 
       - name: Install Qt
