@@ -20,8 +20,8 @@ Column {
             pic: "download"
             title: "Allow kit downloads"
             on: kits.k.allowed
-            onText: "The packer and a game's build kit are fetched from GitHub when a build needs them."
-            offText: kits.k.asked ? "Nothing is fetched. Builds use the kits on this PC, or kits you import." : "Asked before the first build that needs a kit. Nothing is fetched before that."
+            onText: "The list of games, the packer and a game's build kit are fetched from GitHub when they are needed."
+            offText: kits.k.asked ? "Nothing is fetched. Builds use the kits on this PC, or kits you import." : "Asked the first time the list of games or a kit is needed. Nothing is fetched before that."
             onFlipped: to => kits.k.allow(to)
         }
         Setting {
@@ -38,6 +38,15 @@ Column {
             pic: "update"
             title: "A builder update is needed for newer games"
             value: "A newer packer needs a newer builder. Look for updates in Updates."
+        }
+        Setting {
+            visible: kits.k.refused !== ""
+            live: false
+            sub: true
+            warn: true
+            pic: "update"
+            title: "Newer packers were not taken"
+            value: kits.k.refused
         }
         Setting {
             live: false

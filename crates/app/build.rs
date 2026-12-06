@@ -41,6 +41,60 @@ fn objects() -> Vec<PathBuf> {
     files
 }
 
+/// The program's resource script: the icon, and the version information with the builder's version (`PNB_VERSION`, as CI
+/// gives the release its version; else the crate's).
+fn resources() -> String {
+    println!("cargo::rerun-if-env-changed=PNB_VERSION");
+    println!("cargo::rerun-if-changed=../../launcher/PeanutsBuilder.ico");
+    let version = std::env::var("PNB_VERSION")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION"));
+    let version = version.trim();
+    let mut parts: Vec<u16> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    parts.resize(4, 0);
+    let numbers = parts
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let icon = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("launcher")
+        .join("PeanutsBuilder.ico")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    format!(
+        r#"1 ICON "{icon}"
+1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Peanuts Native Builder"
+            VALUE "FileVersion", "{version}"
+            VALUE "InternalName", "PeanutsBuilder"
+            VALUE "LegalCopyright", "MIT License"
+            VALUE "OriginalFilename", "PeanutsBuilder.exe"
+            VALUE "ProductName", "Peanuts Native Builder"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#
+    )
+}
+
 fn main() {
     // not canonicalized: on Windows that gives a \?\ path, which rcc does not read
     let qml = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -68,10 +122,14 @@ fn main() {
     };
     builder.build();
     if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
-        // the program's icon, as 1.2's launcher had it (the installer's uninstall entry shows it)
-        embed_resource::compile("../../launcher/PeanutsBuilder.rc", embed_resource::NONE)
+        // the program's icon, as 1.2's launcher had it (the installer's uninstall entry shows it), and its name and version in
+        // its file properties, which code signing asks for (docs/specs/signing.md)
+        let rc =
+            PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("PeanutsBuilder.rc");
+        std::fs::write(&rc, resources()).expect("the resource script");
+        embed_resource::compile(&rc, embed_resource::NONE)
             .manifest_optional()
-            .expect("the icon");
+            .expect("the icon and the version");
         println!("cargo::rustc-link-lib=dwmapi");
         println!("cargo::rustc-link-lib=shell32");
     }

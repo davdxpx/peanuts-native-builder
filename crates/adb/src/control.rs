@@ -24,6 +24,13 @@ pub fn app_dir(package: &str) -> String {
 /// The Peanuts Native apps on the device (dev.nxnative.android and its variants), release app first.
 pub fn packages(adb: &Adb, serial: &str) -> Result<Vec<String>> {
     let r = adb.shell(serial, "pm list packages dev.nxnative.android", SHELL)?;
+    if !r.ok() {
+        // a package manager that did not answer lists nothing: that is not "no app"
+        return Err(Error::Adb(format!(
+            "pm list packages: {}",
+            [r.err.trim(), r.out.trim()].join(" ").trim()
+        )));
+    }
     let mut found: Vec<String> = r
         .out
         .lines()

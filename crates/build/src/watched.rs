@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use crate::game::{Builds, Title, collect_import_files, is_game_file, profile_builds, same_file};
+use crate::game::{Builds, Packer, Title, collect_import_files, is_game_file, same_file};
 use crate::library::{Pack, inputs, text};
 use crate::path_name;
 use crate::storage::is_link;
@@ -154,7 +154,7 @@ pub struct Facts {
     pub known: Vec<String>,
 }
 
-pub fn library_facts(records: &[Pack], repo: &Path) -> Facts {
+pub fn library_facts(records: &[Pack], packer: &Packer) -> Facts {
     let mut f = Facts::default();
     for r in records {
         // newest first
@@ -202,7 +202,7 @@ pub fn library_facts(records: &[Pack], repo: &Path) -> Facts {
     f.labels = f
         .games
         .keys()
-        .map(|app| (app.clone(), profile_builds(repo, app)))
+        .map(|app| (app.clone(), packer.builds(app)))
         .collect();
     f
 }
@@ -251,7 +251,7 @@ pub fn look(
     now: f64,
     read_titles: &ReadTitles<'_>,
     records: &[Pack],
-    repo: &Path,
+    packer: &Packer,
 ) -> Looked {
     let (mut found, mut dirs) = (BTreeMap::new(), BTreeMap::new());
     for folder in folders {
@@ -293,7 +293,7 @@ pub fn look(
             out.insert(p.clone(), file_entry(fresh[p].0, found[p].1, t));
         }
     }
-    let mut facts = library_facts(records, repo);
+    let mut facts = library_facts(records, packer);
     facts.known = out
         .iter()
         .filter(|(p, f)| {
@@ -304,9 +304,7 @@ pub fn look(
         .collect();
     for f in out.values() {
         if !f.app.is_empty() && !facts.labels.contains_key(&f.app) {
-            facts
-                .labels
-                .insert(f.app.clone(), profile_builds(repo, &f.app));
+            facts.labels.insert(f.app.clone(), packer.builds(&f.app));
         }
     }
     let waiting = fresh.keys().filter(|p| !out.contains_key(*p)).count();
@@ -722,7 +720,7 @@ impl Watched {
     }
 
     /// Starts a read on a thread. `skip`: the builder's own folders (where it saves, its data folder).
-    pub fn read(&mut self, skip: Vec<String>, records: Vec<Pack>, repo: PathBuf, keys: String) {
+    pub fn read(&mut self, skip: Vec<String>, records: Vec<Pack>, packer: Packer, keys: String) {
         if self.reading {
             self.again = true;
             return;
@@ -740,7 +738,7 @@ impl Watched {
         std::thread::spawn(move || {
             let read = |paths: &[String]| probe(paths, &keys);
             let _ = tx.send(look(
-                &folders, &skip, &cache, &seen, now, &read, &records, &repo,
+                &folders, &skip, &cache, &seen, now, &read, &records, &packer,
             ));
         });
     }

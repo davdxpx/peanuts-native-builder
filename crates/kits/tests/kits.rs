@@ -82,6 +82,19 @@ fn sign(k: &SigningKey, text: &[u8]) -> Vec<u8> {
     s.to_der().as_bytes().to_vec()
 }
 
+/// The builder's update keys in the tests: the current one and the next.
+fn update_key() -> SigningKey {
+    SigningKey::from_slice(&[11u8; 32]).unwrap()
+}
+
+fn next_key() -> SigningKey {
+    SigningKey::from_slice(&[13u8; 32]).unwrap()
+}
+
+fn public(k: &SigningKey) -> base::signature::Key {
+    base::signature::key(&k.verifying_key().to_public_key_pem(LineEnding::LF).unwrap()).unwrap()
+}
+
 /// A kit as nxKits writes it, with these extra entries.
 fn kit(id: &str, extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -161,6 +174,14 @@ impl World {
         self.files.lock().unwrap().insert(name.into(), b.to_vec());
     }
 
+    /// The packer release's `packers.json`, signed with the builder's update key.
+    fn put_list(&self, list: &[PackerKit]) -> Vec<u8> {
+        let json = serde_json::to_vec(list).unwrap();
+        self.put("packers.json.sig", &sign(&update_key(), &json));
+        self.put("packers.json", &json);
+        json
+    }
+
     /// The kits release: this kit, and the manifest, index and history naming it, signed.
     fn publish(&self, zip: &[u8]) -> String {
         self.publish_for(APP, zip)
@@ -238,6 +259,58 @@ fn a_good_kit_is_fetched_checked_placed_listed_and_removed() {
         game.join("game.tsv").is_file(),
         "removing a kit leaves what was built with it"
     );
+}
+
+#[test]
+fn the_game_index_is_read_only_while_its_signature_checks_out() {
+    let w = World::new("index", true);
+    assert_eq!(w.kits.index(), None, "nothing fetched yet");
+    w.kits.refresh().unwrap();
+    assert_eq!(
+        w.kits.index().as_deref(),
+        Some(format!("# build kit index\tformat 1\tapp {APP}\n{ID}\tA game\t1\t2\t3\n").as_str())
+    );
+    let kept = w.kits.dir.join(format!("kits-index-{APP}.tsv"));
+    fs::write(
+        &kept,
+        fs::read_to_string(&kept)
+            .unwrap()
+            .replace("A game", "Another game"),
+    )
+    .unwrap();
+    assert_eq!(w.kits.index(), None, "changed on this PC: not signed");
+}
+
+#[test]
+fn a_fixed_kit_replaces_the_old_one_and_update_profiles_fetches_it() {
+    let w = World::new("fixed", true);
+    let old = w.kits.get(ID, &mut go).unwrap();
+    // a fix of the game's kit is published: the old one is no longer named
+    let file = w.publish(&kit(ID, &[(&format!("dm/games/{ID}/fix.tsv"), b"fixed")]));
+    assert_ne!(old.row.file, file);
+    w.kits.refresh().unwrap();
+    assert_eq!(
+        w.kits.list()[0].version,
+        "",
+        "the kit on the PC is not the manifest's"
+    );
+    assert_eq!(w.kits.update().unwrap(), 1);
+    let listed = w.kits.list();
+    assert_eq!(listed.len(), 1, "one kit per game: {listed:?}");
+    assert_eq!(
+        (listed[0].version.as_str(), listed[0].path.clone()),
+        ("1.3.2", w.kits.dir.join(&file))
+    );
+    assert!(!old.path.exists());
+    assert_eq!(w.kits.update().unwrap(), 0, "up to date: nothing fetched");
+}
+
+#[test]
+fn update_profiles_fetches_no_kit_of_a_game_without_one_on_the_pc() {
+    let w = World::new("noupdate", true);
+    w.kits.refresh().unwrap();
+    assert_eq!(w.kits.update().unwrap(), 0);
+    assert!(w.kits.list().is_empty());
 }
 
 #[test]
@@ -335,11 +408,7 @@ fn nothing_is_fetched_without_the_users_yes() {
     assert_eq!(kits::allowed(&w.kits.settings), None);
     assert!(matches!(w.kits.refresh(), Err(Error::NotAllowed)));
     assert!(matches!(w.kits.get(ID, &mut go), Err(Error::NotAllowed)));
-    let p = Packer {
-        dir: w.tmp.0.join("packer"),
-        settings: w.kits.settings.clone(),
-        base: w.kits.base.clone(),
-    };
+    let p = packer(&w);
     let pk = PackerKit {
         name: "packer-663e598b.zip".into(),
         sha256: "0".repeat(64),
@@ -457,11 +526,7 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
     let zip = packer_zip();
     w.put("packer-663e598b.zip", &zip);
     let url = format!("{}packer-663e598b.zip", w.kits.base);
-    let p = Packer {
-        dir: w.tmp.0.join("packer"),
-        settings: w.kits.settings.clone(),
-        base: w.kits.base.clone(),
-    };
+    let p = packer(&w);
     let kit = PackerKit {
         name: "packer-663e598b.zip".into(),
         sha256: sha(&zip),
@@ -531,6 +596,7 @@ fn packer(w: &World) -> Packer {
         dir: w.tmp.0.join("packer"),
         settings: w.kits.settings.clone(),
         base: w.kits.base.clone(),
+        keys: vec![public(&update_key()), public(&next_key())],
     }
 }
 
@@ -547,7 +613,7 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
         entry("0.1.13", "44444444", &zip, kits::PACKER_FORMAT + 1),
         entry("0.1.14", "55555555", &zip, kits::PACKER_FORMAT),
     ];
-    w.put("packers.json", &serde_json::to_vec(&all).unwrap());
+    w.put_list(&all);
     for k in &all {
         w.put(&k.name, &zip);
     }
@@ -599,10 +665,7 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
 fn a_newer_floor_wins_over_older_published_kits() {
     let w = World::new("floor", true);
     let zip = packer_zip();
-    w.put(
-        "packers.json",
-        &serde_json::to_vec(&[entry("0.1.10", "22222222", &zip, 1)]).unwrap(),
-    );
+    w.put_list(&[entry("0.1.10", "22222222", &zip, 1)]);
     w.publish_for("0.1.10", &kit(ID, &[]));
     let p = packer(&w);
     let make = |v: &str| {
@@ -621,4 +684,68 @@ fn a_newer_floor_wins_over_older_published_kits() {
         (f.kit, f.url.as_str(), f.update_needed),
         (floor, "http://floor/", false)
     );
+}
+
+#[test]
+fn the_list_of_packers_is_taken_only_signed_with_an_update_key() {
+    let w = World::new("listsig", true);
+    let zip = packer_zip();
+    w.publish_for("0.1.12", &kit(ID, &[]));
+    let floor = entry(APP, "11111111", &zip, kits::PACKER_FORMAT);
+    let newer = entry("0.1.12", "33333333", &zip, kits::PACKER_FORMAT);
+    let p = packer(&w);
+    let make = |v: &str| {
+        Kits::with(
+            w.kits.dir.clone(),
+            w.kits.settings.clone(),
+            &w.kits.base,
+            v,
+            &w.pem,
+        )
+        .unwrap()
+    };
+    let follow = || p.follow(floor.clone(), "http://floor/", &make);
+    let refused = |why: &str| {
+        let f = follow();
+        assert_eq!((&f.kit, f.refused.as_str()), (&floor, why), "{why}");
+        assert!(
+            !p.dir.join("followed.json").exists(),
+            "nothing is kept from a refused list"
+        );
+    };
+
+    // no signature beside it
+    let json = w.put_list(std::slice::from_ref(&newer));
+    w.files.lock().unwrap().remove("packers.json.sig");
+    refused(kits::LIST_UNSIGNED);
+    // signed with another key: upstream's build kit key is not an update key
+    w.put("packers.json.sig", &sign(&w.signer, &json));
+    refused(kits::LIST_NOT_OURS);
+    // not a signature at all
+    w.put("packers.json.sig", b"not DER");
+    refused(kits::LIST_NOT_OURS);
+    // the bytes changed after signing
+    w.put("packers.json.sig", &sign(&update_key(), &json));
+    let mut changed = json.clone();
+    changed.extend_from_slice(b" ");
+    w.put("packers.json", &changed);
+    refused(kits::LIST_NOT_OURS);
+    // signed, but not a list
+    w.put("packers.json.sig", &sign(&update_key(), b"{}"));
+    w.put("packers.json", b"{}");
+    refused(kits::LIST_UNREADABLE);
+    // offline is no refusal
+    w.files.lock().unwrap().clear();
+    let f = follow();
+    assert_eq!((&f.kit, f.refused.as_str()), (&floor, ""));
+
+    // signed with the next key, after a key rotation: taken
+    w.publish_for("0.1.12", &kit(ID, &[]));
+    w.put("packers.json.sig", &sign(&next_key(), &json));
+    w.put("packers.json", &json);
+    let f = follow();
+    assert_eq!((&f.kit, f.refused.as_str()), (&newer, ""));
+    // and with the current one
+    w.put_list(std::slice::from_ref(&newer));
+    assert_eq!(follow().kit, newer);
 }

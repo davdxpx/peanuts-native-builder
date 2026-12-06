@@ -35,6 +35,7 @@ impl Lib {
         Packer {
             python: python(),
             repo: self.repo.clone(),
+            ..Packer::default()
         }
     }
 

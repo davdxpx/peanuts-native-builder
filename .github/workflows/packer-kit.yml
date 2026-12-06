@@ -1,6 +1,9 @@
 # Developed by @davdxpx
 # The packer kit of each Peanuts Native release, on this repository's own `packer` release with packers.json listing them
 # (docs/plan/rust.md): a new game reaches the builder without a builder release. Entries are only ever added.
+# This workflow only builds the kit: it writes to no release. The kit is published from the owner's PC with
+# `python .github/scripts/publish_packer.py <run id>`, which signs packers.json with the builder's update key, a key that is
+# never on GitHub (docs/specs/signing.md).
 name: Packer kit
 
 on:
@@ -10,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read  # whether a kit built before still waits to be published
 
 concurrency:
   group: packer-kit
@@ -40,6 +44,11 @@ jobs:
           if gh release download packer --repo "${{ github.repository }}" --pattern packers.json --output packers.json 2>/dev/null \
              && jq -e --arg v "$VER" 'any(.[]; .peanuts == $v)' packers.json >/dev/null; then
             echo "packers.json has Peanuts Native ${VER} already."
+            BUILD=false
+          elif WAITING=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=packer-kit-${VER}" \
+                 --jq '[.artifacts[] | select(.expired | not) | .workflow_run.id] | first // empty') && [ -n "$WAITING" ]; then
+            echo "The packer kit of Peanuts Native ${VER} is built and waits to be published: python .github/scripts/publish_packer.py ${WAITING}"
+            echo "The packer kit of Peanuts Native ${VER} waits to be published from the owner's PC: \`python .github/scripts/publish_packer.py ${WAITING}\`" >> "$GITHUB_STEP_SUMMARY"
             BUILD=false
           elif ! gh release download kits --repo igawa6/peanuts-native --pattern "kits-${VER}.tsv" --pattern "kits-${VER}.tsv.sig" 2>/dev/null; then
             echo "The kits release has no kits-${VER}.tsv yet: a builder could not use the packer kit."
@@ -95,7 +104,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          # a fixed micromamba, checked: a new one cannot change or break a packer kit by itself
+          Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash micromamba.exe -Algorithm SHA256).Hash.ToLower() -ne "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a") { throw "micromamba.exe is not the pinned 2.10.0-0" }
           .\micromamba.exe create -y -p dist\packer\env -f upstream\android\environment.yml
 
       - name: Pre-compile _nxyaz0 and _nxaes Python C extensions
@@ -161,37 +172,22 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$script does not start from the packer kit" }
           }
           Remove-Item -Recurse -Force $kit
+          # what the kit is, for publish_packer.py: it checks the commit against the tag upstream before it signs
+          [ordered]@{
+            peanuts = "${{ needs.check.outputs.version }}"
+            tag = "${{ needs.check.outputs.tag }}"
+            upstream = "${{ needs.check.outputs.commit }}"
+          } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM dist\packer-meta.json
 
       - uses: actions/upload-artifact@v4
         with:
-          name: packer-kit
-          path: dist/packer-${{ needs.check.outputs.commit }}.zip
-          retention-days: 7
+          name: packer-kit-${{ needs.check.outputs.version }}
+          path: |
+            dist/packer-${{ needs.check.outputs.commit }}.zip
+            dist/packer-meta.json
+          retention-days: 30
 
-  publish:
-    needs: [check, build]
-    runs-on: ubuntu-latest
-    # the one job that writes: the kit, then packers.json naming it, on the `packer` release only
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: packer-kit
-      - name: Add the kit to the packer release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Ready to publish
+        shell: pwsh
         run: |
-          set -euo pipefail
-          KIT="packer-${{ needs.check.outputs.commit }}.zip"
-          if ! gh release view packer --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release create packer --repo "${{ github.repository }}" --prerelease --title "Packer kits" \
-              --notes "The packer kit of each Peanuts Native release, fetched by the builder (packers.json lists them). Not a builder release."
-          fi
-          gh release download packer --repo "${{ github.repository }}" --pattern packers.json --output packers.json 2>/dev/null || true
-          python3 .github/scripts/packer_kit.py add packers.json "$KIT" "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.commit }}"
-          # the kit first: packers.json never names a file that is not there
-          gh release upload packer --repo "${{ github.repository }}" "$KIT"
-          gh release upload packer --repo "${{ github.repository }}" packers.json --clobber
-          cat packers.json
+          "The packer kit of Peanuts Native ${{ needs.check.outputs.version }} (${{ needs.check.outputs.tag }}, ${{ needs.check.outputs.commit }}) is built. Builders get it once it is published from the owner's PC, which signs packers.json: ``python .github/scripts/publish_packer.py ${{ github.run_id }}`` (``--dry-run`` first)." | Add-Content $env:GITHUB_STEP_SUMMARY
