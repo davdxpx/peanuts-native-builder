@@ -623,3 +623,27 @@ fn the_speed_words() {
     );
     assert_eq!(transfers::speed_words(&p(0.0, None)), "");
 }
+
+#[test]
+fn a_copy_goes_to_the_app_the_pc_looks_after_and_never_to_another() {
+    let apps = vec![RELEASE.to_string(), TEST.to_string()];
+    assert_eq!(
+        transfers::copy_app(&apps, Some(TEST)).as_deref(),
+        Some(TEST)
+    );
+    assert_eq!(
+        transfers::copy_app(&apps, None).as_deref(),
+        Some(RELEASE),
+        "a device the PC does not know yet: the release app first"
+    );
+    assert_eq!(
+        transfers::copy_app(&apps, Some("")).as_deref(),
+        Some(RELEASE)
+    );
+    assert_eq!(
+        transfers::copy_app(&[RELEASE.to_string()], Some(TEST)),
+        None,
+        "its own app is not on it: nothing goes to the release app"
+    );
+    assert_eq!(transfers::copy_app(&[], None).as_deref(), Some(RELEASE));
+}

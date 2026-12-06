@@ -31,7 +31,7 @@ Windows 10 or 11, 64-bit, or Linux on 64-bit x86 with glibc 2.35 or newer (Ubunt
 | ![The start](https://raw.githubusercontent.com/davdxpx/peanuts-native-builder/main/docs/builder-start.png) | ![A game recognised from its files](https://raw.githubusercontent.com/davdxpx/peanuts-native-builder/main/docs/builder-ready.png) | ![A build with its steps](https://raw.githubusercontent.com/davdxpx/peanuts-native-builder/main/docs/builder-building.png) |
 
 1. Drop your game files on the window (or **Choose files**). Several games go into **Tasks**.
-2. Check what it says about the game, then **Build**. The first build asks before it fetches the kits.
+2. Check what it says about the game, then **Build**. The builder asks once before it fetches the kits.
 3. Copy the pack to your device, or export it. Later, find it again in **Library**.
 
 What came before 1.4 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).

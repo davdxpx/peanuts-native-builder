@@ -1224,8 +1224,22 @@ pub fn speed_words(p: &Progress) -> String {
     format!("{:.0} MB/s{rest}", p.speed / 1_048_576.0)
 }
 
-/// Copy to the phone (Build page and Library): the phone picked, or the only one connected, for its Peanuts Native (the release
-/// app first; without one, the places push-pack.py uses).
+/// The app a copy goes to: the one the PC looks after on the device (`known`); a device the PC does not know yet takes the release
+/// app first, and without one the places push-pack.py uses. None while the device's own app is not on it: nothing goes to another
+/// app before the user picks one.
+pub fn copy_app(apps: &[String], known: Option<&str>) -> Option<String> {
+    match known.filter(|a| !a.is_empty()) {
+        Some(app) => apps.iter().any(|a| a == app).then(|| app.to_string()),
+        None => Some(
+            apps.first()
+                .cloned()
+                .unwrap_or_else(|| control::RELEASE.to_string()),
+        ),
+    }
+}
+
+/// Copy to the phone (Build page and Library): the phone picked, or the only one connected, for the Peanuts Native the PC looks
+/// after on it ([`copy_app`]).
 pub fn to_phone(
     adb: &Adb,
     data: &Path,
@@ -1256,10 +1270,20 @@ pub fn to_phone(
         }
     };
     let apps = control::packages(adb, &phone.serial)?;
-    let package = apps
-        .first()
-        .cloned()
-        .unwrap_or_else(|| control::RELEASE.to_string());
+    // the device the PC knows by this connection (over Wi-Fi it is named by its address: the device says its serial)
+    let records = crate::devices::load(&crate::devices::devices_file(data));
+    let mut known = records.iter().find(|r| s(r, "serial") == phone.serial);
+    if known.is_none()
+        && let Ok(r) = adb.shell(&phone.serial, "getprop ro.serialno", SH)
+    {
+        known = records.iter().find(|k| s(k, "serial") == r.out.trim());
+    }
+    let package = copy_app(&apps, known.map(|r| s(r, "app"))).ok_or_else(|| {
+        Error::Transfer(format!(
+            "The app the PC looks after is not on the {}. Choose its app on the Devices page",
+            phone.name
+        ))
+    })?;
     opts.name = format!("the {}", phone.name);
     copy_game(adb, data, &phone.serial, &package, pack, game, opts)
 }

@@ -35,6 +35,7 @@ Measured on Windows with Qt 6.10.1.
 ## Asking first
 
 - **Nothing is fetched before the user allows it.** The first build asks: "The packer (110 MB) and this game's build kit (300 KB) are fetched from GitHub. Allow kit downloads?" The answer is kept, and Settings › Kits can turn it off again.
+- **The list of games comes first.** Whether a game builds, its versions and the Games page come from the signed game index of the kits release (`kits-index-<version>.tsv`), the rows Peanuts Native's app reads, not from the packer kit, which is not there before the first build. Until the index is on the PC, a game's card says whether it builds is not known yet and offers **Allow kit downloads**, and the Games page asks right there. Once allowed, the index comes at once; the packer and a game's kit come when it is built, or with **Get kit** on the Games page. **Update profiles** refreshes the index and brings the kits on this PC up to the newest; the PC keeps one kit per game.
 - **Everything is shown in one place.** Settings › Kits shows the packer and every build kit on this PC, their size, what's new in each (the kit notes upstream), and **Remove** for kits of games you no longer build. Removing never touches a pack you built.
 - **Offline works.** With kits already on the PC, building needs no network. **Import kits** takes kit files you picked, checked against a signed manifest the same way.
 

@@ -12,8 +12,8 @@ use adb::words;
 use common::*;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 const WIFI: &str = "192.168.1.20:5555";
 const THOR_WIFI: &str =
@@ -26,7 +26,22 @@ fn device(root: &Path, apps: &[(&str, &str)], game: bool, front: &str) -> Shell 
         .iter()
         .map(|(p, v)| (p.to_string(), v.to_string()))
         .collect();
-    let app = FakeApp::new(root, apps.first().map_or(RELEASE, |a| a.0.as_str()));
+    device_with(root, Arc::new(Mutex::new(apps)), game, front)
+}
+
+/// The same with apps that change while it is plugged in (an app being installed again).
+fn device_with(
+    root: &Path,
+    apps: Arc<Mutex<Vec<(String, String)>>>,
+    game: bool,
+    front: &str,
+) -> Shell {
+    let first = apps
+        .lock()
+        .unwrap()
+        .first()
+        .map_or(RELEASE.to_string(), |a| a.0.clone());
+    let app = FakeApp::new(root, &first);
     app.set(|a| {
         a.game = game;
         if !front.is_empty() {
@@ -41,6 +56,7 @@ fn device(root: &Path, apps: &[(&str, &str)], game: bool, front: &str) -> Shell 
                  [ro.build.version.release]: [13]\n[ro.soc.model]: [SM8550]\n[ro.hardware.vulkan]: [adreno]\n"
             ));
         }
+        let apps = apps.lock().unwrap().clone();
         if w.len() >= 3 && w[..3] == ["pm", "list", "packages"] {
             let listed: String = apps.iter().map(|(p, _)| format!("package:{p}\n")).collect();
             return Reply::out(listed + "package:com.other\n");
@@ -372,6 +388,106 @@ fn two_apps_on_one_device() {
     look(&mut hub, &fake.adb()); // plugged in again: the app picked stays
     assert_eq!(one_card(&hub).app, TEST);
     assert_eq!(saved(&data)[0]["app"], json!(TEST));
+}
+
+#[test]
+fn a_known_device_never_switches_apps_by_itself() {
+    let tmp = scratch("lost-app");
+    let data = tmp.join("data");
+    let apps = Arc::new(Mutex::new(vec![
+        (TEST.to_string(), "0.1.11-test".to_string()),
+        (RELEASE.to_string(), "0.1.11".to_string()),
+    ]));
+    let fake = FakeAdb::start(&tmp, THOR, Some(device_with(&tmp, apps.clone(), false, "")));
+    let mut hub = Hub::new(&data, "");
+    look(&mut hub, &fake.adb());
+    hub.choose_app(SERIAL, TEST);
+    hub.take_events();
+    // the test app is being installed again in place: for a moment the package manager does not list it
+    apps.lock().unwrap().retain(|(p, _)| p != TEST);
+    hub.live.clear();
+    look(&mut hub, &fake.adb());
+    let card = one_card(&hub);
+    assert_eq!(
+        (
+            card.app.as_str(),
+            card.state.as_str(),
+            card.line.as_str(),
+            card.app_words.as_str()
+        ),
+        (
+            TEST,
+            "lostapp",
+            "The app the PC looks after is not on this device",
+            "Peanuts Native (test) is not on the device"
+        )
+    );
+    assert!(
+        ready_events(&hub.take_events()).is_empty(),
+        "nothing goes to the release app before the user picks it"
+    );
+    assert_eq!(saved(&data)[0]["app"], json!(TEST));
+    // listed again: its own app, without a question
+    apps.lock()
+        .unwrap()
+        .push((TEST.to_string(), "0.1.11-test".to_string()));
+    hub.live.clear();
+    look(&mut hub, &fake.adb());
+    assert_eq!(
+        (one_card(&hub).app.as_str(), one_card(&hub).state.as_str()),
+        (TEST, "ready")
+    );
+    assert_eq!(
+        ready_events(&hub.take_events()).last().unwrap(),
+        &(SERIAL.into(), SERIAL.into(), TEST.into())
+    );
+    // the user picks the release app: only now
+    apps.lock().unwrap().retain(|(p, _)| p != TEST);
+    hub.live.clear();
+    look(&mut hub, &fake.adb());
+    hub.take_events();
+    hub.choose_app(SERIAL, RELEASE);
+    assert_eq!(
+        (one_card(&hub).app.as_str(), one_card(&hub).state.as_str()),
+        (RELEASE, "ready")
+    );
+}
+
+#[test]
+fn an_install_keeps_the_app_the_device_uses() {
+    let tmp = scratch("install-keeps");
+    let data = tmp.join("data");
+    let fake = FakeAdb::start(
+        &tmp,
+        THOR,
+        Some(device(
+            &tmp,
+            &[(TEST, "0.1.11-test"), (RELEASE, "0.1.11")],
+            false,
+            "",
+        )),
+    );
+    let adb = fake.adb();
+    let mut hub = Hub::new(&data, "");
+    look(&mut hub, &adb);
+    hub.choose_app(SERIAL, TEST);
+    // Update Peanuts Native updated the release app: the device still uses the test app
+    let got = ::devices::setup::refresh(&adb, SERIAL);
+    ::devices::setup::refreshed(&mut hub, SERIAL, SERIAL, got);
+    assert_eq!(one_card(&hub).app, TEST);
+    assert_eq!(saved(&data)[0]["app"], json!(TEST));
+    // a device that had no app takes the one just installed
+    let tmp = scratch("install-first");
+    let data = tmp.join("data");
+    let mut hub = Hub::new(&data, "");
+    {
+        let fake = FakeAdb::start(&tmp, THOR, Some(device(&tmp, &[], false, "")));
+        look(&mut hub, &fake.adb());
+    }
+    assert_eq!(one_card(&hub).state, "noapp");
+    let got = ::devices::setup::refresh(&adb, SERIAL);
+    ::devices::setup::refreshed(&mut hub, SERIAL, SERIAL, got);
+    assert_eq!(one_card(&hub).app, RELEASE);
 }
 
 fn open_app(hub: &mut Hub, adb: &Adb) {

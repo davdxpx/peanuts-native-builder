@@ -932,9 +932,22 @@ pub fn refresh(adb: &Adb, transport: &str) -> Result<devices::Probe> {
 pub fn refreshed(hub: &mut Hub, serial: &str, transport: &str, got: Result<devices::Probe>) {
     let Ok(got) = got else { return };
     let mut probe = got;
-    probe.app = choose_app(&probe.apps, control::RELEASE);
     let Some(mut record) = hub.record(serial).cloned() else {
         return;
+    };
+    // the device keeps its app; only one that had none (or had lost it before) takes the app just installed
+    let stored = s(&record, "app").to_string();
+    let listed = |apps: &[devices::App]| apps.iter().any(|a| a.package == stored);
+    let had = listed(
+        &serde_json::from_value::<Vec<devices::App>>(
+            record.get("apps").cloned().unwrap_or_default(),
+        )
+        .unwrap_or_default(),
+    );
+    probe.app = if stored.is_empty() || !had && !listed(&probe.apps) {
+        choose_app(&probe.apps, control::RELEASE)
+    } else {
+        stored
     };
     record.insert("apps".into(), serde_json::json!(probe.apps));
     record.insert("free".into(), serde_json::json!(probe.free));

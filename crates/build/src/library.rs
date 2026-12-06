@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::game::{Packer, clean_game_folder_name, is_picture, profile_builds, tag_number};
+use crate::game::{Packer, clean_game_folder_name, is_picture, tag_number};
 use crate::path_name;
 
 pub use base::Pack;
@@ -293,7 +293,8 @@ pub fn find_old_packs(output: &str, packer: &Packer) -> Vec<Pack> {
         let number = nups.first().and_then(|n| tag_number(&crate::path_stem(n)));
         let version = number
             .map(|n| {
-                profile_builds(&packer.repo, &app)
+                packer
+                    .builds(&app)
                     .get(&n)
                     .cloned()
                     .unwrap_or_else(|| format!("v{n}"))

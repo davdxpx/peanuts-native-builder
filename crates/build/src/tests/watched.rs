@@ -44,7 +44,11 @@ fn look(
     let read = |paths: &[String]| paths.iter().map(|p| (p.clone(), fake_titles(p))).collect();
     let folders: Vec<String> = folders.iter().map(|f| s(f)).collect();
     let skip: Vec<String> = skip.iter().map(|f| s(f)).collect();
-    watched::look(&folders, &skip, cache, seen, now, &read, &[], root)
+    let packer = crate::game::Packer {
+        repo: root.into(),
+        ..Default::default()
+    };
+    watched::look(&folders, &skip, cache, seen, now, &read, &[], &packer)
 }
 
 #[test]
@@ -248,7 +252,10 @@ impl Bench {
         self.w.read(
             Vec::new(),
             self.records.clone(),
-            self.repo.clone(),
+            crate::game::Packer {
+                repo: self.repo.clone(),
+                ..Default::default()
+            },
             "prod.keys".into(),
         );
         let end = Instant::now() + Duration::from_secs(10);

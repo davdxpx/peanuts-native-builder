@@ -12,6 +12,7 @@ fn packer(repo: &Path) -> Packer {
     Packer {
         python: python(),
         repo: repo.into(),
+        ..Packer::default()
     }
 }
 
@@ -41,6 +42,7 @@ fn build_command_flags() {
     let p = Packer {
         python: "python.exe".into(),
         repo: t.0.clone(),
+        ..Packer::default()
     };
     let cmd = build_command(&p, &args).unwrap();
     assert_eq!(cmd[0], "python.exe");
@@ -80,6 +82,7 @@ fn build_command_direct_nup_uses_out_flag() {
         &Packer {
             python: "python.exe".into(),
             repo: t.0.clone(),
+            ..Packer::default()
         },
         &args,
     )
@@ -256,6 +259,101 @@ fn a_game_from_its_files() {
     assert_eq!(nowhere.describe_game(&both).problem, "several");
 }
 
+/// The head and two rows of a signed kit index as the kits release has them (0.1.11's Tomodachi Life row, cut after its builds),
+/// a game with a version without a word, and rows that are not well formed.
+const INDEX: &str = "# build kit index\tformat 1\tapp 0.1.11
+010051F0207B2000\tTomodachi Life: Living the Dream\t14469\t251def847dfc\t262144 @1.0.4 main=b39fef373fb12154385d012aab3bc99e sdk=651781821e2c2e0b2bdfe905e8676f56\t\tsubmission
+0100000000010000\tSample: Game\t27984\te7245139bf37\t393216 @1.4.1 main=b4;65536 main=82;x @1.0 main=00
+0100000000010000BAD\tCut\t1\t2\t65536 @1.0.1
+0100000000020000\tToo short\t1
+";
+
+#[test]
+fn the_kit_index_names_each_game_and_the_versions_its_kit_builds() {
+    assert_eq!(
+        parse_index(INDEX, "0.1.10"),
+        None,
+        "another version's index"
+    );
+    assert_eq!(
+        parse_index("# build kits\tformat 1\tapp 0.1.11\n", "0.1.11"),
+        None
+    );
+    let games = parse_index(INDEX, "0.1.11").unwrap();
+    assert_eq!(
+        games.keys().collect::<Vec<_>>(),
+        ["0100000000010000", "010051F0207B2000"]
+    );
+    let tomodachi = &games["010051F0207B2000"];
+    assert_eq!(tomodachi.name, "Tomodachi Life: Living the Dream");
+    assert_eq!(
+        tomodachi.builds.iter().collect::<Vec<_>>(),
+        [(&262144, &"1.0.4".to_string())]
+    );
+    // a version without its word is named by its number, a build that is no number is left out
+    assert_eq!(
+        games[ONE]
+            .builds
+            .iter()
+            .map(|(n, v)| (*n, v.as_str()))
+            .collect::<Vec<_>>(),
+        [(393216, "1.4.1"), (65536, "v65536")]
+    );
+}
+
+#[test]
+fn a_release_reads_its_games_from_the_kit_index_and_asks_for_it_first() {
+    let titles = parse_probe(PROBE);
+    let t = Temp::new();
+    // the packer kit's own table says otherwise: in a release the index counts
+    put(
+        &t.0.join("dm/games").join(ONE).join("game.tsv"),
+        b"build\tv1\t0.9\tmain=00\n",
+    );
+    let mut p = packer(&t.0);
+    p.tables = Tables::Index(None);
+    let unknown = p.describe_game(&titles);
+    assert_eq!(
+        unknown.support.support, "kits",
+        "no index yet: not known, not unsupported"
+    );
+    assert_eq!(unknown.version, "v393216");
+    assert!(p.list_games().is_empty());
+    p.tables = Tables::Index(Some(std::sync::Arc::new(
+        parse_index(INDEX, "0.1.11").unwrap(),
+    )));
+    let got = p.describe_game(&titles);
+    assert_eq!(
+        (got.version.as_str(), got.support.support.as_str()),
+        ("1.4.1", "ready")
+    );
+    assert_eq!(p.support(ONE, Some(1)).support, "version");
+    assert_eq!(
+        p.support(&ONE.to_lowercase(), Some(393216)).support,
+        "ready"
+    );
+    assert_eq!(
+        p.support("0100000000030000", Some(0)).support,
+        "profile",
+        "a game the index does not have"
+    );
+    assert_eq!(
+        p.list_games(),
+        [
+            ProfileGame {
+                app: ONE.into(),
+                name: "Sample: Game".into(),
+                versions: "1.4.1, v65536".into()
+            },
+            ProfileGame {
+                app: "010051F0207B2000".into(),
+                name: "Tomodachi Life: Living the Dream".into(),
+                versions: "1.0.4".into()
+            },
+        ]
+    );
+}
+
 #[test]
 fn a_stopped_import_leaves_nothing() {
     let t = Temp::new();
@@ -316,6 +414,7 @@ fn tool_env_isolates_dotnet_and_unbuffers() {
         &Packer {
             python: py,
             repo: repo.clone(),
+            ..Packer::default()
         },
         None,
         [("PATH".to_string(), "C:\\Windows".to_string())],
@@ -365,6 +464,7 @@ fn tool_env_ignores_latest_placeholder_sha() {
         &Packer {
             python: "python".into(),
             repo: t.0.clone(),
+            ..Packer::default()
         },
         None,
         [("PATH".to_string(), String::new())],

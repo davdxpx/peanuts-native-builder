@@ -32,6 +32,7 @@ pub fn packer_in(root: &Path) -> Packer {
     Packer {
         python,
         repo: root.join("upstream"),
+        ..Packer::default()
     }
 }
 

@@ -9,10 +9,11 @@ Push {
     property var choices: []
     property string picked: ""
     property string title: ""
+    property string none: ""   // the words while nothing listed is picked; "" shows the first choice
 
     signal pick(string key)
 
-    text: (choices.find(c => c.key === picked) || choices[0] || { "label": "" }).label
+    text: (choices.find(c => c.key === picked) || none !== "" && { "label": none } || choices[0] || { "label": "" }).label
     Accessible.name: title + ", " + text
     implicitHeight: 38
     implicitWidth: words.implicitWidth + 58

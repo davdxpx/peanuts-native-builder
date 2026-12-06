@@ -265,6 +265,58 @@ fn a_good_kit_is_fetched_checked_placed_listed_and_removed() {
 }
 
 #[test]
+fn the_game_index_is_read_only_while_its_signature_checks_out() {
+    let w = World::new("index", true);
+    assert_eq!(w.kits.index(), None, "nothing fetched yet");
+    w.kits.refresh().unwrap();
+    assert_eq!(
+        w.kits.index().as_deref(),
+        Some(format!("# build kit index\tformat 1\tapp {APP}\n{ID}\tA game\t1\t2\t3\n").as_str())
+    );
+    let kept = w.kits.dir.join(format!("kits-index-{APP}.tsv"));
+    fs::write(
+        &kept,
+        fs::read_to_string(&kept)
+            .unwrap()
+            .replace("A game", "Another game"),
+    )
+    .unwrap();
+    assert_eq!(w.kits.index(), None, "changed on this PC: not signed");
+}
+
+#[test]
+fn a_fixed_kit_replaces_the_old_one_and_update_profiles_fetches_it() {
+    let w = World::new("fixed", true);
+    let old = w.kits.get(ID, &mut go).unwrap();
+    // a fix of the game's kit is published: the old one is no longer named
+    let file = w.publish(&kit(ID, &[(&format!("dm/games/{ID}/fix.tsv"), b"fixed")]));
+    assert_ne!(old.row.file, file);
+    w.kits.refresh().unwrap();
+    assert_eq!(
+        w.kits.list()[0].version,
+        "",
+        "the kit on the PC is not the manifest's"
+    );
+    assert_eq!(w.kits.update().unwrap(), 1);
+    let listed = w.kits.list();
+    assert_eq!(listed.len(), 1, "one kit per game: {listed:?}");
+    assert_eq!(
+        (listed[0].version.as_str(), listed[0].path.clone()),
+        ("1.3.2", w.kits.dir.join(&file))
+    );
+    assert!(!old.path.exists());
+    assert_eq!(w.kits.update().unwrap(), 0, "up to date: nothing fetched");
+}
+
+#[test]
+fn update_profiles_fetches_no_kit_of_a_game_without_one_on_the_pc() {
+    let w = World::new("noupdate", true);
+    w.kits.refresh().unwrap();
+    assert_eq!(w.kits.update().unwrap(), 0);
+    assert!(w.kits.list().is_empty());
+}
+
+#[test]
 fn a_bad_signature_is_refused_and_nothing_is_kept() {
     let w = World::new("badsig", true);
     let other = SigningKey::from_slice(&[9u8; 32]).unwrap();
