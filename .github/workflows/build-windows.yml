@@ -472,9 +472,20 @@ jobs:
           EXTRA_PLATFORM_PLUGINS=$(cd "$QT_ROOT_DIR/plugins/platforms" && ls libqwayland*.so | paste -sd';')
           echo "Wayland plugins: $EXTRA_PLATFORM_PLUGINS"
           export EXTRA_PLATFORM_PLUGINS
-          linuxdeploy-x86_64.AppImage --appdir AppDir --executable AppDir/usr/bin/PeanutsBuilder \
+          # the Wayland plugin's own plugins (window decorations, shells, graphics), whatever the Qt plugin's version deploys:
+          # without the decorations a window on GNOME's Wayland has no title bar; linuxdeploy brings what they link
+          WAYLAND=()
+          for dir in wayland-decoration-client wayland-graphics-integration-client wayland-shell-integration; do
+            mkdir -p AppDir/usr/plugins
+            cp -R "$QT_ROOT_DIR/plugins/$dir" AppDir/usr/plugins/
+            WAYLAND+=(--deploy-deps-only "AppDir/usr/plugins/$dir")
+          done
+          linuxdeploy-x86_64.AppImage --appdir AppDir --executable AppDir/usr/bin/PeanutsBuilder "${WAYLAND[@]}" \
             --desktop-file installer/linux/io.github.davdxpx.PeanutsNativeBuilder.desktop \
             --icon-file build/io.github.davdxpx.PeanutsNativeBuilder.svg --plugin qt --output appimage
+          for dir in wayland-decoration-client wayland-shell-integration; do
+            ls "AppDir/usr/plugins/$dir"/*.so > /dev/null
+          done
           mkdir -p dist
           mv "$IMAGE" dist/
           echo "=== AppDir"
