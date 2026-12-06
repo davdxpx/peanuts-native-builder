@@ -26,7 +26,7 @@ CI never publishes. Every build uploads the artifact `release-<version>`, which 
 |---|---|---|
 | Pull request | yes | kept 7 days |
 | Push to `main` | yes | kept 7 days |
-| Run by hand (`workflow_dispatch`, input `release`, default off) | yes | kept 30 days with `release` on, and the run's summary names the publish command |
+| Run by hand (`workflow_dispatch`, input `release`, default off; input `windows_only`, default off, makes them without the Linux files when the Linux build fails) | yes | kept 30 days with `release` on, and the run's summary names the publish command |
 | Nightly | only when Peanuts Native's latest release is a different version than the one the latest builder release is based on | kept 30 days, summary as above |
 
 The nightly run reads the base of the latest builder release from its `release.json` (below).

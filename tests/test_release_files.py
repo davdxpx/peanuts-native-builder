@@ -45,10 +45,22 @@ class ReleaseFilesTests(unittest.TestCase):
         self.assertEqual(r["linux"], {"files": {LINUX[0]: sha(f, LINUX[0])},
                                       "packer": {"name": LINUX[1], "sha256": sha(f, LINUX[1]), "size": (f / LINUX[1]).stat().st_size}})
 
-    def test_without_the_linux_build_there_is_no_linux_key(self) -> None:
-        r = release_files.info(folder(WINDOWS), "1.4.0", "0.1.12", "abd711af")
+    def test_a_release_without_linux_only_when_asked_for(self) -> None:
+        # without the Linux files and without the run's windows_only input: no release
+        with self.assertRaisesRegex(SystemExit, "--windows-only"):
+            release_files.info(folder(WINDOWS), "1.4.0", "0.1.12", "abd711af")
+        r = release_files.info(folder(WINDOWS), "1.4.0", "0.1.12", "abd711af", windows_only=True)
         self.assertNotIn("linux", r)
         self.assertNotIn("peanuts_apk", r)
+        # asked for, but the Linux build made its files after all: they go in
+        self.assertIn("linux", release_files.info(folder(WINDOWS + LINUX), "1.4.0", "0.1.12", "abd711af", windows_only=True))
+        # the command line, as release-files runs it
+        f = folder(WINDOWS)
+        with self.assertRaises(SystemExit):
+            release_files.main([str(f), "--builder", "1.4.0", "--peanuts", "0.1.12", "--upstream", "abd711af", "--commit", "c" * 40])
+        release_files.main([str(f), "--builder", "1.4.0", "--peanuts", "0.1.12", "--upstream", "abd711af", "--commit", "c" * 40,
+                            "--windows-only"])
+        self.assertNotIn("linux", json.loads((f / "release.json").read_text(encoding="utf-8")))
         with self.assertRaises(SystemExit):
             release_files.info(folder(WINDOWS + LINUX[:1]), "1.4.0", "0.1.12", "abd711af")
         with self.assertRaises(SystemExit):
@@ -66,7 +78,7 @@ class ReleaseFilesTests(unittest.TestCase):
         self.assertNotIn("{", real.split("```")[0])
 
     def test_the_notes_say_whether_the_files_are_signed(self) -> None:
-        r = release_files.info(folder(WINDOWS), "1.4.0", "0.1.12", "abd711af")
+        r = release_files.info(folder(WINDOWS + LINUX), "1.4.0", "0.1.12", "abd711af")
         self.assertTrue(release_files.notes("{signing}", r).startswith("The files are not signed."))
         signed = release_files.notes("{signing}", r, True, "owner/repo")
         self.assertIn("SignPath Foundation", signed)

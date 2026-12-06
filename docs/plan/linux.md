@@ -113,6 +113,7 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
 
 - **CI** builds the AppImage and the Linux packer kit on Ubuntu 22.04 in a job `build-linux`, beside `build-windows`. It checks the kit as the Windows kit is checked (the packer's own self-checks, the importer, the two modules, the Oodle worker), then starts the AppImage under Xvfb and keeps a screenshot. The Rust tests run on Windows and Linux as before.
 - **The release artifact** `release-<version>` gains the AppImage and the Linux packer kit. `release.json` gains `linux`, the release notes a Linux row with the AppImage's SHA-256, and `publish_release.py` checks the Linux files against `release.json` like the Windows ones, and that `packers-linux-x86_64.json` is signed, before it signs `release.json` and publishes them.
+- **A Windows release never waits on Linux CI.** The release files are made from both builds. When the Linux build fails, a run started by hand with the input `windows_only` still makes them, from the Windows files alone, and its summary says so; the release then has no `linux` key, and Linux builders see no update. Without that input a failed Linux build gives no release files.
 
 ## Not in this change
 

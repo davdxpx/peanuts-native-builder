@@ -10,6 +10,10 @@ on:
         description: Build the files of a release (published from the owner's account with .github/scripts/publish_release.py)
         type: boolean
         default: false
+      windows_only:
+        description: Make the release files even if build-linux fails (a Windows hotfix); the release then has no Linux files and Linux builders see no update
+        type: boolean
+        default: false
   schedule:
     - cron: '0 3 * * *'
 
@@ -512,6 +516,8 @@ jobs:
     needs: check-upstream
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-22.04
+    # asked for a Windows-only release, a failed Linux build does not fail the run, so publish_release.py takes it
+    continue-on-error: ${{ inputs.windows_only == true }}
     env:
       IMAGE: PeanutsBuilder-Linux-x86_64-${{ needs.check-upstream.outputs.builder_version }}.AppImage
       KIT: packer-${{ needs.check-upstream.outputs.upstream_sha }}-linux-x86_64.zip
@@ -701,10 +707,14 @@ jobs:
           retention-days: 3
 
   release-files:
-    # release.json, the notes and the artifact publish_release.py takes, from both builds. Both or nothing: a builder release is a
-    # deliberate act, so a failed Linux build stops it too (packer kits, by contrast, are published per system: publish_packer.py)
+    # release.json, the notes and the artifact publish_release.py takes, from both builds: Windows and Linux together. Only a run
+    # asked for it (the input windows_only) makes them from the Windows files alone when the Linux build failed, a hotfix that
+    # never waits on Linux CI; the run's summary says so, and Linux builders see no update (packer kits, by contrast, are
+    # published per system: publish_packer.py)
     needs: [check-upstream, build-windows, build-linux]
-    if: needs.check-upstream.outputs.should_build == 'true'
+    if: >-
+      always() && needs.check-upstream.outputs.should_build == 'true' && needs.build-windows.result == 'success'
+      && (needs.build-linux.result == 'success' || inputs.windows_only == true)
     runs-on: ubuntu-latest
     env:
       # the switch build-windows signs by (docs/specs/signing.md): the release text says whether the files are signed
@@ -717,7 +727,11 @@ jobs:
           name: windows-files
           path: dist
 
-      - uses: actions/download-artifact@v4
+      - name: The Linux files
+        id: linux
+        uses: actions/download-artifact@v4
+        # missing only when the Linux build failed in a run asked for a Windows-only release
+        continue-on-error: ${{ inputs.windows_only == true }}
         with:
           name: linux-files
           path: dist
@@ -734,6 +748,11 @@ jobs:
           if [ "${{ needs.check-upstream.outputs.release }}" = "true" ]; then args+=(--release); fi
           if [ "$SIGN" = "true" ]; then args+=(--signed --repo "${{ github.repository }}"); fi
           if [ -n "$APK_SHA" ]; then args+=(--apk "$APK_NAME" "$APK_TAG" "$APK_SHA"); fi
+          if [ "${{ steps.linux.outcome }}" != "success" ]; then
+            args+=(--windows-only)
+            echo "::warning::The Linux build failed: these release files are for Windows only, as this run's input windows_only asked. Linux builders see no update."
+            echo "**Windows only:** the Linux build failed, so these release files carry no Linux files (input windows_only). Linux builders see no update until a release with them." >> "$GITHUB_STEP_SUMMARY"
+          fi
           python3 .github/scripts/release_files.py "${args[@]}"
           cat dist/release-meta.json
           # what publish_release.py checks before it publishes

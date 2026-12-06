@@ -31,8 +31,11 @@ def kit(path: Path) -> dict:
     return {"name": path.name, "sha256": sha256(path), "size": path.stat().st_size}
 
 
-def info(folder: Path, builder: str, peanuts: str, upstream: str, apk: tuple[str, str, str] | None = None) -> dict:
-    """release.json: the Windows keys in the order the Windows build wrote them, then `linux` when the AppImage is there."""
+def info(folder: Path, builder: str, peanuts: str, upstream: str, apk: tuple[str, str, str] | None = None,
+         windows_only: bool = False) -> dict:
+    """release.json: the Windows keys in the order the Windows build wrote them, then `linux` with the AppImage. A release without
+    the Linux files is made only when asked for (`windows_only`, a hotfix while the Linux build is broken): Linux builders then
+    see no update."""
     windows = [f"PeanutsBuilder-Windows-Portable-{builder}.zip", f"PeanutsBuilder-Setup-{builder}.exe"]
     missing = [n for n in [*windows, f"packer-{upstream}.zip"] if not (folder / n).is_file()]
     if missing:
@@ -45,6 +48,8 @@ def info(folder: Path, builder: str, peanuts: str, upstream: str, apk: tuple[str
     image, linux_kit = folder / f"PeanutsBuilder-Linux-x86_64-{builder}.AppImage", folder / f"packer-{upstream}-linux-x86_64.zip"
     if image.is_file() != linux_kit.is_file():
         raise SystemExit("the AppImage and the Linux packer kit come together")
+    if not image.is_file() and not windows_only:
+        raise SystemExit(f"the Linux files are not in {folder}: a release without them needs --windows-only")
     if image.is_file():
         out["linux"] = {"files": {image.name: sha256(image)}, "packer": kit(linux_kit)}
     return out
@@ -78,11 +83,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--commit", required=True)
     ap.add_argument("--release", action="store_true")
     ap.add_argument("--signed", action="store_true", help="the Windows files carry a code signature (CODE_SIGNING)")
+    ap.add_argument("--windows-only", action="store_true", help="a release without the Linux files, asked for by the run's input")
     ap.add_argument("--repo", default="davdxpx/peanuts-native-builder")
     ap.add_argument("--apk", nargs=3, metavar=("NAME", "TAG", "SHA256"))
     ap.add_argument("--notes", type=Path, default=Path(__file__).resolve().parents[1] / "release-notes.md")
     a = ap.parse_args(argv)
-    release = info(a.folder, a.builder, a.peanuts, a.upstream, tuple(a.apk) if a.apk else None)
+    release = info(a.folder, a.builder, a.peanuts, a.upstream, tuple(a.apk) if a.apk else None, a.windows_only)
     write = lambda name, text: (a.folder / name).write_bytes(text.encode("utf-8"))
     # self-update reads release.json; keep its shape (docs/specs/versioning.md)
     write("release.json", json.dumps(release, indent=2) + "\n")
