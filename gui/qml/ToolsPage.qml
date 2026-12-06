@@ -6,7 +6,8 @@ AppPage {
     id: page
 
     readonly property var tools: backend.tools
-    readonly property var broken: tools.rows.filter(r => !r.ok && r.name !== "Phone connection (adb)")
+    // a packer kit not fetched yet (later) is no fault: it comes before the first build
+    readonly property var broken: tools.rows.filter(r => !r.ok && !r.later && r.name !== "Phone connection (adb)")
 
     signal libraryWanted()
 
@@ -24,7 +25,7 @@ AppPage {
                 style: "heading"
                 text: page.tools.state !== "done" ? "Checking the tools" : page.broken.length === 0 ? "Everything is in place" : page.broken.length === 1 ? "One tool needs attention" : page.broken.length + " tools need attention"
             }
-            Words { style: "small"; text: "Everything comes with the builder. Nothing has to be installed." }
+            Words { style: "small"; text: "Everything comes with the builder or as a kit it fetches. Nothing has to be installed." }
         }
         Push {
             id: again
@@ -54,7 +55,7 @@ AppPage {
                 required property var modelData
                 width: parent.width
                 height: Math.max(56, words.implicitHeight + 16)
-                Mark { id: mark; x: 14; size: 26; anchors.verticalCenter: parent.verticalCenter; state_: modelData.ok ? "done" : modelData.name === "Phone connection (adb)" ? "warn" : "bad" }
+                Mark { id: mark; x: 14; size: 26; anchors.verticalCenter: parent.verticalCenter; state_: modelData.ok ? "done" : modelData.later ? "next" : modelData.name === "Phone connection (adb)" ? "warn" : "bad" }
                 Column {
                     id: words
                     anchors.left: mark.right
