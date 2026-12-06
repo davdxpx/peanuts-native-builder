@@ -1,7 +1,7 @@
 <!-- Developed by @davdxpx -->
 # 1.3: a small builder in Rust, with kits
 
-**What the user gains:** the download shrinks from about 245 MB to about 32 MB. The builder starts at once, and it fetches only what the games you build need: the packer once, then each game's build kit when you build that game. Everything 1.2 does stays: the look, the devices, the saves, the tasks, the reports and the watched folders.
+**What the user gains:** the download shrinks from about 245 MB to about 34 MB. The builder starts at once, and it fetches only what the games you build need: the packer once, then each game's build kit when you build that game. Everything 1.2 does stays: the look, the devices, the saves, the tasks, the reports and the watched folders.
 
 Part of 1.3, as several pull requests in the order below. The app needs nothing new.
 
@@ -20,15 +20,15 @@ The window stays the Qt Quick window of 1.2 (`gui/qml`), driven by a Rust progra
 
 | File | Size | What it holds |
 |---|---|---|
-| `PeanutsBuilder-Windows-Portable-<version>.zip` | 32 MB | the program (6 MB), the Qt runtime and the QML modules of its window, adb, the importer, the Visual C++ runtime (81 MB unpacked) |
-| `PeanutsBuilder-Setup-<version>.exe` | 28 MB | the same, as a setup |
+| `PeanutsBuilder-Windows-Portable-<version>.zip` | 34 MB | the program (9 MB), the Qt runtime and the QML modules of its window, adb, the importer, the Visual C++ runtime (84 MB unpacked) |
+| `PeanutsBuilder-Setup-<version>.exe` | 29 MB | the same, as a setup |
 | `packer-<upstream commit>.zip` | 108 MB, once | the packer kit: Python, .NET, upstream's tools, no game tables |
 
 Measured on Windows with Qt 6.10.1.
 
 ## What is downloaded
 
-- **The builder:** one Rust program, the Qt runtime of its window (deployed with `windeployqt`, only the QML modules `gui/qml` imports), adb and the importer, `PeanutsBuilder-Setup-<version>.exe` or `PeanutsBuilder-Windows-Portable-<version>.zip`, about 32 MB. It reads game files, lists devices, keeps the library, saves and tasks, and talks to devices on its own.
+- **The builder:** one Rust program, the Qt runtime of its window (deployed with `windeployqt`, only the QML modules `gui/qml` imports), adb and the importer, `PeanutsBuilder-Setup-<version>.exe` or `PeanutsBuilder-Windows-Portable-<version>.zip`, about 34 MB. It reads game files, lists devices, keeps the library, saves and tasks, and talks to devices on its own.
 - **The packer kit:** Python, .NET, the importer and upstream's tools and scripts without `dm/games`. A builder release names the one it starts from in `release.json` (`packer`). Each Peanuts Native release also gets its packer kit on this repository's `packer` release, listed in `packers.json`. Before a build the builder takes the newest one it can drive whose build kits are signed, so new games arrive without a builder update ([../specs/versioning.md](../specs/versioning.md#new-games-without-a-builder-update)). The download is about 110 MB, once for each Peanuts Native release you build with.
 - **Build kits:** the per-game tables, exactly as Peanuts Native's app gets them (`peanuts/docs/BUILD-KITS.md` upstream). They come from the signed `kits` release of `igawa6/peanuts-native`, a few hundred KB each. A kit is taken only when its SHA-256 is the one a manifest names whose signature checks out with the key in `peanuts/kits/signing-key.pub`. It is put where the packer reads `dm/games/<title ID>/`, before the build of that game.
 

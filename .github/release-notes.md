@@ -15,7 +15,7 @@ The files are not signed. If Windows says "Windows protected your PC", choose **
 
 ## New in 1.3
 
-- **A download of 32 MB instead of 245 MB.** The builder is now one Rust program with the same window. Python, the packer and the tables of all 223 games are no longer part of it.
+- **A download of 34 MB instead of 245 MB.** The builder is now one Rust program with the same window. Python, the packer and the tables of all 223 games are no longer part of it.
 - **Kits, fetched when needed.** Before the first build the builder asks once, then fetches the packer kit (about 110 MB) and, for each game you build, its build kit of a few hundred KB, checked against upstream's signature. **Settings › Kits** shows what is on the PC and removes what you no longer build. With kits on the PC, building works offline, and **Import kits** takes kit files you brought.
 - **Faster start.** The window is there at once: no Python to load first.
 - **Coming from 1.2.** The update installs by itself as before. Your library, devices, saves, tasks and settings stay as they are, and the files of the Python builder are removed at the first start.
