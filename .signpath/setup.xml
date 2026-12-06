@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Developed by @davdxpx -->
 <!-- SignPath artifact configuration "setup" (docs/specs/signing.md): the second signing request of a release run, the setup,
-     built with the program and the uninstaller signed by the first. -->
+     built with the program and the uninstaller signed by the first. Inno Setup writes the setup's and the uninstaller's
+     product name and version padded with spaces ("Peanuts Native Builder   ..."), so they carry no exact-match restriction
+     here; the CI check prints both. -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <parameters>
     <parameter name="version" required="true" />
   </parameters>
   <zip-file>
-    <pe-file path="setup.exe" product-name="Peanuts Native Builder" product-version="${version}">
+    <pe-file path="setup.exe">
       <authenticode-sign />
     </pe-file>
   </zip-file>
