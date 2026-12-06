@@ -1092,3 +1092,63 @@ fn a_copy_not_started_from_its_appimage_says_to_download_by_hand() {
     assert!(w.fake.downloads.lock().unwrap().is_empty());
     assert_eq!(*w.left.lock().unwrap(), 0);
 }
+
+#[test]
+fn appimage_set_on_windows_does_not_change_the_kind() {
+    let root = scratch("kind-windows-appimage");
+    put(&root.join("PeanutsBuilder.exe"));
+    let image = root.join("PeanutsBuilder.AppImage");
+    assert_eq!(copy_kind_in(&root, Some(&image), false), Kind::Portable);
+    put(&root.join("unins000.exe"));
+    assert_eq!(copy_kind_in(&root, Some(&image), false), Kind::Installed);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_windows_only_release_is_no_update_for_linux() {
+    // a hotfix for Windows: its release.json has no `linux`
+    let release = Arc::new(Mutex::new(good().to_string().into_bytes()));
+    let url = format!("{}/release.json", serve(release));
+    assert_eq!(fetch_release_for(&url, true), Err(Error::Words(NEWEST)));
+    assert_eq!(fetch_release_for(&url, false).unwrap().builder, "1.0.1");
+
+    let w = Window::new("ui-no-linux");
+    w.fake.fetch.lock().unwrap().push(Err(Error::Words(NEWEST)));
+    let up = w.updates();
+    up.check();
+    assert_eq!(
+        (up.state().as_str(), up.message().as_str(), up.shown()),
+        ("latest", NEWEST, false)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_appimage_keeps_its_link() {
+    let dir = scratch("appimage-link");
+    let (download, real, link) = (
+        dir.join("update/new"),
+        dir.join("apps/PeanutsBuilder-1.4.0.AppImage"),
+        dir.join("bin/peanuts-builder"),
+    );
+    put(&download);
+    fs::write(&download, b"new").unwrap();
+    put(&real);
+    fs::write(&real, b"old").unwrap();
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    replace_appimage(&download, &link).unwrap();
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), real);
+    assert_eq!(fs::read(&real).unwrap(), b"new");
+    assert!(
+        !dir.join("bin/peanuts-builder.new").exists()
+            && !dir.join("apps/PeanutsBuilder-1.4.0.AppImage.new").exists()
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -154,6 +154,12 @@ fn agent() -> ureq::Agent {
 
 /// The newest release's `release.json` at `url` ([`LATEST`]).
 pub fn fetch_release(url: &str) -> Result<Release, Error> {
+    fetch_release_for(url, crate::LINUX)
+}
+
+/// [`fetch_release`] for the Windows builder or the Linux one. On Linux a release that carries only the Windows files (a hotfix
+/// for Windows) is no update: [`NEWEST`], not [`UNREADABLE`].
+pub fn fetch_release_for(url: &str, linux: bool) -> Result<Release, Error> {
     let raw = get(url).map_err(|e| {
         Error::Words(match e {
             GetError::NotFound => NOT_FOUND,
@@ -161,7 +167,12 @@ pub fn fetch_release(url: &str) -> Result<Release, Error> {
             GetError::Offline => OFFLINE,
         })
     })?;
-    parse_release(&raw[..raw.len().min(65536)]).ok_or(Error::Words(UNREADABLE))
+    let raw = &raw[..raw.len().min(65536)];
+    match parse_release_for(raw, linux) {
+        Some(r) => Ok(r),
+        None if linux && parse_release_for(raw, false).is_some() => Err(Error::Words(NEWEST)),
+        None => Err(Error::Words(UNREADABLE)),
+    }
 }
 
 /// Why [`get`] brought nothing.
@@ -214,7 +225,8 @@ pub fn copy_kind(root: &Path) -> Kind {
 /// [`copy_kind`] with the AppImage this builder runs from given, on Linux or not.
 pub fn copy_kind_in(root: &Path, appimage: Option<&Path>, linux: bool) -> Kind {
     match (appimage, linux) {
-        (Some(_), _) => Kind::AppImage,
+        // APPIMAGE means something only on Linux: on Windows the kind stays the folder's
+        (Some(_), true) => Kind::AppImage,
         (None, true) => Kind::ByHand,
         _ if root.join("unins000.exe").is_file() && root.join("PeanutsBuilder.exe").is_file() => {
             Kind::Installed
@@ -426,10 +438,12 @@ pub fn start_installer(setup: &Path) -> io::Result<()> {
 /// Puts the downloaded AppImage `new` in place of `appimage`: written beside it as `<name>.new`, made executable and renamed over
 /// it. The running builder keeps its old file open until it closes. When the folder cannot be written nothing is changed.
 pub fn replace_appimage(new: &Path, appimage: &Path) -> Result<(), Error> {
-    let next = with_suffix(appimage, ".new");
+    // the file itself, so a symbolic link to it keeps pointing at the updated AppImage
+    let target = fs::canonicalize(appimage).unwrap_or_else(|_| appimage.to_path_buf());
+    let next = with_suffix(&target, ".new");
     let done = fs::copy(new, &next)
         .and_then(|_| executable(&next))
-        .and_then(|()| fs::rename(&next, appimage));
+        .and_then(|()| fs::rename(&next, &target));
     if done.is_err() {
         let _ = fs::remove_file(&next);
         return Err(Error::Words(NOT_WRITABLE));
@@ -823,7 +837,7 @@ impl Updates {
                     me.lock().release = Some(r);
                     me.set("ready", "");
                 }
-                Ok(_) => me.set("latest", NEWEST),
+                Ok(_) | Err(Error::Words(NEWEST)) => me.set("latest", NEWEST),
                 Err(e) => me.set("", &if quiet { String::new() } else { e.to_string() }),
             }
         }));
