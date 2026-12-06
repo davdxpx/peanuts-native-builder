@@ -401,12 +401,24 @@ fn the_portable_swap() {
     }
     let script = dir.join("update_swap.ps1");
     fs::write(&script, SWAP).unwrap();
+    // the closing builder and the swap it starts both work in the program folder, as when Explorer or 1.2's launcher started it
     let mut closing = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 800"])
+        .current_dir(&root)
         .spawn()
         .unwrap();
     let cmd = swap_command(&root, &new, closing.id(), &script);
-    assert_eq!(run_hidden(&cmd).unwrap(), 0);
+    let swapped = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .current_dir(&root)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(swapped, Some(0));
     closing.wait().unwrap();
     assert_eq!(
         fs::read_to_string(root.join("qml/file.txt")).unwrap(),
