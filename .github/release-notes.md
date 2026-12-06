@@ -82,7 +82,7 @@ The look of Peanuts Native, the game shown before the build and the step-by-step
 2. Check what it says about the game, then **Build**.
 3. Copy the pack to the phone, or export it. Later, find it again in **Library**.
 
-Built from [igawa6/peanuts-native@{sha}](https://github.com/igawa6/peanuts-native/commit/{sha}) (`dev`).
+Built from [igawa6/peanuts-native@{sha}](https://github.com/igawa6/peanuts-native/commit/{sha}), the Peanuts Native {version} release.
 
 SHA-256:
 

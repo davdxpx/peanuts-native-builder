@@ -88,6 +88,7 @@ jobs:
       should_build: ${{ steps.check.outputs.should_build }}
       release: ${{ steps.check.outputs.release }}
       upstream_sha: ${{ steps.check.outputs.upstream_sha }}
+      app_tag: ${{ steps.check.outputs.app_tag }}
       app_version: ${{ steps.check.outputs.app_version }}
       builder_version: ${{ steps.check.outputs.builder_version }}
       apk_name: ${{ steps.check.outputs.apk_name }}
@@ -105,9 +106,11 @@ jobs:
           WANT_RELEASE: ${{ inputs.release }}
         run: |
           set -euo pipefail
-          SHA=$(gh api repos/igawa6/peanuts-native/commits/dev --jq '.sha[:8]')
           APP_TAG=$(gh api repos/igawa6/peanuts-native/releases/latest --jq '.tag_name')
           APP_VER=$(echo "$APP_TAG" | sed -E 's/^v//; s/-.*//')
+          # the packer and the importer come from that release: the app players have, and the one its build kits are signed for
+          SHA=$(gh api "repos/igawa6/peanuts-native/commits/${APP_TAG}" --jq '.sha[:8]')
+          echo "app_tag=${APP_TAG}" >> "$GITHUB_OUTPUT"
           BUILDER=$(gh release list --repo "${{ github.repository }}" --limit 1000 --json tagName --jq '.[].tagName' | python3 .github/scripts/release_version.py VERSION)
           echo "upstream_sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
@@ -156,11 +159,11 @@ jobs:
       - name: Checkout builder repo
         uses: actions/checkout@v4
 
-      - name: Checkout upstream peanuts-native (dev)
+      - name: Checkout upstream peanuts-native at its latest release
         uses: actions/checkout@v4
         with:
           repository: igawa6/peanuts-native
-          ref: dev
+          ref: ${{ needs.check-upstream.outputs.app_tag }}
           path: upstream
 
       - name: Setup MSYS2 UCRT64 toolchain
@@ -289,7 +292,7 @@ jobs:
           }
           @{
             repo = "igawa6/peanuts-native"
-            branch = "dev"
+            branch = "${{ needs.check-upstream.outputs.app_tag }}"
             sha = "${{ needs.check-upstream.outputs.upstream_sha }}"
           } | ConvertTo-Json | Set-Content -Encoding UTF8 dist\packer\upstream\.builder_upstream.json
 
