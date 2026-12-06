@@ -208,44 +208,44 @@ jobs:
           path: dist/packer-${{ needs.check.outputs.commit }}-linux-x86_64.zip
           retention-days: 7
 
-  publish:
-    needs: [check, build, build-linux]
-    # a kit that was built is published even when the other system's was not wanted; a failed build publishes nothing
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && (needs.check.outputs.windows == 'true' || needs.check.outputs.linux == 'true') }}
+  publish-windows:
+    needs: [check, build]
+    # each listing on its own: a Linux kit that fails to build never holds back the Windows kit, so Windows players still get
+    # new games
+    if: needs.check.outputs.windows == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
-    # the one job that writes: each kit, then its listing naming it, on the `packer` release only
+    # writes only the `packer` release: the kit, then packers.json naming it
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        if: needs.check.outputs.windows == 'true'
         with:
           name: packer-kit
-      - uses: actions/download-artifact@v4
-        if: needs.check.outputs.linux == 'true'
-        with:
-          name: packer-kit-linux
-      - name: Add the kits to the packer release
+      - name: Add the Windows kit and packers.json
         env:
           GH_TOKEN: ${{ github.token }}
-          WINDOWS: ${{ needs.check.outputs.windows }}
-          LINUX: ${{ needs.check.outputs.linux }}
         run: |
-          set -euo pipefail
-          C="${{ needs.check.outputs.commit }}"
-          if ! gh release view packer --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release create packer --repo "${{ github.repository }}" --prerelease --title "Packer kits" \
-              --notes "The packer kit of each Peanuts Native release, fetched by the builder (packers.json lists the Windows kits, packers-linux-x86_64.json the Linux kits). Not a builder release."
-          fi
-          add() {
-            LIST=$1; KIT=$2
-            gh release download packer --repo "${{ github.repository }}" --pattern "$LIST" --output "$LIST" 2>/dev/null || true
-            python3 .github/scripts/packer_kit.py add "$LIST" "$KIT" "${{ needs.check.outputs.version }}" "$C"
-            # the kit first: a listing never names a file that is not there
-            gh release upload packer --repo "${{ github.repository }}" "$KIT"
-            gh release upload packer --repo "${{ github.repository }}" "$LIST" --clobber
-            cat "$LIST"
-          }
-          if [ "$WINDOWS" = true ]; then add packers.json "packer-$C.zip"; fi
-          if [ "$LINUX" = true ]; then add packers-linux-x86_64.json "packer-$C-linux-x86_64.zip"; fi
+          bash .github/scripts/publish_packer_kit.sh packers.json "packer-${{ needs.check.outputs.commit }}.zip" \
+            "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.commit }}"
+
+  publish-linux:
+    # after publish-windows, whatever came of it, so the two never create the `packer` release at the same time; a Windows kit
+    # that failed never holds back the Linux one either
+    needs: [check, build-linux, publish-windows]
+    if: always() && needs.check.outputs.linux == 'true' && needs.build-linux.result == 'success'
+    runs-on: ubuntu-latest
+    # writes only the `packer` release: the kit, then packers-linux-x86_64.json naming it
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packer-kit-linux
+      - name: Add the Linux kit and packers-linux-x86_64.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/publish_packer_kit.sh packers-linux-x86_64.json "packer-${{ needs.check.outputs.commit }}-linux-x86_64.zip" \
+            "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.commit }}"

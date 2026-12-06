@@ -30,7 +30,11 @@ if ldd "$KIT/tools/nximport_cli" | grep -q "libz\."; then
 fi
 
 echo "=== Python 3.14 and .NET (upstream's android/environment.yml)"
-curl -fsSL --retry 3 -o "$WORK/micromamba" https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-linux-64
+# a fixed micromamba, checked: a new one cannot change or break a kit by itself
+MICROMAMBA=2.10.0-0
+MICROMAMBA_SHA256=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd
+curl -fsSL --retry 3 -o "$WORK/micromamba" "https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA/micromamba-linux-64"
+echo "$MICROMAMBA_SHA256  $WORK/micromamba" | sha256sum -c -
 chmod +x "$WORK/micromamba"
 MAMBA_ROOT_PREFIX="$WORK/mamba" "$WORK/micromamba" create -y -q -p "$KIT/env" -f "$UP/android/environment.yml"
 PY="$KIT/env/bin/python3"
