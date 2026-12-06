@@ -484,15 +484,6 @@ int draw_pictures(const QString& folder)
         return 1;
     drain(*w.backend);
     QDir().mkpath(folder);
-    {
-        QElapsedTimer t;
-        t.start();
-        while (t.elapsed() < 2000)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        const QVariant message = w.backend->property("profiles").toMap().value(QStringLiteral("message"));
-        qInfo() << "pictures: profiles.message" << message << message.isNull() << message.toString().isNull()
-                << w.backend->property("profiles").toMap().keys();
-    }
     auto settle = [](int ms) {
         QElapsedTimer t;
         t.start();

@@ -81,16 +81,30 @@ pub fn qv(v: &Value) -> QVariant {
 
 /// What the QML hands back, as JSON: the reverse of `qv`.
 pub fn from_qvariant(v: &QVariant) -> Value {
-    if let Some(m) = v.value::<QMap_QString_QVariant>() {
-        return Value::Object(from_qmap(&m));
+    // by Qt's own type: asking can_convert would read a QString as a list, and a number as a string
+    match v.type_name() {
+        "QVariantMap" => v
+            .value::<QMap_QString_QVariant>()
+            .map(|m| Value::Object(from_qmap(&m)))
+            .unwrap_or(Value::Null),
+        "QVariantList" => v
+            .value::<QList_QVariant>()
+            .map(|l| Value::Array(l.iter().map(from_qvariant).collect()))
+            .unwrap_or(Value::Null),
+        "QString" => v
+            .value::<QString>()
+            .map(|s| Value::String(s.to_string()))
+            .unwrap_or(Value::Null),
+        "bool" => v.value::<bool>().map(Value::Bool).unwrap_or(Value::Null),
+        "int" | "qlonglong" | "long long" | "uint" | "qulonglong" => {
+            v.value::<i64>().map(Value::from).unwrap_or(Value::Null)
+        }
+        "double" | "float" => v.value::<f64>().map(Value::from).unwrap_or(Value::Null),
+        _ => v
+            .value::<QString>()
+            .map(|s| Value::String(s.to_string()))
+            .unwrap_or(Value::Null),
     }
-    if let Some(l) = v.value::<QList_QVariant>() {
-        return Value::Array(l.iter().map(from_qvariant).collect());
-    }
-    // shortcut: numbers and booleans the QML hands back come as their text; what it hands back today is paths and words
-    v.value::<QString>()
-        .map(|s| Value::String(s.to_string()))
-        .unwrap_or(Value::Null)
 }
 
 pub fn from_qmap(m: &QMap_QString_QVariant) -> Map<String, Value> {
@@ -1100,13 +1114,10 @@ fn load_profiles() {
         let (games, sha) = (packer.list_games(), packer.profile_sha());
         let _ = qt.queue(move |_| {
             if let Some(mut b) = backend() {
-                let mut profiles = crate::window::from_qmap(&b.profiles().clone());
-                profiles.insert(
-                    "games".into(),
-                    serde_json::to_value(&games).unwrap_or_default(),
-                );
-                profiles.insert("sha".into(), Value::String(sha));
-                b.as_mut().set_profiles(qmap(&profiles));
+                // shortcut: the profiles' update (state, message) comes with the build kits; until then nothing updates them
+                let profiles =
+                    serde_json::json!({ "state": "", "message": "", "sha": sha, "games": games });
+                b.as_mut().set_profiles(obj(profiles));
             }
         });
     });
