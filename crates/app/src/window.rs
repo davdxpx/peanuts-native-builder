@@ -294,8 +294,23 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
         .set_devices(obj(serde_json::json!({ "state": "", "list": [] })));
     b.as_mut()
         .set_progress(obj(serde_json::json!({ "elapsed": "0:00" })));
-    if let Some(u) = object!(updates) {
-        u.set_progress(obj(serde_json::json!({ "fraction": 0.0, "words": "" })));
+    if let Some(mut u) = object!(updates) {
+        u.as_mut()
+            .set_progress(obj(serde_json::json!({ "fraction": 0.0, "words": "" })));
+        let saved = update_state();
+        u.as_mut().rust_mut().on_start = saved
+            .get("onStart")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        u.as_mut().on_start_changed();
+        let last = last_words(
+            saved
+                .get("last")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            chrono::Local::now().naive_local(),
+        );
+        u.as_mut().set_last(qs(&last));
     }
     show_watched();
     show_prefs(b.as_mut());
@@ -1073,11 +1088,46 @@ impl Default for UpdatesRust {
     }
 }
 
+/// 1.2's self-update keeps its own file, `<data dir>/update/state.json`: onStart (on by default), last, skipped.
+fn update_state_file() -> PathBuf {
+    base::data_dir().join("update").join("state.json")
+}
+
+fn update_state() -> Map<String, Value> {
+    match base::read_json::<Value>(&update_state_file()) {
+        Some(Ok(Value::Object(m))) => m,
+        _ => Map::new(),
+    }
+}
+
+/// When the builder last looked, in 1.2's words.
+fn last_words(last: &str, now: chrono::NaiveDateTime) -> String {
+    let Ok(when) =
+        chrono::NaiveDateTime::parse_from_str(last.get(..19).unwrap_or(last), "%Y-%m-%dT%H:%M:%S")
+    else {
+        return "Not looked yet".into();
+    };
+    let day = if when.date() == now.date() {
+        "today".to_string()
+    } else {
+        when.format("%d %b %Y").to_string()
+    };
+    format!("Last looked {day} at {}", when.format("%H:%M"))
+}
+
 impl Updates {
     pub fn check(self: Pin<&mut Self>) {}
     pub fn set_on_start(mut self: Pin<&mut Self>, on: bool) {
         self.as_mut().rust_mut().on_start = on;
         self.on_start_changed();
+        // kept where 1.2 keeps it, with what else is in the file
+        let mut saved = update_state();
+        saved.insert("onStart".into(), Value::Bool(on));
+        let file = update_state_file();
+        if let Some(folder) = file.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = base::write_json(&file, &saved, 2);
     }
     pub fn dismiss(self: Pin<&mut Self>) {}
     pub fn whats_new(self: Pin<&mut Self>) {
@@ -1259,6 +1309,23 @@ mod tests {
             ("onConnect!", "liveLog!")
         );
         assert!(pref(&mut s, "nothing").is_none());
+    }
+
+    #[test]
+    fn the_last_look_reads_as_in_1_2() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 6)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        assert_eq!(last_words("", now), "Not looked yet");
+        assert_eq!(
+            last_words("2026-12-06T08:05:01.123456", now),
+            "Last looked today at 08:05"
+        );
+        assert_eq!(
+            last_words("2026-12-04T21:30:00", now),
+            "Last looked 04 Dec 2026 at 21:30"
+        );
     }
 
     #[test]
