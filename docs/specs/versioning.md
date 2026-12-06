@@ -20,7 +20,7 @@ CI writes the result into the bundle's own `VERSION` (`dist/PeanutsBuilder/VERSI
 
 ## When CI builds, and how a release is published
 
-CI never publishes. Every build uploads the artifact `release-<version>`, which holds the zip, Setup.exe, the packer kit `packer-<upstream commit>.zip`, `release.json`, the filled-in `release-notes.md` and `release-meta.json` (tag, title, commit). A release is published from the owner's account with `python .github/scripts/publish_release.py <run id>`. The script checks that the run succeeded, that every file matches its SHA-256 (and the packer kit its size) in `release.json`, that the commit is the run's and that the tag is new. Only then does it run `gh release create`. `--dry-run` checks and shows the command.
+CI never publishes. Every build uploads the artifact `release-<version>`, which holds the zip, Setup.exe, the packer kit `packer-<upstream commit>.zip`, from 1.4 on the Linux AppImage and its packer kit `packer-<upstream commit>-linux-x86_64.zip` ([../plan/linux.md](../plan/linux.md)), `release.json`, the filled-in `release-notes.md` and `release-meta.json` (tag, title, commit). A release is published from the owner's account with `python .github/scripts/publish_release.py <run id>`. The script checks that the run succeeded, that every file matches its SHA-256 (and the packer kit its size) in `release.json`, that the commit is the run's and that the tag is new. Only then does it run `gh release create`. `--dry-run` checks and shows the command.
 
 | Event | Builds and tests | Release files |
 |---|---|---|
@@ -34,7 +34,7 @@ The nightly run reads the base of the latest builder release from its `release.j
 ## What a release carries
 
 - Title: `Peanuts Native Builder <builder>`. The Peanuts Native version it is based on is the text's first line.
-- Files: `PeanutsBuilder-Setup-<builder>.exe`, `PeanutsBuilder-Windows-Portable-<builder>.zip` (up to 1.2.1 without the version), from 1.3 on the packer kit `packer-<upstream commit>.zip` ([../plan/rust.md](../plan/rust.md)), and a small `release.json`:
+- Files: `PeanutsBuilder-Setup-<builder>.exe`, `PeanutsBuilder-Windows-Portable-<builder>.zip` (up to 1.2.1 without the version), from 1.3 on the packer kit `packer-<upstream commit>.zip` ([../plan/rust.md](../plan/rust.md)), from 1.4 on `PeanutsBuilder-Linux-x86_64-<builder>.AppImage` and `packer-<upstream commit>-linux-x86_64.zip` ([../plan/linux.md](../plan/linux.md)), and a small `release.json`:
 
 ```json
 {
@@ -54,13 +54,17 @@ The nightly run reads the base of the latest builder release from its `release.j
     "name": "PeanutsNative-0.1.12.apk",
     "tag": "v0.1.12-1",
     "sha256": "<sha256, lower-case hex>"
+  },
+  "linux": {
+    "files": { "PeanutsBuilder-Linux-x86_64-<builder>.AppImage": "<sha256, lower-case hex>" },
+    "packer": { "name": "packer-abd711af-linux-x86_64.zip", "sha256": "<sha256, lower-case hex>", "size": 162178847 }
   }
 }
 ```
 
   `peanuts_apk` is the app of that Peanuts Native release in `igawa6/peanuts-native` (its tag and file name). Setup installs it on a device after checking it against this SHA-256 ([../plan/setup.md](../plan/setup.md)). A Peanuts Native release without that APK gives a `release.json` without the entry.
 
-  `files` names only the setup and the zip; the packer kit has its own entry `packer`, which the builder reads before the first build and 1.2's self-update leaves alone.
+  `files` names only the setup and the zip; the packer kit has its own entry `packer`, which the builder reads before the first build and 1.2's self-update leaves alone. `linux` holds the Linux builder's files: only the Linux builder reads it, and the Windows builders (1.2's Python one too) leave it alone.
 
   Self-update reads this file from `https://github.com/davdxpx/peanuts-native-builder/releases/latest/download/release.json`; keep its shape.
 - The text from `.github/release-notes.md`, with a new `{builder}` placeholder next to `{version}` (the Peanuts Native version), `{sha}` and `{sums}`. The text says the builder version and the base in its first line.

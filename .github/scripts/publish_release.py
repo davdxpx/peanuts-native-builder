@@ -5,9 +5,10 @@
     python .github/scripts/publish_release.py <run id> --dry-run # check and show what would be published
 
 The run must have succeeded and carry the artifact release-<version> (zip, Setup.exe, release.json, release-notes.md,
-release-meta.json, and the packer kit packer-<upstream commit>.zip when release.json names one). Every file is checked
-against release.json's SHA-256 before anything is published, the tag must not exist yet, and the release points at the
-commit the run built. Needs the GitHub CLI (gh), signed in.
+release-meta.json, the packer kit packer-<upstream commit>.zip when release.json names one, and from 1.4 on the Linux AppImage
+and its packer kit, which release.json names under `linux`). Every file is checked against release.json's SHA-256 before
+anything is published, the tag must not exist yet, and the release points at the commit the run built. Needs the GitHub CLI
+(gh), signed in.
 """
 from __future__ import annotations
 
@@ -24,6 +25,11 @@ def files(version: str) -> tuple[str, str]:
     return f"PeanutsBuilder-Windows-Portable-{version}.zip", f"PeanutsBuilder-Setup-{version}.exe"
 
 
+def linux_files(info: dict) -> tuple[str, str]:
+    """The Linux AppImage and its packer kit (docs/plan/linux.md), as release.json's `linux` must name them."""
+    return f"PeanutsBuilder-Linux-x86_64-{info.get('builder')}.AppImage", f"packer-{info.get('upstream')}-linux-x86_64.zip"
+
+
 class Refused(Exception):
     pass
 
@@ -33,6 +39,16 @@ def gh(*args: str, capture: bool = True) -> str:
     if r.returncode != 0:
         raise Refused(f"gh {' '.join(args[:3])} failed: {(r.stderr or r.stdout or '').strip()}")
     return r.stdout if capture else ""
+
+
+def check_kit(folder: Path, kit, name: str, where: str) -> None:
+    """A packer kit release.json names: its name, and its size and SHA-256 against the file."""
+    if not isinstance(kit, dict) or kit.get("name") != name:
+        raise Refused(f"release.json's {where} is not {name}")
+    if not (folder / name).is_file():
+        raise Refused(f"{name} is not in the artifact")
+    if (folder / name).stat().st_size != kit.get("size") or sha256(folder / name) != kit.get("sha256"):
+        raise Refused(f"{name} does not match its size and SHA-256 in release.json")
 
 
 def sha256(path: Path) -> str:
@@ -59,22 +75,27 @@ def check_files(folder: Path) -> tuple[dict, dict]:
             raise Refused(f"{name} does not match its SHA-256 in release.json")
     packer = info.get("packer")
     if packer is not None:
-        name = f"packer-{info.get('upstream')}.zip"
-        if not isinstance(packer, dict) or packer.get("name") != name:
-            raise Refused(f"release.json's packer is not {name}")
-        if not (folder / name).is_file():
-            raise Refused(f"{name} is not in the artifact")
-        if (folder / name).stat().st_size != packer.get("size") or sha256(folder / name) != packer.get("sha256"):
-            raise Refused(f"{name} does not match its size and SHA-256 in release.json")
+        check_kit(folder, packer, f"packer-{info.get('upstream')}.zip", "packer")
+    linux = info.get("linux")
+    if linux is not None:
+        image, kit = linux_files(info)
+        if not isinstance(linux, dict) or set((linux.get("files") or {})) != {image}:
+            raise Refused(f"release.json's linux files are not {image} alone")
+        if not (folder / image).is_file():
+            raise Refused(f"{image} is not in the artifact")
+        if sha256(folder / image) != linux["files"][image]:
+            raise Refused(f"{image} does not match its SHA-256 in release.json")
+        check_kit(folder, linux.get("packer"), kit, "linux packer")
     if not (folder / "release-notes.md").is_file() or "{" in (folder / "release-notes.md").read_text(encoding="utf-8-sig").split("```")[0]:
         raise Refused("release-notes.md is missing or still has a {placeholder}")
     return meta, info
 
 
 def create_command(folder: Path, meta: dict, info: dict) -> list[str]:
+    names = [*files(info["builder"]), *([info["packer"]["name"]] if info.get("packer") else []),
+             *(linux_files(info) if info.get("linux") else ()), "release.json"]
     return ["release", "create", meta["tag"], "--target", meta["commit"], "--title", meta["title"],
-            "--notes-file", str(folder / "release-notes.md"),
-            *(str(folder / n) for n in (*files(info["builder"]), *([info["packer"]["name"]] if info.get("packer") else []), "release.json"))]
+            "--notes-file", str(folder / "release-notes.md"), *(str(folder / n) for n in names)]
 
 
 def main(argv: list[str] | None = None) -> int:

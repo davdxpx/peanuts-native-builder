@@ -110,8 +110,23 @@ fn good() -> serde_json::Value {
         "files": {"PeanutsBuilder-Setup.exe": SHA, "PeanutsBuilder-Windows-Portable.zip": SHA}})
 }
 
+/// As the Windows builder reads it (1.3.0's way, which a Linux CI run checks too).
 fn parse(v: &serde_json::Value) -> Option<Release> {
-    parse_release(v.to_string().as_bytes())
+    parse_release_for(v.to_string().as_bytes(), false)
+}
+
+fn parse_linux(v: &serde_json::Value) -> Option<Release> {
+    parse_release_for(v.to_string().as_bytes(), true)
+}
+
+/// A release from 1.4 on: the Windows files and packer as before, the Linux ones under `linux`.
+fn with_linux(builder: &str) -> serde_json::Value {
+    serde_json::json!({"builder": builder, "peanuts": "0.1.12", "upstream": "abd711af",
+        "files": {format!("PeanutsBuilder-Setup-{builder}.exe"): SHA, format!("PeanutsBuilder-Windows-Portable-{builder}.zip"): SHA},
+        "packer": {"name": "packer-abd711af.zip", "sha256": SHA, "size": 1},
+        "peanuts_apk": {"name": "PeanutsNative-0.1.12.apk", "tag": "v0.1.12", "sha256": SHA},
+        "linux": {"files": {appimage_name(builder): SHA},
+                  "packer": {"name": "packer-abd711af-linux-x86_64.zip", "sha256": SHA, "size": 2}}})
 }
 
 fn body() -> Vec<u8> {
@@ -192,6 +207,63 @@ fn versioned_file_names_from_1_3() {
 }
 
 #[test]
+fn the_linux_key_leaves_windows_as_it_was() {
+    // 1.3.0 reads `files` and nothing else: the Windows builder still takes its setup and zip
+    let r = parse(&with_linux("1.4.0")).unwrap();
+    assert_eq!(
+        r.files.keys().collect::<Vec<_>>(),
+        [
+            "PeanutsBuilder-Setup-1.4.0.exe",
+            "PeanutsBuilder-Windows-Portable-1.4.0.zip"
+        ]
+    );
+    assert_eq!(
+        pick(&r, Kind::Installed).0,
+        "PeanutsBuilder-Setup-1.4.0.exe"
+    );
+    assert_eq!(
+        pick(&r, Kind::Portable).0,
+        "PeanutsBuilder-Windows-Portable-1.4.0.zip"
+    );
+}
+
+#[test]
+fn the_linux_builder_reads_only_its_appimage() {
+    let r = parse_linux(&with_linux("1.4.0")).unwrap();
+    assert_eq!(r.builder, "1.4.0");
+    assert_eq!(
+        r.files.keys().collect::<Vec<_>>(),
+        [&appimage_name("1.4.0")]
+    );
+    assert_eq!(
+        pick(&r, Kind::AppImage),
+        (appimage_name("1.4.0"), SHA.into())
+    );
+    if std::env::consts::ARCH == "x86_64" {
+        assert_eq!(
+            appimage_name("1.4.0"),
+            "PeanutsBuilder-Linux-x86_64-1.4.0.AppImage"
+        );
+    }
+    // a release before Linux has nothing for it
+    assert_eq!(parse_linux(&good()), None);
+    let mut v = with_linux("1.3.0");
+    assert!(parse(&v).is_some());
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"files": {}}),
+        serde_json::json!({"files": {appimage_name("1.2.9"): SHA}}),
+        serde_json::json!({"files": {appimage_name("1.3.0"): SHA, "other.AppImage": SHA}}),
+        serde_json::json!({"files": {appimage_name("1.3.0"): &SHA[1..]}}),
+        serde_json::json!("PeanutsBuilder.AppImage"),
+    ] {
+        v["linux"] = bad.clone();
+        assert_eq!(parse_linux(&v), None, "{bad}");
+        assert!(parse(&v).is_some(), "Windows is not bothered by {bad}");
+    }
+}
+
+#[test]
 fn a_release_json_that_fails_any_check_is_ignored() {
     let r = parse(&good()).unwrap();
     assert_eq!(
@@ -249,7 +321,8 @@ fn get_tells_not_found_another_status_and_offline_apart() {
 
 #[test]
 fn fetch_says_what_went_wrong() {
-    let release = Arc::new(Mutex::new(good().to_string().into_bytes()));
+    // a release with Windows and Linux files: this system's builder reads its own
+    let release = Arc::new(Mutex::new(with_linux("1.0.1").to_string().into_bytes()));
     let url = serve(release.clone());
     assert_eq!(
         fetch_release(&format!("{url}/release.json"))
@@ -272,10 +345,90 @@ fn fetch_says_what_went_wrong() {
 fn installed_and_portable_copies() {
     let root = scratch("kind");
     put(&root.join("PeanutsBuilder.exe"));
-    assert_eq!(copy_kind(&root), Kind::Portable);
+    assert_eq!(copy_kind_in(&root, None, false), Kind::Portable);
     put(&root.join("unins000.exe"));
-    assert_eq!(copy_kind(&root), Kind::Installed);
+    assert_eq!(copy_kind_in(&root, None, false), Kind::Installed);
+    // Linux: the AppImage, else a copy that cannot update itself
+    let image = root.join("PeanutsBuilder.AppImage");
+    assert_eq!(copy_kind_in(&root, Some(&image), true), Kind::AppImage);
+    assert_eq!(copy_kind_in(&root, None, true), Kind::ByHand);
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_appimage_is_renamed_over_the_running_one() {
+    let dir = scratch("appimage");
+    let (download, image) = (
+        dir.join("update/1.4.1-new"),
+        dir.join("apps/PeanutsBuilder.AppImage"),
+    );
+    put(&download);
+    fs::write(&download, b"new").unwrap();
+    put(&image);
+    fs::write(&image, b"old").unwrap();
+    #[cfg(unix)]
+    let running = {
+        use std::io::Read;
+        let mut held = fs::File::open(&image).unwrap(); // the running builder's own file
+        move || {
+            let mut s = String::new();
+            held.read_to_string(&mut s).unwrap();
+            s
+        }
+    };
+    replace_appimage(&download, &image).unwrap();
+    assert_eq!(fs::read(&image).unwrap(), b"new");
+    assert!(!dir.join("apps/PeanutsBuilder.AppImage.new").exists());
+    assert!(download.is_file(), "the download is the caller's to remove");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut running = running;
+        assert_eq!(
+            running(),
+            "old",
+            "the running file is untouched until it closes"
+        );
+        assert_eq!(
+            fs::metadata(&image).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unwritable_folder_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("appimage-ro");
+    let (download, image) = (dir.join("new"), dir.join("opt/PeanutsBuilder.AppImage"));
+    put(&download);
+    put(&image);
+    fs::write(&image, b"old").unwrap();
+    fs::set_permissions(dir.join("opt"), fs::Permissions::from_mode(0o555)).unwrap();
+    let writable = fs::write(dir.join("opt/probe"), b"").is_ok(); // root writes anyway
+    if !writable {
+        assert_eq!(
+            replace_appimage(&download, &image),
+            Err(Error::Words(NOT_WRITABLE))
+        );
+        assert_eq!(fs::read(&image).unwrap(), b"old");
+        assert!(!dir.join("opt/PeanutsBuilder.AppImage.new").exists());
+    }
+    fs::set_permissions(dir.join("opt"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_new_appimage_starts_once_this_one_ended() {
+    let cmd = relaunch_command(4242, Path::new("/home/a b/PeanutsBuilder.AppImage"));
+    assert_eq!(cmd[..2], ["sh", "-c"]);
+    assert_eq!(
+        cmd[3..],
+        ["sh", "4242", "/home/a b/PeanutsBuilder.AppImage"]
+    );
+    assert!(cmd[2].contains("kill -0 \"$1\"") && cmd[2].ends_with("exec \"$2\""));
 }
 
 fn sha_of(bytes: &[u8]) -> String {
@@ -523,6 +676,10 @@ struct Fake {
     setups: Mutex<Vec<PathBuf>>,
     swaps: Mutex<Vec<(PathBuf, PathBuf, PathBuf)>>,
     start_fails: Mutex<bool>,
+    /// The copy's kind; None reads the folder as Windows does.
+    kind: Mutex<Option<Kind>>,
+    images: Mutex<Vec<PathBuf>>,
+    image_fails: Mutex<Option<Error>>,
 }
 
 struct Steps(Arc<Fake>);
@@ -569,6 +726,20 @@ impl Ops for Steps {
             .lock()
             .unwrap()
             .push((root.into(), new.into(), folder.into()));
+        Ok(())
+    }
+    fn kind(&self, root: &Path) -> Kind {
+        self.0
+            .kind
+            .lock()
+            .unwrap()
+            .unwrap_or_else(|| copy_kind_in(root, None, false))
+    }
+    fn swap_appimage(&self, new: &Path) -> Result<(), Error> {
+        if let Some(e) = self.0.image_fails.lock().unwrap().clone() {
+            return Err(e);
+        }
+        self.0.images.lock().unwrap().push(new.into());
         Ok(())
     }
 }
@@ -851,5 +1022,73 @@ fn a_failed_start_changes_nothing() {
         (up.state().as_str(), up.message().as_str()),
         ("failed", NOT_STARTED)
     );
+    assert_eq!(*w.left.lock().unwrap(), 0);
+}
+
+#[test]
+fn the_appimage_downloads_its_own_file_and_swaps() {
+    let w = Window::new("ui-appimage");
+    *w.fake.kind.lock().unwrap() = Some(Kind::AppImage);
+    w.fake
+        .fetch
+        .lock()
+        .unwrap()
+        .push(Ok(parse_linux(&with_linux("1.4.0")).unwrap()));
+    let up = w.updates();
+    up.check();
+    up.update();
+    let (url, dest) = w.fake.downloads.lock().unwrap()[0].clone();
+    assert!(
+        url.ends_with(&format!("/v1.4.0/{}", appimage_name("1.4.0"))),
+        "{url}"
+    );
+    assert_eq!(
+        dest,
+        w.dir
+            .join(format!("data/update/1.4.0-{}", appimage_name("1.4.0")))
+    );
+    assert_eq!(*w.fake.images.lock().unwrap(), vec![dest]);
+    assert!(w.fake.setups.lock().unwrap().is_empty() && w.fake.swaps.lock().unwrap().is_empty());
+    assert_eq!(*w.left.lock().unwrap(), 1);
+}
+
+#[test]
+fn an_appimage_that_cannot_be_replaced_stays() {
+    let w = Window::new("ui-appimage-ro");
+    *w.fake.kind.lock().unwrap() = Some(Kind::AppImage);
+    *w.fake.image_fails.lock().unwrap() = Some(Error::Words(NOT_WRITABLE));
+    w.fake
+        .fetch
+        .lock()
+        .unwrap()
+        .push(Ok(parse_linux(&with_linux("1.4.0")).unwrap()));
+    let up = w.updates();
+    up.check();
+    up.update();
+    assert_eq!(
+        (up.state().as_str(), up.message().as_str()),
+        ("failed", NOT_WRITABLE)
+    );
+    assert_eq!(*w.left.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_copy_not_started_from_its_appimage_says_to_download_by_hand() {
+    let w = Window::new("ui-byhand");
+    *w.fake.kind.lock().unwrap() = Some(Kind::ByHand);
+    w.fake
+        .fetch
+        .lock()
+        .unwrap()
+        .push(Ok(parse_linux(&with_linux("1.4.0")).unwrap()));
+    let up = w.updates();
+    up.check();
+    assert!(up.shown(), "a new release is still told");
+    up.update();
+    assert_eq!(
+        (up.state().as_str(), up.message().as_str()),
+        ("failed", BY_HAND)
+    );
+    assert!(w.fake.downloads.lock().unwrap().is_empty());
     assert_eq!(*w.left.lock().unwrap(), 0);
 }

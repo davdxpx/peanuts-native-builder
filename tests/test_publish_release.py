@@ -11,12 +11,21 @@ publish = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publish)
 
 
-def artifact(folder: Path, notes: str = "**Peanuts Native Builder 1.1.0**\n\n```text\nab  x\n```\n", tag: str = "v1.1.0", packer: bool = False) -> Path:
+IMAGE, LINUX_KIT = "PeanutsBuilder-Linux-x86_64-1.1.0.AppImage", "packer-abd711af-linux-x86_64.zip"
+
+
+def artifact(folder: Path, notes: str = "**Peanuts Native Builder 1.1.0**\n\n```text\nab  x\n```\n", tag: str = "v1.1.0", packer: bool = False,
+             linux: bool = False) -> Path:
     files = {}
     extra = {}
     if packer:
         (folder / "packer-abd711af.zip").write_bytes(b"packer" * 100)
         extra["packer"] = {"name": "packer-abd711af.zip", "sha256": hashlib.sha256(b"packer" * 100).hexdigest(), "size": 600}
+    if linux:
+        (folder / IMAGE).write_bytes(b"appimage")
+        (folder / LINUX_KIT).write_bytes(b"linux" * 10)
+        extra["linux"] = {"files": {IMAGE: hashlib.sha256(b"appimage").hexdigest()},
+                          "packer": {"name": LINUX_KIT, "sha256": hashlib.sha256(b"linux" * 10).hexdigest(), "size": 50}}
     for name in publish.files("1.1.0"):
         (folder / name).write_bytes(name.encode() * 100)
         files[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
@@ -62,6 +71,39 @@ class PublishReleaseTests(unittest.TestCase):
         (self.dir / "packer-abd711af.zip").write_bytes(b"changed")
         with self.assertRaisesRegex(publish.Refused, "packer"):
             publish.check_files(self.dir)
+
+
+    def test_the_linux_files_are_checked_and_published(self) -> None:
+        meta, info = publish.check_files(artifact(self.dir, packer=True, linux=True))
+        cmd = publish.create_command(self.dir, meta, info)
+        self.assertEqual([Path(c).name for c in cmd[-6:]],
+                         [*publish.files("1.1.0"), "packer-abd711af.zip", IMAGE, LINUX_KIT, "release.json"])
+
+    def test_wrong_linux_files_are_refused(self) -> None:
+        for change, words in (
+            (lambda f: (f / IMAGE).write_bytes(b"changed"), "does not match"),
+            (lambda f: (f / LINUX_KIT).write_bytes(b"changed"), "does not match"),
+            (lambda f: (f / IMAGE).unlink(), "not in the artifact"),
+        ):
+            folder = Path(tempfile.mkdtemp())
+            artifact(folder, packer=True, linux=True)
+            change(folder)
+            with self.assertRaisesRegex(publish.Refused, words):
+                publish.check_files(folder)
+        # release.json naming another file, or a Windows kit as the Linux one
+        for linux in ({"files": {IMAGE: "0" * 64, "other.AppImage": "0" * 64}}, {"files": {}}, "x"):
+            folder = artifact(Path(tempfile.mkdtemp()), linux=True)
+            info = json.loads((folder / "release.json").read_text(encoding="utf-8"))
+            info["linux"] = linux
+            (folder / "release.json").write_text(json.dumps(info), encoding="utf-8")
+            with self.assertRaisesRegex(publish.Refused, "linux"):
+                publish.check_files(folder)
+        folder = artifact(Path(tempfile.mkdtemp()), packer=True, linux=True)
+        info = json.loads((folder / "release.json").read_text(encoding="utf-8"))
+        info["linux"]["packer"]["name"] = "packer-abd711af.zip"
+        (folder / "release.json").write_text(json.dumps(info), encoding="utf-8")
+        with self.assertRaisesRegex(publish.Refused, "linux packer"):
+            publish.check_files(folder)
 
 
 if __name__ == "__main__":

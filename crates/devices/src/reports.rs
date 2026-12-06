@@ -44,7 +44,11 @@ static STORAGE_ROOT: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static PC_HOME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/\s"'<>|]+"#).unwrap()
+    // a home folder on Windows (C:\Users\<name>) or on Linux (/home/<name>)
+    Regex::new(
+        r#"(?i)(?:[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]|/home/)[^\\/\s"'<>|]+"#,
+    )
+    .unwrap()
 });
 
 fn ends(state: &str) -> String {

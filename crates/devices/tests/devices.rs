@@ -183,6 +183,31 @@ fn one_card_for_the_same_device_over_cable_and_wifi() {
 }
 
 #[test]
+fn a_device_linux_does_not_let_adb_open() {
+    // Linux without the udev rules: adb lists it as "no permissions" (docs/plan/linux.md)
+    let tmp = scratch("noperm");
+    let data = tmp.join("data");
+    let fake = FakeAdb::start(
+        &tmp,
+        "0123456789ABCDEF	no permissions (missing udev rules? user is in the plugdev group); see [http://developer.android.com/tools/device.html] usb:1-1 transport_id:3
+",
+        Some(thor_shell(&tmp)),
+    );
+    let mut hub = Hub::new(&data, "");
+    look(&mut hub, &fake.adb());
+    let card = one_card(&hub);
+    assert_eq!(
+        (card.state.as_str(), card.line.as_str()),
+        (
+            "noperm",
+            "Add the udev rules for Android, then plug it in again"
+        )
+    );
+    assert!(!fake.requests().iter().any(|r| r.starts_with("shell:")));
+    assert!(!devices::devices_file(&data).exists());
+}
+
+#[test]
 fn a_device_that_has_not_allowed_this_pc() {
     let tmp = scratch("unauthorized");
     let data = tmp.join("data");

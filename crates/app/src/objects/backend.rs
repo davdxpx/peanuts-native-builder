@@ -28,11 +28,11 @@ pub mod qobject {
         fn run_window() -> i32;
         /// The pictures of every page, drawn offscreen into the folder; the exit code.
         fn draw_pictures(folder: &QString) -> i32;
-        /// Whether Windows shows apps dark (Qt's colour scheme).
+        /// Whether the system shows apps dark (Qt's colour scheme).
         fn system_dark() -> bool;
         /// Qt's colour scheme for the window's own parts (title bar, pickers): 0 follows the system, 1 light, 2 dark.
         fn set_color_scheme(scheme: i32);
-        /// Windows' "Show animations" setting.
+        /// The system's animation setting: Windows' "Show animations", GNOME's enable-animations on Linux.
         fn system_animations() -> bool;
         /// Opens a link or a folder with the system.
         fn open_url(url: &QString);
@@ -79,6 +79,8 @@ pub mod qobject {
         #[qproperty(QString, version)]
         /// The kit-download question's words while it is asked, "" otherwise (KitsSheet.qml).
         #[qproperty(QString, kits_question)]
+        /// The Linux AppImage's app menu entry (docs/plan/linux.md): "" not offered, "ask" the question, "on", "off".
+        #[qproperty(QString, app_menu)]
         #[qproperty(*mut QObject, log)]
         #[qproperty(*mut QObject, up_next)]
         #[qproperty(*mut QObject, library)]
@@ -150,6 +152,9 @@ pub mod qobject {
         /// The answer to the kit-download question.
         #[qinvokable]
         fn answer_kits(self: Pin<&mut Backend>, allow: bool);
+        /// Add or Not now, and Settings › App › In the app menu.
+        #[qinvokable]
+        fn choose_app_menu(self: Pin<&mut Backend>, on: bool);
     }
 
     impl cxx_qt::Threading for Backend {}

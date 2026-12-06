@@ -34,6 +34,10 @@ pub const NOT_PREPARED: &str = "The update could not be prepared. Nothing was ch
 pub const NOT_STARTED: &str =
     "The new builder could not be started. Nothing was changed. Try again.";
 pub const NEWEST: &str = "This is the newest version.";
+pub const NOT_WRITABLE: &str = "The AppImage's folder cannot be written, so nothing was changed. Move the AppImage to a folder of yours, or download the new version from the release page.";
+pub const RESTART: &str =
+    "The builder is updated. Close it and start it again to use the new version.";
+pub const BY_HAND: &str = "This copy was not started from its AppImage, so it cannot update itself. Download the new version from the release page (What's new).";
 pub const DATA_INSIDE: &str = "This copy keeps its data inside its own folder, so the update cannot replace that folder. Nothing was changed. Unpack the new version into a new folder instead.";
 
 /// Whether `inner` is `outer` or inside it, as Windows compares paths: without case.
@@ -68,6 +72,14 @@ pub fn file_names(version: &str) -> (String, String) {
     )
 }
 
+/// The Linux AppImage of a release from 1.4 on, for this processor (docs/plan/linux.md).
+pub fn appimage_name(version: &str) -> String {
+    format!(
+        "PeanutsBuilder-Linux-{}-{version}.AppImage",
+        std::env::consts::ARCH
+    )
+}
+
 /// `release.json`, with the fields self-update reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
@@ -84,6 +96,12 @@ fn hex(text: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
 /// `release.json` from the network, every field checked; None when anything does not pass. Other keys (`packer`,
 /// `peanuts_apk`) are not looked at.
 pub fn parse_release(raw: &[u8]) -> Option<Release> {
+    parse_release_for(raw, crate::LINUX)
+}
+
+/// [`parse_release`] for the Windows builder or the Linux one. Windows reads `files`, which names the setup and the zip, as 1.3.0
+/// does; Linux reads `linux` › `files`, which names the AppImage alone. Each leaves the other's files alone.
+pub fn parse_release_for(raw: &[u8], linux: bool) -> Option<Release> {
     let data: Map<String, Value> = serde_json::from_slice(raw).ok()?;
     let text = |k: &str| data.get(k).and_then(Value::as_str).map(str::to_string);
     let (builder, peanuts, upstream) = (text("builder")?, text("peanuts")?, text("upstream")?);
@@ -93,18 +111,28 @@ pub fn parse_release(raw: &[u8]) -> Option<Release> {
     {
         return None;
     }
+    let listed = if linux {
+        data.get("linux")?.get("files")?
+    } else {
+        data.get("files")?
+    };
     let mut files = BTreeMap::new();
-    for (name, sha) in data.get("files")?.as_object()? {
+    for (name, sha) in listed.as_object()? {
         files.insert(
             name.clone(),
             sha.as_str().filter(|s| hex(s, 64..=64))?.to_string(),
         );
     }
-    let (setup, portable) = file_names(&builder);
     let names: Vec<&str> = files.keys().map(String::as_str).collect();
-    let mut want = [[setup.as_str(), portable.as_str()], [SETUP, PORTABLE]];
-    want.iter_mut().for_each(|w| w.sort());
-    want.iter().any(|w| names == w).then_some(Release {
+    let fits = if linux {
+        names == [appimage_name(&builder).as_str()]
+    } else {
+        let (setup, portable) = file_names(&builder);
+        let mut want = [[setup.as_str(), portable.as_str()], [SETUP, PORTABLE]];
+        want.iter_mut().for_each(|w| w.sort());
+        want.iter().any(|w| names == w)
+    };
+    fits.then_some(Release {
         builder,
         peanuts,
         upstream,
@@ -169,25 +197,44 @@ pub fn get(url: &str) -> Result<Vec<u8>, GetError> {
     Ok(raw)
 }
 
-/// Installed (Inno Setup's uninstaller is beside the program) or portable.
+/// Installed (Inno Setup's uninstaller is beside the program) or portable on Windows; on Linux the AppImage, or a copy that was
+/// not started from one (unpacked, or run from source), which cannot update itself.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Installed,
     Portable,
+    AppImage,
+    ByHand,
 }
 
 pub fn copy_kind(root: &Path) -> Kind {
-    if root.join("unins000.exe").is_file() && root.join("PeanutsBuilder.exe").is_file() {
-        Kind::Installed
-    } else {
-        Kind::Portable
+    copy_kind_in(root, appimage().as_deref(), crate::LINUX)
+}
+
+/// [`copy_kind`] with the AppImage this builder runs from given, on Linux or not.
+pub fn copy_kind_in(root: &Path, appimage: Option<&Path>, linux: bool) -> Kind {
+    match (appimage, linux) {
+        (Some(_), _) => Kind::AppImage,
+        (None, true) => Kind::ByHand,
+        _ if root.join("unins000.exe").is_file() && root.join("PeanutsBuilder.exe").is_file() => {
+            Kind::Installed
+        }
+        _ => Kind::Portable,
     }
+}
+
+/// The AppImage this builder runs from: `APPIMAGE`, which the AppImage's runtime sets, when it names a file.
+pub fn appimage() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
 }
 
 /// The file of `release` for this kind of copy: its name and SHA-256.
 pub fn pick(release: &Release, kind: Kind) -> (String, String) {
     let (setup, portable) = file_names(&release.builder);
     let name = match (kind, release.files.contains_key(&setup)) {
+        (Kind::AppImage | Kind::ByHand, _) => appimage_name(&release.builder),
         (Kind::Installed, true) => setup,
         (Kind::Portable, true) => portable,
         (Kind::Installed, false) => SETUP.into(), // a release up to 1.2.x
@@ -376,6 +423,61 @@ pub fn start_installer(setup: &Path) -> io::Result<()> {
         .map(drop)
 }
 
+/// Puts the downloaded AppImage `new` in place of `appimage`: written beside it as `<name>.new`, made executable and renamed over
+/// it. The running builder keeps its old file open until it closes. When the folder cannot be written nothing is changed.
+pub fn replace_appimage(new: &Path, appimage: &Path) -> Result<(), Error> {
+    let next = with_suffix(appimage, ".new");
+    let done = fs::copy(new, &next)
+        .and_then(|_| executable(&next))
+        .and_then(|()| fs::rename(&next, appimage));
+    if done.is_err() {
+        let _ = fs::remove_file(&next);
+        return Err(Error::Words(NOT_WRITABLE));
+    }
+    Ok(())
+}
+
+fn executable(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+/// The command that starts `appimage` once the process `pid` (this builder) has ended.
+pub fn relaunch_command(pid: u32, appimage: &Path) -> Vec<String> {
+    [
+        "sh",
+        "-c",
+        "while kill -0 \"$1\" 2>/dev/null; do sleep 0.3; done; exec \"$2\"",
+        "sh",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain([pid.to_string(), appimage.to_string_lossy().into_owned()])
+    .collect()
+}
+
+/// Starts the new AppImage once this builder has closed, in a process group of its own so it outlives the window.
+pub fn relaunch(appimage: &Path) -> io::Result<()> {
+    let cmd = relaunch_command(std::process::id(), appimage);
+    let mut c = Command::new(&cmd[0]);
+    c.args(&cmd[1..])
+        .current_dir(appimage.parent().unwrap_or(Path::new("/")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    c.spawn().map(drop)
+}
+
 /// The 1.2 builder's own folders in its program folder, each with a file only that builder has there.
 const PYTHON_PARTS: [(&str, &str); 3] = [
     ("env", "python.exe"),
@@ -446,6 +548,16 @@ pub trait Ops: Send + Sync {
     }
     fn start_swap(&self, root: &Path, new: &Path, folder: &Path) -> io::Result<()> {
         start_swap(root, new, folder)
+    }
+    /// What kind of copy the builder in `root` is.
+    fn kind(&self, root: &Path) -> Kind {
+        copy_kind(root)
+    }
+    /// The new AppImage in place of the running one, then started once this builder has closed.
+    fn swap_appimage(&self, new: &Path) -> Result<(), Error> {
+        let target = appimage().ok_or(Error::Words(NOT_PREPARED))?;
+        replace_appimage(new, &target)?;
+        relaunch(&target).map_err(|_| Error::Words(RESTART))
     }
 }
 
@@ -764,7 +876,10 @@ impl Updates {
         let Some(release) = self.release() else {
             return;
         };
-        let kind = copy_kind(&self.0.root);
+        let kind = self.0.ops.kind(&self.0.root);
+        if kind == Kind::ByHand {
+            return self.set("failed", BY_HAND);
+        }
         // the swap renames the whole folder, and the new builder removes the old one: data inside it would go with it
         if kind == Kind::Portable && within(&self.0.data, &self.0.root) {
             return self.set("failed", DATA_INSIDE);
@@ -794,7 +909,7 @@ impl Updates {
                 me.0.ops
                     .download(&url, &dest, &sha, &mut progress)
                     .and_then(|got| {
-                        if kind == Kind::Installed {
+                        if kind != Kind::Portable {
                             return Ok(got);
                         }
                         me.set("unpacking", "");
@@ -808,15 +923,25 @@ impl Updates {
                 Err(e) => return me.set("failed", &e.to_string()),
             };
             me.set("starting", "");
+            let not_started = |_| Error::Words(NOT_STARTED);
             let started = match kind {
-                Kind::Installed => me.0.ops.start_installer(&got),
-                Kind::Portable => me.0.ops.start_swap(&me.0.root, &got, &me.0.folder),
+                Kind::Installed => me.0.ops.start_installer(&got).map_err(not_started),
+                Kind::Portable => {
+                    me.0.ops
+                        .start_swap(&me.0.root, &got, &me.0.folder)
+                        .map_err(not_started)
+                }
+                Kind::AppImage | Kind::ByHand => {
+                    let swapped = me.0.ops.swap_appimage(&got);
+                    let _ = fs::remove_file(&got);
+                    swapped
+                }
             };
-            if started.is_err() {
+            if let Err(e) = started {
                 if kind == Kind::Portable {
                     let _ = fs::remove_dir_all(&got);
                 }
-                return me.set("failed", NOT_STARTED);
+                return me.set("failed", &e.to_string());
             }
             (me.0.hooks.leave)();
         }));

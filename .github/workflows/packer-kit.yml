@@ -1,6 +1,7 @@
 # Developed by @davdxpx
-# The packer kit of each Peanuts Native release, on this repository's own `packer` release with packers.json listing them
-# (docs/plan/rust.md): a new game reaches the builder without a builder release. Entries are only ever added.
+# The packer kits of each Peanuts Native release, on this repository's own `packer` release (docs/plan/rust.md): a new game reaches
+# the builder without a builder release. Windows' kits are listed in packers.json, Linux's in packers-linux-x86_64.json
+# (docs/plan/linux.md); each listing that lacks the release gets its kit. Entries are only ever added.
 name: Packer kit
 
 on:
@@ -19,7 +20,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
-      build: ${{ steps.check.outputs.build }}
+      windows: ${{ steps.check.outputs.windows }}
+      linux: ${{ steps.check.outputs.linux }}
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
       commit: ${{ steps.check.outputs.commit }}
@@ -36,24 +38,30 @@ jobs:
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
-          BUILD=true
-          if gh release download packer --repo "${{ github.repository }}" --pattern packers.json --output packers.json 2>/dev/null \
-             && jq -e --arg v "$VER" 'any(.[]; .peanuts == $v)' packers.json >/dev/null; then
-            echo "packers.json has Peanuts Native ${VER} already."
-            BUILD=false
-          elif ! gh release download kits --repo igawa6/peanuts-native --pattern "kits-${VER}.tsv" --pattern "kits-${VER}.tsv.sig" 2>/dev/null; then
+          # each system's listing that lacks this version gets its kit
+          WANT=""
+          for LIST in packers.json packers-linux-x86_64.json; do
+            if gh release download packer --repo "${{ github.repository }}" --pattern "$LIST" --output "$LIST" 2>/dev/null \
+               && jq -e --arg v "$VER" 'any(.[]; .peanuts == $v)' "$LIST" >/dev/null; then
+              echo "$LIST has Peanuts Native ${VER} already."
+            else
+              WANT="$WANT $LIST"
+            fi
+          done
+          if [ -n "$WANT" ] && ! gh release download kits --repo igawa6/peanuts-native --pattern "kits-${VER}.tsv" --pattern "kits-${VER}.tsv.sig" 2>/dev/null; then
             echo "The kits release has no kits-${VER}.tsv yet: a builder could not use the packer kit."
-            BUILD=false
-          else
+            WANT=""
+          elif [ -n "$WANT" ]; then
             gh api "repos/igawa6/peanuts-native/contents/peanuts/kits/signing-key.pub?ref=${TAG}" --jq '.content' | base64 -d > signing-key.pub
             openssl dgst -sha256 -verify signing-key.pub -signature "kits-${VER}.tsv.sig" "kits-${VER}.tsv"
-            echo "Peanuts Native ${VER} (${COMMIT}): building its packer kit."
+            echo "Peanuts Native ${VER} (${COMMIT}): building the packer kits of:${WANT}"
           fi
-          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          case "$WANT" in *"packers.json"*) echo "windows=true" >> "$GITHUB_OUTPUT";; *) echo "windows=false" >> "$GITHUB_OUTPUT";; esac
+          case "$WANT" in *"packers-linux-x86_64.json"*) echo "linux=true" >> "$GITHUB_OUTPUT";; *) echo "linux=false" >> "$GITHUB_OUTPUT";; esac
 
   build:
     needs: check
-    if: needs.check.outputs.build == 'true'
+    if: needs.check.outputs.windows == 'true'
     runs-on: windows-latest
     # the packer steps of build-windows.yml, from the release's commit
     steps:
@@ -168,30 +176,76 @@ jobs:
           path: dist/packer-${{ needs.check.outputs.commit }}.zip
           retention-days: 7
 
+  build-linux:
+    needs: check
+    if: needs.check.outputs.linux == 'true'
+    # the steps of build-windows.yml's build-linux, from the release's commit, on the system the AppImage is built on
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream peanuts-native at the release
+        uses: actions/checkout@v4
+        with:
+          repository: igawa6/peanuts-native
+          ref: ${{ needs.check.outputs.tag }}
+          path: upstream
+
+      - name: What the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake patch zlib1g-dev
+
+      - name: The Linux packer kit, checked
+        run: |
+          bash .github/scripts/linux_packer.sh upstream dist/packer "${{ needs.check.outputs.tag }}" "${{ needs.check.outputs.commit }}" \
+            "dist/packer-${{ needs.check.outputs.commit }}-linux-x86_64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packer-kit-linux
+          path: dist/packer-${{ needs.check.outputs.commit }}-linux-x86_64.zip
+          retention-days: 7
+
   publish:
-    needs: [check, build]
+    needs: [check, build, build-linux]
+    # a kit that was built is published even when the other system's was not wanted; a failed build publishes nothing
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && (needs.check.outputs.windows == 'true' || needs.check.outputs.linux == 'true') }}
     runs-on: ubuntu-latest
-    # the one job that writes: the kit, then packers.json naming it, on the `packer` release only
+    # the one job that writes: each kit, then its listing naming it, on the `packer` release only
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: needs.check.outputs.windows == 'true'
         with:
           name: packer-kit
-      - name: Add the kit to the packer release
+      - uses: actions/download-artifact@v4
+        if: needs.check.outputs.linux == 'true'
+        with:
+          name: packer-kit-linux
+      - name: Add the kits to the packer release
         env:
           GH_TOKEN: ${{ github.token }}
+          WINDOWS: ${{ needs.check.outputs.windows }}
+          LINUX: ${{ needs.check.outputs.linux }}
         run: |
           set -euo pipefail
-          KIT="packer-${{ needs.check.outputs.commit }}.zip"
+          C="${{ needs.check.outputs.commit }}"
           if ! gh release view packer --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release create packer --repo "${{ github.repository }}" --prerelease --title "Packer kits" \
-              --notes "The packer kit of each Peanuts Native release, fetched by the builder (packers.json lists them). Not a builder release."
+              --notes "The packer kit of each Peanuts Native release, fetched by the builder (packers.json lists the Windows kits, packers-linux-x86_64.json the Linux kits). Not a builder release."
           fi
-          gh release download packer --repo "${{ github.repository }}" --pattern packers.json --output packers.json 2>/dev/null || true
-          python3 .github/scripts/packer_kit.py add packers.json "$KIT" "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.commit }}"
-          # the kit first: packers.json never names a file that is not there
-          gh release upload packer --repo "${{ github.repository }}" "$KIT"
-          gh release upload packer --repo "${{ github.repository }}" packers.json --clobber
-          cat packers.json
+          add() {
+            LIST=$1; KIT=$2
+            gh release download packer --repo "${{ github.repository }}" --pattern "$LIST" --output "$LIST" 2>/dev/null || true
+            python3 .github/scripts/packer_kit.py add "$LIST" "$KIT" "${{ needs.check.outputs.version }}" "$C"
+            # the kit first: a listing never names a file that is not there
+            gh release upload packer --repo "${{ github.repository }}" "$KIT"
+            gh release upload packer --repo "${{ github.repository }}" "$LIST" --clobber
+            cat "$LIST"
+          }
+          if [ "$WINDOWS" = true ]; then add packers.json "packer-$C.zip"; fi
+          if [ "$LINUX" = true ]; then add packers-linux-x86_64.json "packer-$C-linux-x86_64.zip"; fi

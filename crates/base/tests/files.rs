@@ -268,5 +268,105 @@ fn data_dir_follows_the_variable() {
         PathBuf::from("/somewhere/data/devices/192.168.1.20_5555")
     );
     unsafe { std::env::set_var("PEANUTS_BUILDER_DATA", " ") };
-    assert!(data_dir().ends_with(Path::new("PeanutsNativeBuilder").join("data")));
+    let fallback = if base::LINUX {
+        PathBuf::from("PeanutsNativeBuilder")
+    } else {
+        Path::new("PeanutsNativeBuilder").join("data")
+    };
+    assert!(data_dir().ends_with(fallback));
+}
+
+/// The variables a test gives; every other one is unset.
+fn vars(set: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+    let set: Vec<(String, String)> = set
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    move |name| set.iter().find(|(k, _)| k == name).map(|(_, v)| v.into())
+}
+
+fn root(p: &str) -> PathBuf {
+    // an absolute path on every system the tests run on
+    if cfg!(windows) {
+        PathBuf::from(format!("C:{p}"))
+    } else {
+        PathBuf::from(p)
+    }
+}
+
+#[test]
+fn linux_folders_follow_xdg() {
+    let home = root("/home/pea");
+    let h = home.to_string_lossy().into_owned();
+    let home_vars = [("HOME", h.as_str()), ("USERPROFILE", h.as_str())];
+    let share = home.join(".local/share/PeanutsNativeBuilder");
+    let config = home.join(".config/PeanutsNativeBuilder/settings.json");
+    // unset, empty or relative: the home folder's defaults
+    for xdg in [None, Some(""), Some("relative/data"), Some("./data")] {
+        let mut set = home_vars.to_vec();
+        if let Some(x) = xdg {
+            set.extend([("XDG_DATA_HOME", x), ("XDG_CONFIG_HOME", x)]);
+        }
+        assert_eq!(data_dir_from(&vars(&set), true), share, "{xdg:?}");
+        assert_eq!(settings_file_from(&vars(&set), true), config, "{xdg:?}");
+    }
+    // absolute: taken
+    let data = root("/xdg/data");
+    let conf = root("/xdg/config");
+    let (d, c) = (
+        data.to_string_lossy().into_owned(),
+        conf.to_string_lossy().into_owned(),
+    );
+    let mut set = home_vars.to_vec();
+    set.extend([
+        ("XDG_DATA_HOME", d.as_str()),
+        ("XDG_CONFIG_HOME", c.as_str()),
+    ]);
+    assert_eq!(
+        data_dir_from(&vars(&set), true),
+        data.join("PeanutsNativeBuilder")
+    );
+    assert_eq!(
+        settings_file_from(&vars(&set), true),
+        conf.join("PeanutsNativeBuilder").join("settings.json")
+    );
+    // PEANUTS_BUILDER_DATA wins over XDG; one of spaces does not count
+    set.push(("PEANUTS_BUILDER_DATA", " /moved/data "));
+    assert_eq!(
+        data_dir_from(&vars(&set), true),
+        PathBuf::from("/moved/data")
+    );
+    set.pop();
+    set.push(("PEANUTS_BUILDER_DATA", "  "));
+    assert_eq!(
+        data_dir_from(&vars(&set), true),
+        data.join("PeanutsNativeBuilder")
+    );
+}
+
+#[test]
+fn windows_folders_stay_as_12_keeps_them() {
+    let home = root("/Users/pea");
+    let h = home.to_string_lossy().into_owned();
+    let local = root("/Users/pea/AppData/Local");
+    let l = local.to_string_lossy().into_owned();
+    let set = [
+        ("HOME", h.as_str()),
+        ("USERPROFILE", h.as_str()),
+        ("LOCALAPPDATA", l.as_str()),
+        ("XDG_DATA_HOME", "/xdg"),
+    ];
+    assert_eq!(
+        data_dir_from(&vars(&set), false),
+        local.join("PeanutsNativeBuilder").join("data")
+    );
+    assert_eq!(
+        settings_file_from(&vars(&set), false),
+        home.join(".peanuts_builder_win.json")
+    );
+    let moved = [
+        ("LOCALAPPDATA", l.as_str()),
+        ("PEANUTS_BUILDER_DATA", "/moved"),
+    ];
+    assert_eq!(data_dir_from(&vars(&moved), false), PathBuf::from("/moved"));
 }

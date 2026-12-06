@@ -6,7 +6,7 @@ Column {
     id: words
 
     property var card: ({})
-    readonly property bool trouble: ["unauthorized", "offline", "broken", "noapp", "oldapp", "game"].indexOf(card.state) >= 0
+    readonly property bool trouble: ["unauthorized", "noperm", "offline", "broken", "noapp", "oldapp", "game"].indexOf(card.state) >= 0
 
     spacing: 4
 

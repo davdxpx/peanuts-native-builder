@@ -678,6 +678,33 @@ pub const PACKERS: &str =
 /// The packer kit's form this builder drives (`FORMAT` in `packer_kit.py`): raised only when the builder must change to drive the
 /// packer (its command line, its folder layout).
 pub const PACKER_FORMAT: u32 = 1;
+/// This system's listing of packer kits on the `packer` release: Windows' kits stay in `packers.json`, which 1.3.0 reads; Linux's
+/// are in `packers-linux-<arch>.json`, so a Windows builder never takes a Linux kit (docs/plan/linux.md).
+pub fn packers_list() -> String {
+    packers_list_for(base::LINUX)
+}
+
+pub fn packers_list_for(linux: bool) -> String {
+    if linux {
+        format!("packers-linux-{}.json", std::env::consts::ARCH)
+    } else {
+        "packers.json".into()
+    }
+}
+
+/// What follows `packer-<upstream commit>` in this system's kit names: `.zip` on Windows, `-linux-<arch>.zip` on Linux.
+pub fn packer_suffix() -> String {
+    packer_suffix_for(base::LINUX)
+}
+
+pub fn packer_suffix_for(linux: bool) -> String {
+    if linux {
+        format!("-linux-{}.zip", std::env::consts::ARCH)
+    } else {
+        ".zip".into()
+    }
+}
+
 /// What Settings › Kits says while newer packer kits need a newer builder.
 pub const UPDATE_NEEDED: &str = "A builder update is needed for newer games";
 
@@ -711,9 +738,17 @@ pub struct Follow {
 }
 
 impl PackerKit {
-    /// The upstream commit it is built from: `packer-<commit>.zip`; None for any other name.
+    /// The upstream commit it is built from: `packer-<commit>` and this system's [`packer_suffix`]; None for any other name, so a
+    /// kit of the other system is never taken.
     pub fn commit(&self) -> Option<&str> {
-        let c = self.name.strip_prefix("packer-")?.strip_suffix(".zip")?;
+        self.commit_for(base::LINUX)
+    }
+
+    pub fn commit_for(&self, linux: bool) -> Option<&str> {
+        let c = self
+            .name
+            .strip_prefix("packer-")?
+            .strip_suffix(packer_suffix_for(linux).as_str())?;
         ((7..=40).contains(&c.len())
             && c.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
@@ -787,9 +822,10 @@ impl Packer {
     /// The newest entry of `packers.json` this builder drives and whose manifest checks out, and whether a newer one needs a
     /// newer builder.
     fn published(&self, kits: &dyn Fn(&str) -> Kits) -> Result<(Option<Follow>, bool), Error> {
-        let raw = get(&format!("{}packers.json", self.base), 1 << 20)?;
+        let list = packers_list();
+        let raw = get(&format!("{}{list}", self.base), 1 << 20)?;
         let mut all: Vec<PackerKit> =
-            serde_json::from_slice(&raw).map_err(|e| refused(format!("packers.json: {e}")))?;
+            serde_json::from_slice(&raw).map_err(|e| refused(format!("{list}: {e}")))?;
         all.retain(|k| k.commit().is_some() && base::version_key(&k.peanuts).is_some());
         all.sort_by_key(|k| std::cmp::Reverse(base::version_key(&k.peanuts)));
         let mut update_needed = false;

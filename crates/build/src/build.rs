@@ -400,9 +400,15 @@ pub fn tool_env(
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    let dotnet = [py_dir.join("dotnet"), py_dir.join("Library").join("dotnet")]
-        .into_iter()
-        .find(|p| p.is_dir());
+    // conda's .NET: <env>/dotnet or <env>/Library/dotnet on Windows, <env>/lib/dotnet beside <env>/bin on Linux
+    let env_dir = py_dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dotnet = [
+        py_dir.join("dotnet"),
+        py_dir.join("Library").join("dotnet"),
+        env_dir.join("lib").join("dotnet"),
+    ]
+    .into_iter()
+    .find(|p| p.is_dir());
     let mut bins = vec![
         py_dir.clone(),
         py_dir.join("Library").join("bin"),

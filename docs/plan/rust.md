@@ -70,4 +70,4 @@ A Cargo workspace at the repository root replaces the Python in `gui/`; the QML 
 ## Not in 1.3
 
 - New features: they come after the switch.
-- Linux: the same crates build for Linux, and its packaging follows 1.3.
+- Linux: the same crates build for Linux, and its packaging follows 1.3 ([linux.md](linux.md)).
