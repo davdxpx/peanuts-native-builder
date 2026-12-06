@@ -150,6 +150,7 @@ struct State {
     /// When the page's clock last moved.
     clock: Option<std::time::Instant>,
     devices: crate::hub::Devices,
+    saves: devices::saves::SavesModel,
 }
 
 /// What the builder release says about itself (`release.json` beside the program): the Peanuts Native version it is based on and the
@@ -299,6 +300,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             cover_number: 0,
             clock: None,
             devices,
+            saves: Default::default(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -637,6 +639,14 @@ fn after_hub() {
                 }
             }
             devices::devices::HubEvent::Found(serial) => {
+                let job = with(|s| {
+                    let carry = s.settings.continue_saves != "off";
+                    s.saves.found(&s.devices.hub, &serial, carry)
+                })
+                .flatten();
+                if let Some(job) = job {
+                    back_up(job);
+                }
                 if let Some(h) = object!(hub) {
                     h.found(qs(&serial));
                 }
@@ -684,6 +694,76 @@ fn show_hub() {
     if let Some(mut b) = backend() {
         b.as_mut().set_devices(qmap(&phones));
     }
+}
+
+// ---- Saves ----
+
+/// A backup of a device that settled, on a thread.
+fn back_up(job: devices::saves::BackupJob) {
+    let (Some(adb), Some(qt)) = (with(|s| s.devices.adb.clone()), qt()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let got = devices::saves::backup_settled(&adb, &base::data_dir(), &job);
+        let _ = qt.queue(move |_| backed_up(job, got));
+    });
+}
+
+fn backed_up(job: devices::saves::BackupJob, got: devices::Result<devices::saves::Settled>) {
+    let line = with(|s| s.saves.backed_up(&s.devices.hub, &job, got)).flatten();
+    if let Some(line) = line {
+        with(|s| s.builder.log.add(&line, ""));
+    }
+    show_saves();
+}
+
+/// `backend.saves`: Settings › Saves' line, busy, and the Continue question shown now.
+fn show_saves() {
+    let space = devices::saves::space(&base::data_dir());
+    let mut summary = serde_json::to_value(&space)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    summary.insert(
+        "words".into(),
+        Value::String(devices::saves::summary_words(&space)),
+    );
+    let Some((busy, offer)) = with(|s| {
+        (
+            s.saves.busy.clone(),
+            s.saves
+                .offers
+                .first()
+                .and_then(|q| serde_json::to_value(q).ok()),
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut sv) = object!(saves) {
+        sv.as_mut().set_summary(qmap(&summary));
+        sv.as_mut().set_busy(qs(&busy));
+        sv.as_mut().set_offer(obj(offer.unwrap_or(Value::Null)));
+        sv.changed();
+    }
+}
+
+fn save_put(serial: String, got: devices::Result<devices::saves::Put>) {
+    let done = with(|s| s.saves.put_done(&s.devices.hub, &serial, &got));
+    if let Some((words, ok)) = done {
+        toast(&words);
+        if ok {
+            // its game's save time, and a backup of the save it has now
+            let look = with(|s| {
+                let d = &mut s.devices;
+                d.watch.look_again(&d.hub, &serial)
+            })
+            .flatten();
+            if let Some(look) = look {
+                read_device(look);
+            }
+        }
+    }
+    show_saves();
 }
 
 /// Runs a change on the hub, then shows it again.
@@ -1458,58 +1538,129 @@ pub struct SavesRust {
     pub(crate) offer: QMap_QString_QVariant,
 }
 
-/// Settings › Saves: the store's size, its backups and their games, in 1.2's words.
-fn space_words(size: u64, backups: usize, games: usize) -> String {
-    if backups == 0 {
-        return "No backups yet".into();
-    }
-    let size = if size >= 1 << 30 {
-        format!("{:.1} GB", size as f64 / (1u64 << 30) as f64)
-    } else {
-        format!("{} MB", (size as f64 / (1u64 << 20) as f64).round())
-    };
-    let s = |n: usize| if n != 1 { "s" } else { "" };
-    format!(
-        "{size} · {backups} backup{} of {games} game{}",
-        s(backups),
-        s(games)
-    )
-}
-
 impl Saves {
-    pub fn settled(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
-    pub fn carry_on(self: Pin<&mut Self>, _ident: QString) {}
-    pub fn count(mut self: Pin<&mut Self>) {
-        // a short walk of the store, as 1.2's thread did; it is small and runs once a window opens
-        let got = devices::saves::space(&base::data_dir());
-        let mut map = serde_json::to_value(&got)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        map.insert(
-            "words".into(),
-            Value::String(space_words(got.size, got.backups, got.games)),
-        );
-        self.as_mut().set_summary(qmap(&map));
-        self.changed();
+    pub fn settled(self: Pin<&mut Self>, serial: QString, transport: QString, package: QString) {
+        let job = with(|s| {
+            let (on, carry) = (
+                s.settings.backup_saves != "off",
+                s.settings.continue_saves != "off",
+            );
+            s.saves.settled(
+                &serial.to_string(),
+                &transport.to_string(),
+                &package.to_string(),
+                on,
+                carry,
+            )
+        })
+        .flatten();
+        if let Some(job) = job {
+            back_up(job);
+        }
+    }
+    /// The answer to the Continue question: the other device's save is put, or not offered there again until it changes.
+    pub fn carry_on(self: Pin<&mut Self>, ident: QString) {
+        match with(|s| s.saves.carry_on(&ident.to_string())).flatten() {
+            Some(devices::saves::CarryOn::Put {
+                serial,
+                title_id,
+                ident,
+            }) => start_put(serial, title_id, ident),
+            Some(devices::saves::CarryOn::No {
+                device,
+                title_id,
+                theirs,
+            }) => {
+                devices::saves::see(&base::data_dir(), &device, &title_id, None, Some(&theirs));
+            }
+            None => {}
+        }
+        show_saves();
+    }
+    pub fn count(self: Pin<&mut Self>) {
+        show_saves();
     }
     pub fn for_game(
         self: Pin<&mut Self>,
-        _serial: QString,
-        _title_id: QString,
+        serial: QString,
+        title_id: QString,
     ) -> QMap_QString_QVariant {
-        QMap_QString_QVariant::default()
+        let got = with(|s| {
+            s.saves.for_game(
+                &base::data_dir(),
+                &serial.to_string(),
+                &title_id.to_string(),
+            )
+        });
+        obj(got
+            .and_then(|g| serde_json::to_value(g).ok())
+            .unwrap_or(Value::Null))
     }
+    /// The restore question for one of forGame's rows.
     pub fn ask(
         self: Pin<&mut Self>,
-        _serial: QString,
-        _title_id: QString,
-        _ident: QString,
-        _name: QString,
+        serial: QString,
+        title_id: QString,
+        game: QString,
+        ident: QString,
     ) -> QString {
-        QString::default()
+        let (serial, tid) = (serial.to_string(), title_id.to_string().to_uppercase());
+        let words = with(|s| {
+            let device = s
+                .devices
+                .hub
+                .record(&serial)
+                .and_then(|r| r.get("name").and_then(Value::as_str))
+                .unwrap_or("device")
+                .to_string();
+            let save = s
+                .devices
+                .watch
+                .last
+                .get(&serial)
+                .and_then(|inv| inv.games.iter().find(|g| g.title_id == tid))
+                .and_then(|g| g.save)
+                .map(|(_, time)| time as f64);
+            devices::saves::SavesModel::ask_restore(
+                &base::data_dir(),
+                &device,
+                &tid,
+                &game.to_string(),
+                &ident.to_string(),
+                save,
+            )
+        });
+        qs(&words.unwrap_or_default())
     }
-    pub fn put(self: Pin<&mut Self>, _serial: QString, _title_id: QString, _ident: QString) {}
+    /// Put this save on the device, after its question.
+    pub fn put(self: Pin<&mut Self>, serial: QString, title_id: QString, ident: QString) {
+        start_put(serial.to_string(), title_id.to_string(), ident.to_string());
+    }
+}
+
+/// A save put on a device, on a thread.
+fn start_put(serial: String, title_id: String, ident: String) {
+    let job = with(|s| {
+        s.saves
+            .put(&s.devices.hub, &serial)
+            .map(|(t, p)| (t, p, s.devices.adb.clone()))
+    })
+    .flatten();
+    show_saves();
+    let (Some((transport, package, adb)), Some(qt)) = (job, qt()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let got = devices::saves::put(
+            &adb,
+            &base::data_dir(),
+            &transport,
+            &package,
+            &title_id,
+            &ident,
+        );
+        let _ = qt.queue(move |_| save_put(serial, got));
+    });
 }
 
 #[derive(Default)]
@@ -1614,15 +1765,5 @@ mod tests {
             last_words("2026-12-04T21:30:00", now),
             "Last looked 04 Dec 2026 at 21:30"
         );
-    }
-
-    #[test]
-    fn the_saves_line_reads_as_in_1_2() {
-        assert_eq!(space_words(0, 0, 0), "No backups yet");
-        assert_eq!(
-            space_words(18_350_080, 7, 3),
-            "18 MB · 7 backups of 3 games"
-        );
-        assert_eq!(space_words(3 << 30, 1, 1), "3.0 GB · 1 backup of 1 game");
     }
 }
