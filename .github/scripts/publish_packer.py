@@ -9,12 +9,15 @@ docs/plan/linux.md). CI never signs: the private key is never on GitHub.
 
 The run must be a successful run of packer-kit.yml on the default branch, from a commit that is on it, with at most one artifact
 per system: packer-kit-<version> (packer-<upstream commit>.zip and packer-meta.json) and packer-kit-linux-<version>
-(packer-<upstream commit>-linux-x86_64.zip and packer-meta.json). Every kit is checked and signed before anything is uploaded. The version must be its Peanuts Native tag's, the
-kit's commit the one that tag points at, the version not listed yet, and the published packers.json must check out with the
-builder's update keys. The new list's signature must check out with the keys of this working tree and of the latest builder
-release. The kit is uploaded first, then packers.json with packers.json.sig. --adopt downloads every kit listed and checks its
-size, SHA-256 and upstream commit before it signs. What CI built is trusted as built: this checks where it came from, not
-what is inside. Needs the GitHub CLI (gh), signed in, openssl and git.
+(packer-<upstream commit>-linux-x86_64.zip and packer-meta.json). Each system is published on its own: a kit refused for one
+system never stops the other's, and the run names what it skipped and why (exit code 1). Within a system nothing is uploaded
+before its kit passed every check and its new list is signed. The version must be its Peanuts Native tag's, the kit's commit
+the one that tag points at, the version not listed yet, and the published list must check out with the builder's update keys.
+The new list's signature must check out with the keys of this working tree and of the latest builder release. The kit is
+uploaded first, then the list with its .sig. A kit its list names already, the same file, is done: a run again after an upload
+broke off finishes the other system. --adopt downloads every kit listed and checks its size, SHA-256 and upstream commit before
+it signs. What CI built is trusted as built: this checks where it came from, not what is inside. Needs the GitHub CLI (gh),
+signed in, openssl and git.
 """
 from __future__ import annotations
 
@@ -229,7 +232,66 @@ def adopt(repo: str, key: Path, dry_run: bool) -> int:
         return 0
 
 
+def listed_already(listing: bytes | None, meta: dict, kit: Path) -> bool:
+    """Whether the list names this very kit already (a run again after an upload broke off): that system is done. Another kit of
+    the same Peanuts Native version is refused, as packer_kit.add refuses it."""
+    for e in entries_of(listing) if listing is not None else []:
+        if e.get("peanuts") == meta["peanuts"]:
+            if (e.get("name"), e.get("size"), e.get("sha256")) == (kit.name, kit.stat().st_size, sha256(kit)):
+                return True
+            raise Refused(f"the list names another kit of Peanuts Native {meta['peanuts']} already: {e.get('name')}")
+    return False
+
+
+def prepare(repo: str, run_id: str, run: dict, branch: str, name: str, listing_name: str, own: Path, key: Path):
+    """One system's kit checked and its new list signed, nothing uploaded: (the kit, the signed list, the release's files); None
+    when its list names this very kit already."""
+    for sub in ("kit", "published", "there", "out"):
+        (own / sub).mkdir(parents=True)
+    gh("run", "download", run_id, "--repo", repo, "--name", name, "--dir", str(own / "kit"))
+    meta, kit = check_artifact(own / "kit", listing_name)
+    if not name.endswith(f"-{meta['peanuts']}"):
+        raise Refused(f"the artifact {name} holds the kit of Peanuts Native {meta['peanuts']}")
+    commit, latest = upstream_says(meta["tag"])
+    print(f"Packer kit of Peanuts Native {meta['peanuts']} for {listing_name}: {kit.name}, {kit.stat().st_size} bytes")
+    print(f"  built by run {run_id} from {str(run.get('headSha'))[:8]} on {branch}")
+    print(f"  upstream {meta['tag']} at {meta['upstream']}; {meta['tag']} points at {commit[:8]} upstream")
+    print(f"  upstream's latest release: {latest}")
+    if tag_version(meta["tag"]) != meta["peanuts"]:
+        raise Refused(f"the kit says Peanuts Native {meta['peanuts']}, but its tag {meta['tag']} is {tag_version(meta['tag'])}")
+    if not commit.startswith(meta["upstream"]):
+        raise Refused(f"{meta['tag']} points at {commit[:8]} upstream, not at the kit's {meta['upstream']}")
+    print(f"  version and tag agree, the commit is upstream's, {str(run.get('headSha'))[:8]} is on {branch}")
+    listing, sig, assets = published_list(repo, own / "published", listing_name)
+    if listing is not None:
+        print(f"  {listing_name} as published checks out with keys/{check_signed(listing, sig, name=listing_name).name}")
+    if listed_already(listing, meta, kit):
+        print(f"  {listing_name} lists {kit.name} already, the same file: done")
+        return None
+    if assets and kit.name in assets:
+        if measure(repo, kit.name, own / "there") != (kit.stat().st_size, sha256(kit)):
+            raise Refused(f"another {kit.name} is on the packer release already")
+    new = new_list(listing, meta, kit, listing_name)
+    new_sig, pub = signing.sign_checked(new, key)
+    for line in installed(repo, new, new_sig):
+        print(f"  {line}")
+    print(f"  the new {listing_name} is signed, checks out with keys/{pub.name}:")
+    show(json.loads(new))
+    (own / "out" / listing_name).write_bytes(new)
+    (own / "out" / f"{listing_name}.sig").write_bytes(new_sig)
+    return kit, own / "out" / listing_name, assets
+
+
+def upload(repo: str, kit: Path, out: Path, assets: dict | None) -> None:
+    """One system: the kit first (a list never names a file that is not there), then its list with the signature."""
+    if not (assets and kit.name in assets):
+        gh("release", "upload", TAG, "--repo", repo, str(kit))
+    gh("release", "upload", TAG, "--repo", repo, str(out), f"{out}.sig", "--clobber")
+
+
 def publish(repo: str, run_id: str, key: Path, dry_run: bool) -> int:
+    """Each system's kit on its own: one refused never stops the other. Within a system nothing is uploaded before its kit passed
+    every check and its list is signed. 1 when a system was not published, with why."""
     run = json.loads(gh("run", "view", run_id, "--repo", repo, "--json", "conclusion,status,headBranch,headSha,workflowName"))
     branch = json.loads(gh("repo", "view", repo, "--json", "defaultBranchRef"))["defaultBranchRef"]["name"]
     if run.get("status") != "completed" or run.get("conclusion") != "success":
@@ -245,54 +307,37 @@ def publish(repo: str, run_id: str, key: Path, dry_run: bool) -> int:
     if not on_branch(repo, str(run.get("headSha")), branch):
         raise Refused(f"the run built {str(run.get('headSha'))[:8]}, which is not on {branch}")
     with tempfile.TemporaryDirectory() as tmp:
-        folder = Path(tmp)
-        ready = []  # every kit checked and its list signed before anything is uploaded
+        ready, done, skipped = [], [], []
         for name, listing_name in zip(names, lists):
-            own = folder / listing_name
-            for sub in ("kit", "published", "there", "out"):
-                (own / sub).mkdir(parents=True)
-            gh("run", "download", run_id, "--repo", repo, "--name", name, "--dir", str(own / "kit"))
-            meta, kit = check_artifact(own / "kit", listing_name)
-            if not name.endswith(f"-{meta['peanuts']}"):
-                raise Refused(f"the artifact {name} holds the kit of Peanuts Native {meta['peanuts']}")
-            commit, latest = upstream_says(meta["tag"])
-            print(f"Packer kit of Peanuts Native {meta['peanuts']} for {listing_name}: {kit.name}, {kit.stat().st_size} bytes")
-            print(f"  built by run {run_id} from {str(run.get('headSha'))[:8]} on {branch}")
-            print(f"  upstream {meta['tag']} at {meta['upstream']}; {meta['tag']} points at {commit[:8]} upstream")
-            print(f"  upstream's latest release: {latest}")
-            if tag_version(meta["tag"]) != meta["peanuts"]:
-                raise Refused(f"the kit says Peanuts Native {meta['peanuts']}, but its tag {meta['tag']} is {tag_version(meta['tag'])}")
-            if not commit.startswith(meta["upstream"]):
-                raise Refused(f"{meta['tag']} points at {commit[:8]} upstream, not at the kit's {meta['upstream']}")
-            print(f"  version and tag agree, the commit is upstream's, {str(run.get('headSha'))[:8]} is on {branch}")
-            listing, sig, assets = published_list(repo, own / "published", listing_name)
-            if listing is not None:
-                print(f"  {listing_name} as published checks out with keys/{check_signed(listing, sig, name=listing_name).name}")
-            if assets and kit.name in assets:
-                if measure(repo, kit.name, own / "there") != (kit.stat().st_size, sha256(kit)):
-                    raise Refused(f"another {kit.name} is on the packer release already")
-            new = new_list(listing, meta, kit, listing_name)
-            new_sig, pub = signing.sign_checked(new, key)
-            for line in installed(repo, new, new_sig):
-                print(f"  {line}")
-            print(f"  the new {listing_name} is signed, checks out with keys/{pub.name}:")
-            show(json.loads(new))
-            (own / "out" / listing_name).write_bytes(new)
-            (own / "out" / f"{listing_name}.sig").write_bytes(new_sig)
-            ready.append((kit, own / "out" / listing_name, assets))
+            try:
+                got = prepare(repo, run_id, run, branch, name, listing_name, Path(tmp) / listing_name, key)
+            except Refused as e:
+                skipped.append((listing_name, str(e)))
+                continue
+            if got is None:
+                done.append((listing_name, "listed already, the same kit: nothing to do"))
+            else:
+                ready.append((listing_name, got))
         if dry_run:
-            print("dry run: nothing uploaded")
-            return 0
-        if release_assets(repo) is None:
-            gh("release", "create", TAG, "--repo", repo, "--prerelease", "--title", "Packer kits", "--notes",
-               "The packer kit of each Peanuts Native release, fetched by the builder (packers.json lists the Windows kits, "
-               "packers-linux-x86_64.json the Linux kits; each .sig signs its list). Not a builder release.")
-        for kit, out, assets in ready:
-            if not (assets and kit.name in assets):
-                gh("release", "upload", TAG, "--repo", repo, str(kit))  # the kit first: a list never names a file not there
-            gh("release", "upload", TAG, "--repo", repo, str(out), f"{out}.sig", "--clobber")
-            print(f"Published: {kit.name}, {out.name} and {out.name}.sig")
-        return 0
+            done += [(listing_name, f"{kit.name} checked and signed, nothing uploaded (dry run)")
+                     for listing_name, (kit, _, _) in ready]
+        elif ready:
+            if release_assets(repo) is None:
+                gh("release", "create", TAG, "--repo", repo, "--prerelease", "--title", "Packer kits", "--notes",
+                   "The packer kit of each Peanuts Native release, fetched by the builder (packers.json lists the Windows kits, "
+                   "packers-linux-x86_64.json the Linux kits; each .sig signs its list). Not a builder release.")
+            for listing_name, (kit, out, assets) in ready:
+                try:
+                    upload(repo, kit, out, assets)
+                except Refused as e:
+                    skipped.append((listing_name, f"the upload broke off ({e}); run this again to finish it"))
+                    continue
+                done.append((listing_name, f"published {kit.name}, {out.name} and {out.name}.sig"))
+        for listing_name, what in done:
+            print(f"{listing_name}: {what}")
+        for listing_name, why in skipped:
+            print(f"{listing_name}: not published: {why}", file=sys.stderr)
+        return 1 if skipped else 0
 
 
 def main(argv: list[str] | None = None) -> int:
