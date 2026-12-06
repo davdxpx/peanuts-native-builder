@@ -238,6 +238,7 @@ bool open(Window& w)
     w.engine.addImageProvider(QStringLiteral("cover"), new Covers(false));
     w.engine.addImageProvider(QStringLiteral("shelf"), new Covers(true));
     w.engine.rootContext()->setContextProperty(QStringLiteral("backend"), w.backend);
+    window_ready(*w.backend);  // 1.2's starting values, before Main.qml's bindings read them
     w.engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
     if (w.engine.rootObjects().isEmpty())
         return false;
@@ -448,7 +449,6 @@ int run_window()
     titleBar();
     QObject::connect(window, &QQuickWindow::colorChanged, window, titleBar);
     QObject::connect(backend, &Backend::finished, window, [window] { window->alert(0); });
-    window_ready(*backend);
     // what the builder's threads did, taken in every 80 ms (as 1.2)
     auto* drainer = new QTimer(backend);
     drainer->setInterval(80);
@@ -471,7 +471,6 @@ int draw_pictures(const QString& folder)
     Window w;
     if (!open(w))
         return 1;
-    window_ready(*w.backend);
     drain(*w.backend);
     QDir().mkpath(folder);
     auto settle = [](int ms) {

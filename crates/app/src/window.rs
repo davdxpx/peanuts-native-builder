@@ -272,6 +272,23 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     b.as_mut()
         .set_builder_version(qs(&base::builder_version(&base::app_root())));
     b.as_mut().set_version(qs(&version));
+    // what 1.2's Backend starts with (OPTIONS and the maps it sets in __init__)
+    b.as_mut().set_state(qs("empty"));
+    b.as_mut().set_options(obj(serde_json::json!({
+        "update": "", "anyVersion": false, "forceNup": false, "noShaders": false, "dryRun": false, "push": false, "serial": ""
+    })));
+    b.as_mut()
+        .set_tools(obj(serde_json::json!({ "state": "", "rows": [] })));
+    b.as_mut().set_profiles(obj(
+        serde_json::json!({ "state": "", "message": "", "sha": "", "games": [] }),
+    ));
+    b.as_mut()
+        .set_devices(obj(serde_json::json!({ "state": "", "list": [] })));
+    b.as_mut()
+        .set_progress(obj(serde_json::json!({ "elapsed": "0:00" })));
+    if let Some(u) = object!(updates) {
+        u.set_progress(obj(serde_json::json!({ "fraction": 0.0, "words": "" })));
+    }
     show_watched();
     show_prefs(b.as_mut());
     if let Some(s) = object!(saves) {
