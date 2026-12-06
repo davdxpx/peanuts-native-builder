@@ -186,6 +186,7 @@ struct State {
     app_updates: devices::setup::Updates,
     /// peanuts_apk of this builder's release.json, once read.
     apk: Option<devices::setup::ApkEntry>,
+    after_kits: Option<AfterKits>,
 }
 
 /// Tools › Storage.
@@ -397,6 +398,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             sheet_looked: None,
             app_updates: Default::default(),
             apk: None,
+            after_kits: None,
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -1099,6 +1101,86 @@ fn update_app(serial: String) {
                 refresh_apps(serial);
             }
             show_setup();
+        });
+    });
+}
+
+// ---- Kits ----
+
+/// The kit-download question (docs/plan/rust.md, Asking first).
+pub const KITS_QUESTION: &str = "The packer (110 MB) and each game's build kit (a few hundred KB) are fetched from GitHub when they are needed. Nothing is fetched before you allow it.";
+
+/// What waits for the answer to the kit-download question.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterKits {
+    Profiles,
+}
+
+/// The Games page's words for a refresh of the kits (1.2's words for its profile update): its state, the notice, a toast.
+/// `Ok(true)`: newer packers need a newer builder.
+pub fn profiles_result(
+    got: &Result<bool, kits::Error>,
+) -> (&'static str, &'static str, Option<&'static str>) {
+    match got {
+        Ok(false) => ("done", "", Some("The profiles are up to date")),
+        Ok(true) => (
+            "release",
+            "The new profiles need a newer builder. Install the latest release.",
+            None,
+        ),
+        Err(kits::Error::NotAllowed) => ("", "", None),
+        Err(_) => (
+            "failed",
+            "The update did not finish. The profiles are unchanged. Check the internet connection, then try again.",
+            None,
+        ),
+    }
+}
+
+/// The newest packer of packers.json, and the signed manifest, index and history of its build kits, on a thread.
+fn refresh_kits() {
+    let Some(mut b) = backend() else { return };
+    let mut profiles = from_qmap(&b.profiles().clone());
+    profiles.insert("state".into(), Value::String("updating".into()));
+    profiles.insert("message".into(), Value::String(String::new()));
+    b.as_mut().set_profiles(qmap(&profiles));
+    let (peanuts, floor) = release();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let (app, update_needed) = match floor {
+            Some(floor) => {
+                let url = floor.url(&base::builder_version(&base::app_root()));
+                let follow =
+                    kits::Packer::default().follow(floor, &url, &|app: &str| kits::Kits::new(app));
+                let app = if follow.kit.peanuts.is_empty() {
+                    peanuts.clone()
+                } else {
+                    follow.kit.peanuts.clone()
+                };
+                (app, follow.update_needed)
+            }
+            None => (peanuts.clone(), false),
+        };
+        let got = kits::Kits::new(&app).refresh().map(|()| update_needed);
+        let _ = qt.queue(move |_| {
+            let (state, message, said) = profiles_result(&got);
+            if let Err(e) = &got {
+                with(|s| {
+                    s.builder
+                        .log
+                        .add(&format!("[ERROR] The kits could not be refreshed: {e}"), "")
+                });
+            }
+            if let Some(mut b) = backend() {
+                let mut profiles = from_qmap(&b.profiles().clone());
+                profiles.insert("state".into(), Value::String(state.into()));
+                profiles.insert("message".into(), Value::String(message.into()));
+                b.as_mut().set_profiles(qmap(&profiles));
+            }
+            if let Some(words) = said {
+                toast(words);
+            }
+            load_profiles();
         });
     });
 }
@@ -2073,6 +2155,7 @@ pub struct BackendRust {
     pub(crate) builder_version: QString,
     pub(crate) keys_file: QString,
     pub(crate) version: QString,
+    pub(crate) kits_question: QString,
     pub(crate) log: *mut QObject,
     pub(crate) up_next: *mut QObject,
     pub(crate) library: *mut QObject,
@@ -2211,7 +2294,37 @@ impl qobject::Backend {
         }
     }
     // the game profiles and the tools come with the packer kit (kits); the devices with pnb-devices in the next pull request
-    pub fn update_profiles(self: Pin<&mut Self>) {}
+    /// Games › Update profiles: the game tables come as build kits, so this refreshes the kits (the newest packer of packers.json
+    /// and its signed manifest, index and history), after the kit-download question when kit downloads are not allowed.
+    pub fn update_profiles(mut self: Pin<&mut Self>) {
+        if from_qmap(&self.profiles().clone())
+            .get("state")
+            .and_then(Value::as_str)
+            == Some("updating")
+        {
+            return;
+        }
+        if kits::allowed(&base::settings_file()) != Some(true) {
+            with(|s| s.after_kits = Some(AfterKits::Profiles));
+            self.as_mut().set_kits_question(qs(KITS_QUESTION));
+            return;
+        }
+        refresh_kits();
+    }
+    pub fn answer_kits(mut self: Pin<&mut Self>, allow: bool) {
+        self.as_mut().set_kits_question(QString::default());
+        let then = with(|s| s.after_kits.take()).flatten();
+        if !allow {
+            return;
+        }
+        if kits::set_allowed(&base::settings_file(), true).is_err() {
+            toast("The answer could not be kept");
+        }
+        match then {
+            Some(AfterKits::Profiles) => refresh_kits(),
+            None => {}
+        }
+    }
     /// Tools: the importer, the adb server, and the packer's own check of its Python, .NET and scripts (builder_app.checkTools).
     pub fn check_tools(mut self: Pin<&mut Self>) {
         if from_qmap(&self.tools().clone())
@@ -3540,6 +3653,27 @@ impl Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_of_the_kits_reads_as_the_profile_update_of_1_2() {
+        assert_eq!(
+            profiles_result(&Ok(false)),
+            ("done", "", Some("The profiles are up to date"))
+        );
+        assert_eq!(profiles_result(&Ok(true)).0, "release");
+        let offline = profiles_result(&Err(kits::Error::Network("offline".into())));
+        assert_eq!(offline.0, "failed");
+        assert!(offline.1.contains("Check the internet connection"));
+        assert_eq!(
+            profiles_result(&Err(kits::Error::Refused("no signature".into()))).0,
+            "failed"
+        );
+        assert_eq!(
+            profiles_result(&Err(kits::Error::NotAllowed)),
+            ("", "", None),
+            "nothing to say before the question"
+        );
+    }
 
     #[test]
     fn every_setting_of_1_2_has_its_field() {

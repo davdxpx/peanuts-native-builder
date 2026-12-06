@@ -77,6 +77,8 @@ pub mod qobject {
         #[qproperty(QString, builder_version)]
         #[qproperty(QString, keys_file)]
         #[qproperty(QString, version)]
+        /// The kit-download question's words while it is asked, "" otherwise (KitsSheet.qml).
+        #[qproperty(QString, kits_question)]
         #[qproperty(*mut QObject, log)]
         #[qproperty(*mut QObject, up_next)]
         #[qproperty(*mut QObject, library)]
@@ -144,6 +146,9 @@ pub mod qobject {
         fn check_tools(self: Pin<&mut Backend>);
         #[qinvokable]
         fn find_devices(self: Pin<&mut Backend>);
+        /// The answer to the kit-download question.
+        #[qinvokable]
+        fn answer_kits(self: Pin<&mut Backend>, allow: bool);
     }
 
     impl cxx_qt::Threading for Backend {}
