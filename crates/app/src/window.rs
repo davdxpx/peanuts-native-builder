@@ -1784,7 +1784,7 @@ impl Saves {
                 .and_then(|inv| inv.games.iter().find(|g| g.title_id == tid))
                 .and_then(|g| g.save)
                 .map(|(_, time)| time as f64);
-            devices::saves::SavesModel::ask_restore(
+            s.saves.ask_restore(
                 &base::data_dir(),
                 &device,
                 &tid,
