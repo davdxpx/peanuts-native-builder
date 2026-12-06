@@ -107,5 +107,6 @@ echo "=== the kit, zipped, and unpacked again as the builder does: the packer fi
 python3 "$(dirname "$0")/packer_kit.py" "$KIT" "$ZIP"
 mkdir -p "$WORK/unpacked"
 unzip -q "$ZIP" -d "$WORK/unpacked"
-"$WORK/unpacked/env/bin/python3" "$WORK/unpacked/upstream/scripts/pack_android.py" --help > /dev/null
-echo "ok pack_android.py starts from the zipped kit"
+# the packer's entry points with their module-level imports, each setting sys.path as it does in a build; none of them builds
+U="$WORK/unpacked/upstream"
+"$WORK/unpacked/env/bin/python3" -c "import runpy, sys; [runpy.run_path(p, run_name='kit_check') for p in sys.argv[1:]]; print('ok', len(sys.argv) - 1, 'entry points')"   "$U/scripts/pack_android.py" "$U/dm/tools/recommend.py" "$U/dm/tools/docs_patches.py"
