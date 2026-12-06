@@ -74,8 +74,8 @@ echo "=== the Oodle worker (peanuts/.build/ooz/unoodle; its GPL source is in ups
 sh "$UP/dm/third_party/ooz/build.sh" "$KIT/upstream/peanuts/.build/ooz/unoodle" g++ -static-libstdc++ -static-libgcc
 
 echo "=== what the packer never runs leaves the environment (the checks below run without it)"
-# headers (the two modules are built above), pip, the terminal database, and libpython's shared copy when python3.14 carries it
-rm -rf "$KIT/env/include" "$KIT/env/share/terminfo" "$KIT"/env/lib/python3.*/site-packages/pip "$KIT"/env/lib/python3.*/site-packages/pip-*
+# headers (the two modules are built above), pip, the terminal database with its link in lib, and libpython's shared copy when python3.14 carries it
+rm -rf "$KIT/env/include" "$KIT/env/share/terminfo" "$KIT/env/lib/terminfo" "$KIT"/env/lib/python3.*/site-packages/pip "$KIT"/env/lib/python3.*/site-packages/pip-*
 if ! ldd "$KIT/env/bin/python3.14" | grep -q libpython; then
   rm -f "$KIT"/env/lib/libpython3.*.so*
 fi
