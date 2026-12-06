@@ -1,7 +1,7 @@
 <!-- Developed by @davdxpx -->
 # 1.3: a small builder in Rust, with kits
 
-**What the user gains:** the download shrinks from about 245 MB to about 20 MB. The builder starts at once, and it fetches only what the games you build need: the packer once, then each game's build kit when you build that game. Everything 1.2 does stays: the look, the devices, the saves, the tasks, the reports and the watched folders.
+**What the user gains:** the download shrinks from about 245 MB to about 35 MB. The builder starts at once, and it fetches only what the games you build need: the packer once, then each game's build kit when you build that game. Everything 1.2 does stays: the look, the devices, the saves, the tasks, the reports and the watched folders.
 
 Part of 1.3, as several pull requests in the order below. The app needs nothing new.
 
@@ -14,11 +14,21 @@ Part of 1.3, as several pull requests in the order below. The app needs nothing 
 | .NET | 35 MB | the upstream shader translator |
 | the rest | about 35 MB | `adb`, the importer, the upstream tools |
 
-The window moves to Rust, so Qt goes. The game tables come as build kits. The packer and the shader translator stay what upstream ships, but they come as one kit that is fetched once, so they are no longer part of the download.
+The window stays the Qt Quick window of 1.2 (`gui/qml`), driven by a Rust program instead of Python, so Python and Qt for Python leave the download and only the Qt libraries and QML modules the window uses stay. The game tables come as build kits. The packer and the shader translator stay what upstream ships, but they come as one kit that is fetched once, so they are no longer part of the download.
+
+## What 1.3 downloads
+
+| File | Size | What it holds |
+|---|---|---|
+| `PeanutsBuilder-Windows-Portable-<version>.zip` | 35 MB | the program (12 MB), the Qt runtime and the QML modules of its window, adb, the importer, the Visual C++ runtime (87 MB unpacked) |
+| `PeanutsBuilder-Setup-<version>.exe` | 30 MB | the same, as a setup |
+| `packer-<upstream commit>.zip` | 108 MB, once | the packer kit: Python, .NET, upstream's tools, no game tables |
+
+Measured on Windows with Qt 6.10.1.
 
 ## What is downloaded
 
-- **The builder:** one Rust program with its window, `PeanutsBuilder-Setup-<version>.exe` or `PeanutsBuilder-Windows-Portable-<version>.zip`, about 20 MB. It reads game files, lists devices, keeps the library, saves and tasks, and talks to devices on its own.
+- **The builder:** one Rust program, the Qt runtime of its window (deployed with `windeployqt`, only the QML modules `gui/qml` imports), adb and the importer, `PeanutsBuilder-Setup-<version>.exe` or `PeanutsBuilder-Windows-Portable-<version>.zip`, about 35 MB. It reads game files, lists devices, keeps the library, saves and tasks, and talks to devices on its own.
 - **The packer kit:** Python, .NET, the importer and upstream's tools and scripts without `dm/games`. A builder release names the one it starts from in `release.json` (`packer`). Each Peanuts Native release also gets its packer kit on this repository's `packer` release, listed in `packers.json`. Before a build the builder takes the newest one it can drive whose build kits are signed, so new games arrive without a builder update ([../specs/versioning.md](../specs/versioning.md#new-games-without-a-builder-update)). The download is about 110 MB, once for each Peanuts Native release you build with.
 - **Build kits:** the per-game tables, exactly as Peanuts Native's app gets them (`peanuts/docs/BUILD-KITS.md` upstream). They come from the signed `kits` release of `igawa6/peanuts-native`, a few hundred KB each. A kit is taken only when its SHA-256 is the one a manifest names whose signature checks out with the key in `peanuts/kits/signing-key.pub`. It is put where the packer reads `dm/games/<title ID>/`, before the build of that game.
 
@@ -30,7 +40,7 @@ The window moves to Rust, so Qt goes. The game tables come as build kits. The pa
 
 ## The program
 
-A Cargo workspace at the repository root replaces `gui/`. Each crate does one job, and the window crate is the only one that knows Slint:
+A Cargo workspace at the repository root replaces the Python in `gui/`; the QML in `gui/qml` stays. Each crate does one job, and the window crate is the only one that knows Qt:
 
 | Crate | Job |
 |---|---|
@@ -39,13 +49,13 @@ A Cargo workspace at the repository root replaces `gui/`. Each crate does one jo
 | `devices` | the hub, inventory, copies, saves, problem reports, set up, the PC link |
 | `kits` | the packer kit and the build kits: fetch, check, place, remove |
 | `build` | reading game files with the importer, builds through the packer kit, watched folders |
-| `app` | the window in Slint, in the Peanuts look: the colours and type of `Look.qml`, the drifting peanuts, the cracking peanut, the turning ring and the motion settings |
+| `app` | the program: it loads the Qt Quick window of `gui/qml` through cxx-qt and gives it the objects 1.2's Python gave it, so the look, `Look.qml` and the motion stay as they are |
 
 ## Nothing is lost on the way
 
 - **Same data.** The Rust builder reads everything 1.2 keeps in `core.data_dir()` as it is: `devices.json`, `devices/<serial>/`, `queue.json`, the library, `saves/`, `watched.json` and the settings. Coming from 1.2, the first start is like any other.
-- **The update comes by itself.** 1.2.1 already takes the version in the file names. Its self-update installs the Rust setup over the Python one, or swaps the portable folder. After the swap, the builder removes the Python files of the old version, never anything the user made.
-- **Same behaviour.** Every spec in [../specs](../specs) and this folder still holds. The Python tests describe the behaviour, and the Rust crates carry the same tests.
+- **The update comes by itself.** 1.2.1 already takes the version in the file names. Its self-update installs the Rust setup over the Python one, or swaps the portable folder. At its first start the builder removes the Python files of the old version (`env`, `gui`, `upstream` in the program folder), never anything the user made ([../specs/self-update.md](../specs/self-update.md)).
+- **Same behaviour.** Every spec in [../specs](../specs) and this folder still holds. The Rust crates carry the tests the Python builder had.
 
 ## Order of landing
 
@@ -55,7 +65,7 @@ A Cargo workspace at the repository root replaces `gui/`. Each crate does one jo
    - `kits`;
    - `build`;
    - `app`.
-3. **The switch:** the release that ships the Rust builder, the packer kit and the move from 1.2. `gui/` leaves the repository with it.
+3. **The switch:** the release that ships the Rust builder, the packer kit and the move from 1.2. The Python files of `gui/` and their tests leave the repository with it; `gui/qml` stays.
 
 ## Not in 1.3
 

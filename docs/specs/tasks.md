@@ -3,7 +3,7 @@
 
 **What the user gains:** **Bring it up to date** on a device builds what is missing, once, and copies it to every device that needs it. The plan comes first, with sizes and times. Then it runs by itself, also for devices that are not plugged in yet.
 
-Tasks grow out of the build queue ([build-queue.md](build-queue.md)): the 1.0 **Up next** list is now **Tasks**, and builds and device work share it. The plan and the run rules are in `gui/tasks.py`, the list in `gui/build_queue.py` (`backend.upNext`).
+Tasks grow out of the build queue ([build-queue.md](build-queue.md)): the 1.0 **Up next** list is now **Tasks**, and builds and device work share it. The plan and the run rules are in `crates/devices/src/tasks.rs`, the list in `crates/build/src/queue.rs` (`backend.upNext`).
 
 ## Kinds of task
 
