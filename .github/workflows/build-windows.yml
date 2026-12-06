@@ -113,7 +113,7 @@ jobs:
     runs-on: windows-latest
     env:
       # the Qt the window is built with and ships (docs/plan/rust.md); windeployqt takes only the QML modules gui/qml imports
-      QT_VERSION: '6.8.3'
+      QT_VERSION: '6.12.1'  # as 1.2.2's PySide6; the QML needs 6.9 or newer (Flickable.acceptedButtons)
     steps:
       - name: Checkout builder repo
         uses: actions/checkout@v4
