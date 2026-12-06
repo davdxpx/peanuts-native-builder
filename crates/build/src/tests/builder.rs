@@ -834,3 +834,108 @@ fn a_queue_entry_stuck_on_its_version_gets_add_update_or_dlc() {
     w.pick(&[&update]);
     assert_eq!(w.b.game.support.support, "ready");
 }
+
+/// A stand-in for app's kits: it answers with what it is given, after saying how far it is.
+struct Kits {
+    answer: Result<Packer, (String, String)>,
+    asked: std::sync::Mutex<Vec<String>>,
+    /// Waits until it is stopped (a slow download).
+    slow: bool,
+}
+
+impl crate::builder::KitSource for Kits {
+    fn prepare(
+        &self,
+        title_id: &str,
+        progress: &dyn Fn(&'static str, u64, u64),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Packer, (String, String)> {
+        self.asked.lock().unwrap().push(title_id.into());
+        progress("packer", 50, 100);
+        while self.slow && !stop() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        progress("kit", 1, 1);
+        self.answer.clone()
+    }
+}
+
+fn kits(answer: Result<Packer, (String, String)>, slow: bool) -> Arc<Kits> {
+    Arc::new(Kits {
+        answer,
+        asked: std::sync::Mutex::new(Vec::new()),
+        slow,
+    })
+}
+
+#[test]
+fn the_kits_come_first_and_the_build_runs_with_their_packer() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let nup = w.nup("First Game", ONE, 393216);
+    w.drop(&[&nup]);
+    let source = kits(Ok(w.b.packer.clone()), false);
+    w.b.kits = Some(source.clone());
+    assert!(w.b.build(""));
+    assert_eq!(w.b.state, "building");
+    w.wait(|b| b.state != "building");
+    assert_eq!(w.b.state, "done", "{:?}", w.b.log.lines);
+    assert_eq!(*source.asked.lock().unwrap(), vec![ONE.to_string()]);
+    let rows: Vec<(&str, &str)> =
+        w.b.progress
+            .rows
+            .iter()
+            .take(2)
+            .map(|r| (r.label.as_str(), r.state))
+            .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("Fetching the packer", "done"),
+            ("Fetching the game's kit", "done")
+        ]
+    );
+}
+
+#[test]
+fn kits_that_cannot_be_fetched_stop_the_build_with_their_words() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let nup = w.nup("First Game", ONE, 393216);
+    w.drop(&[&nup]);
+    let words = (
+        "The kits could not be fetched".to_string(),
+        "Connect to the internet once, or import kits in Settings › Kits".to_string(),
+    );
+    w.b.kits = Some(kits(Err(words.clone()), false));
+    assert!(w.b.build(""));
+    w.wait(|b| b.state != "building");
+    assert_eq!(
+        (
+            w.b.state,
+            w.b.problem.title.clone(),
+            w.b.problem.advice.clone()
+        ),
+        ("failed", words.0, words.1)
+    );
+    assert!(
+        !w.b.log.lines.iter().any(|l| l.starts_with("$ ")),
+        "the packer did not run"
+    );
+    assert!(!w.b.problem.stopped);
+}
+
+#[test]
+fn stop_ends_the_fetching_of_the_kits() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let nup = w.nup("First Game", ONE, 393216);
+    w.drop(&[&nup]);
+    w.b.kits = Some(kits(Ok(w.b.packer.clone()), true));
+    assert!(w.b.build(""));
+    w.wait(|b| b.progress.step == "packer" && b.progress.fraction > 0.0);
+    assert!(w.b.building());
+    w.b.stop();
+    w.wait(|b| b.state != "building");
+    assert_eq!(
+        (w.b.state, w.b.problem.title.as_str(), w.b.problem.stopped),
+        ("failed", "The build was stopped", true)
+    );
+}
