@@ -2201,7 +2201,73 @@ impl qobject::Backend {
     }
     // the game profiles and the tools come with the packer kit (kits); the devices with pnb-devices in the next pull request
     pub fn update_profiles(self: Pin<&mut Self>) {}
-    pub fn check_tools(self: Pin<&mut Self>) {}
+    /// Tools: the importer, the adb server, and the packer's own check of its Python, .NET and scripts (builder_app.checkTools).
+    pub fn check_tools(mut self: Pin<&mut Self>) {
+        if from_qmap(&self.tools().clone())
+            .get("state")
+            .and_then(Value::as_str)
+            == Some("checking")
+        {
+            return;
+        }
+        self.as_mut()
+            .set_tools(obj(serde_json::json!({ "state": "checking", "rows": [] })));
+        let (Some(job), Some(qt)) = (
+            with(|s| {
+                (
+                    s.builder.packer.clone(),
+                    s.builder.importer.clone(),
+                    s.builder.tools.clone(),
+                    s.devices.adb.clone(),
+                )
+            }),
+            qt(),
+        ) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let (packer, importer, tools, adb) = job;
+            let server = adb.running();
+            let importer = importer.and_then(|i| i.path().map(|p| p.to_path_buf()));
+            let mut rows = vec![
+                serde_json::json!({ "name": "Game importer", "ok": importer.is_some(), "detail": importer.map_or("missing".to_string(), |p| p.to_string_lossy().into_owned()) }),
+                serde_json::json!({ "name": "Phone connection (adb)", "ok": server, "detail": if server {
+                    format!("An adb server answers on port {}", adb.port())
+                } else {
+                    "No adb server answers. The builder starts its own when it looks for devices".to_string()
+                } }),
+            ];
+            let script = packer.repo.join("scripts").join("bananative_env.py");
+            if !script.is_file() {
+                rows.push(serde_json::json!({ "name": "Packer", "ok": false, "detail": "scripts/bananative_env.py is missing" }));
+            } else {
+                let env = build::build::tool_env(&packer, tools.as_deref(), std::env::vars());
+                let mut cmd = std::process::Command::new(&packer.python);
+                cmd.arg(&script)
+                    .current_dir(&packer.repo)
+                    .env_clear()
+                    .envs(env);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                match cmd.output() {
+                    Ok(out) => {
+                        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+                        rows.extend(build::game::parse_tool_check(&text).iter().filter_map(|r| serde_json::to_value(r).ok()));
+                    }
+                    Err(e) => rows.push(serde_json::json!({ "name": "Tool check", "ok": false, "detail": e.to_string() })),
+                }
+            }
+            let _ = qt.queue(move |_| {
+                if let Some(mut b) = backend() {
+                    b.as_mut()
+                        .set_tools(obj(serde_json::json!({ "state": "done", "rows": rows })));
+                }
+            });
+        });
+    }
     pub fn find_devices(self: Pin<&mut Self>) {}
 }
 
