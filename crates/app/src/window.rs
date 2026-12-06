@@ -154,6 +154,21 @@ struct State {
     reports: Reporting,
     tasks: Arc<crate::tasks::Shared>,
     plan: Planning,
+    storage: Counting,
+}
+
+/// Tools › Storage.
+#[derive(Default)]
+struct Counting {
+    /// "", counting, done, deleting
+    state: String,
+    lines: Vec<build::storage::Line>,
+    /// {title ID: its cover file}, for the rows' pictures.
+    pictures: std::collections::BTreeMap<String, String>,
+    summary: Map<String, Value>,
+    progress: Map<String, Value>,
+    result: Map<String, Value>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The plan sheet (Bring it up to date).
@@ -333,6 +348,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             reports: Default::default(),
             tasks: Default::default(),
             plan: Default::default(),
+            storage: Default::default(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -521,6 +537,109 @@ fn update_links() -> bool {
     })
     .flatten()
     .unwrap_or(false)
+}
+
+// ---- Tools › Storage ----
+
+/// Where the builder keeps what it makes, for the count.
+fn places(s: &State) -> build::storage::Places {
+    build::storage::Places {
+        output: s.settings.output.clone(),
+        data: base::data_dir(),
+        builder: s.builder.packer.repo.clone(),
+        temp: std::env::temp_dir(),
+        keep: vec![s.builder.covers.to_string_lossy().into_owned()],
+        names: s
+            .builder
+            .library
+            .records
+            .iter()
+            .map(|r| {
+                (
+                    build::library::text(r, "app").to_string(),
+                    build::library::text(r, "name").to_string(),
+                )
+            })
+            .collect(),
+    }
+}
+
+fn row(r: &build::storage::Row) -> Value {
+    serde_json::json!({
+        "kind": r.kind, "label": r.label, "path": r.path, "paths": r.paths, "size": r.size, "sizeText": r.size_text,
+        "app": r.app, "name": r.name, "deletable": r.deletable,
+    })
+}
+
+/// The section's summary, in 1.2's map.
+fn storage_summary(got: &build::storage::Scan) -> Map<String, Value> {
+    let s = build::storage::summarise(got);
+    let games: Vec<Value> = s
+        .games
+        .iter()
+        .map(|g| {
+            let picture = if g.picture.is_empty() { String::new() } else { format!("image://cover/{}", g.app) };
+            serde_json::json!({ "app": g.app, "name": g.name, "lines": g.rows.iter().map(row).collect::<Vec<_>>(), "size": g.size, "sizeText": g.size_text, "picture": picture })
+        })
+        .collect();
+    let groups: Vec<Value> = s.groups.iter().map(|(title, rows)| serde_json::json!({ "title": title, "lines": rows.iter().map(row).collect::<Vec<_>>() })).collect();
+    match serde_json::json!({
+        "total": s.total, "empty": s.empty, "games": games, "groups": groups, "free": s.free, "freeText": s.free_text,
+        "freeCachesText": s.free_caches_text, "caches": s.caches,
+    }) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+fn show_storage() {
+    let Some((state, summary, progress, result, blocked)) = with(|s| {
+        let c = &s.storage;
+        (
+            c.state.clone(),
+            c.summary.clone(),
+            c.progress.clone(),
+            c.result.clone(),
+            s.builder.building(),
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut st) = object!(storage) {
+        st.as_mut().set_state(qs(&state));
+        st.as_mut().set_summary(qmap(&summary));
+        st.as_mut().set_progress(qmap(&progress));
+        st.as_mut().set_result(qmap(&result));
+        st.as_mut().set_blocked(blocked);
+        st.changed();
+    }
+}
+
+fn count_storage() {
+    let Some(places) = with(|s| {
+        if matches!(s.storage.state.as_str(), "counting" | "deleting") {
+            return None;
+        }
+        s.storage.state = "counting".into();
+        Some(places(s))
+    })
+    .flatten() else {
+        return;
+    };
+    show_storage();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let got = build::storage::scan(&places);
+        let _ = qt.queue(move |_| {
+            with(|s| {
+                s.storage.state = "done".into();
+                s.storage.summary = storage_summary(&got);
+                s.storage.lines = got.lines;
+                s.storage.pictures = got.pictures;
+            });
+            show_storage();
+        });
+    });
 }
 
 // ---- Bring it up to date ----
@@ -1230,6 +1349,10 @@ pub fn cover_file(key: &QString) -> QString {
                 .to_string_lossy()
                 .into_owned();
         }
+        if let Some(file) = s.storage.pictures.get(&key) {
+            // a game of Tools › Storage
+            return file.clone();
+        }
         if key.chars().all(|c| c.is_ascii_digit()) {
             // the chosen game's picture
             return b.game.picture_file.clone().unwrap_or_default();
@@ -1861,12 +1984,109 @@ pub struct StorageRust {
 }
 
 impl Storage {
-    pub fn count(self: Pin<&mut Self>) {}
-    pub fn plan(self: Pin<&mut Self>, _all: bool) -> QMap_QString_QVariant {
-        QMap_QString_QVariant::default()
+    pub fn count(self: Pin<&mut Self>) {
+        count_storage();
     }
-    pub fn remove(self: Pin<&mut Self>, _keys: QList_QVariant) {}
-    pub fn stop(self: Pin<&mut Self>) {}
+    /// What Free would delete: its paths, size and how many places.
+    pub fn plan(self: Pin<&mut Self>, caches: bool) -> QMap_QString_QVariant {
+        let lines = with(|s| s.storage.lines.clone()).unwrap_or_default();
+        let (paths, size) = build::storage::plan(&lines, caches);
+        let n = paths.len();
+        obj(
+            serde_json::json!({ "paths": paths, "size": size, "sizeText": build::storage::gigabytes(size), "count": n }),
+        )
+    }
+    /// Deletes for good, file by file, what a fresh count still allows; never while the builder works.
+    pub fn remove(self: Pin<&mut Self>, paths: QList_QVariant) {
+        let wanted: Vec<String> = paths
+            .iter()
+            .map(local_path)
+            .filter(|p| !p.is_empty())
+            .collect();
+        let Some((places, stop)) = with(|s| {
+            if s.storage.state == "deleting" || s.builder.building() || wanted.is_empty() {
+                return None;
+            }
+            s.storage.state = "deleting".into();
+            s.storage.result.clear();
+            s.storage.progress = serde_json::json!({ "fraction": 0.0, "name": "" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            s.storage
+                .stop
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            Some((places(s), s.storage.stop.clone()))
+        })
+        .flatten() else {
+            return;
+        };
+        show_storage();
+        let Some(qt) = qt() else { return };
+        std::thread::spawn(move || {
+            // every path is checked again against the disk as it is now
+            let fresh = build::storage::scan(&places).lines;
+            let shown = qt.clone();
+            let got = build::storage::delete(
+                &wanted,
+                &fresh,
+                || stop.load(std::sync::atomic::Ordering::SeqCst),
+                move |done, all, name| {
+                    let (fraction, name) = (
+                        if all > 0 {
+                            done as f64 / all as f64
+                        } else {
+                            0.0
+                        },
+                        name.to_string(),
+                    );
+                    let _ = shown.queue(move |_| {
+                        with(|s| {
+                            if s.storage.state == "deleting" {
+                                s.storage.progress =
+                                    serde_json::json!({ "fraction": fraction, "name": name })
+                                        .as_object()
+                                        .cloned()
+                                        .unwrap_or_default();
+                            }
+                        });
+                        show_storage();
+                    });
+                },
+            );
+            let _ = qt.queue(move |_| {
+                let names: Vec<String> = got
+                    .skipped
+                    .iter()
+                    .map(|p| {
+                        std::path::Path::new(p)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                with(|s| {
+                    s.storage.result = serde_json::json!({
+                        "freed": got.freed, "skipped": got.skipped, "stopped": got.stopped,
+                        "freedText": build::storage::gigabytes(got.freed), "skippedNames": names,
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                    s.storage.state = String::new();
+                });
+                show_storage();
+                count_storage();
+            });
+        });
+    }
+    pub fn stop(self: Pin<&mut Self>) {
+        with(|s| {
+            s.storage
+                .stop
+                .store(true, std::sync::atomic::Ordering::SeqCst)
+        });
+    }
 }
 
 /// Bound to `base::update` once the switch lands it; until then it says it has not looked.
