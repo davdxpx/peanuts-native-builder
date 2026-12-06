@@ -9,7 +9,7 @@ Column {
     property bool back: false   // its own view at the smallest size: a way back to the list
     readonly property var c: card || ({})
     readonly property var hub: backend.hub
-    readonly property bool trouble: ["unauthorized", "offline", "broken", "noapp", "oldapp", "game"].indexOf(c.state) >= 0
+    readonly property bool trouble: ["unauthorized", "offline", "broken", "noapp", "lostapp", "oldapp", "game"].indexOf(c.state) >= 0
 
     signal backWanted()
     signal renameWanted()
@@ -45,6 +45,7 @@ Column {
             title: details.c.line || ""
             advice: details.c.state === "oldapp" ? "Open the app's Settings › Updates. The PC talks to Peanuts Native 0.1.10 and later."
                   : details.c.state === "noapp" ? "Set up installs it from this PC, with the games that fit and your saves."
+                  : details.c.state === "lostapp" ? "Choose the app the PC looks after in App below. Nothing goes to another app before you choose."
                   : details.c.state === "game" ? "The PC only looks while a game runs. It sends nothing to the device."
                   : details.c.state === "unauthorized" ? "The device asks whether to allow this PC. Tick Always allow from this computer."
                   : ""
@@ -59,12 +60,13 @@ Column {
             pic: "companion"
             title: "App"
             value: details.c.appWords || ""
-            warn: details.c.state === "noapp" || details.c.state === "oldapp"
+            warn: details.c.state === "noapp" || details.c.state === "lostapp" || details.c.state === "oldapp"
             trailing: Choice {
-                visible: (details.c.apps || []).length > 1
+                visible: (details.c.apps || []).length > 1 || details.c.state === "lostapp"
                 title: "Change app"
                 choices: details.c.apps || []
                 picked: details.c.app || ""
+                none: "Choose the app"
                 onPick: key => details.hub.chooseApp(details.c.serial, key)
             }
         }

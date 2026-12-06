@@ -191,10 +191,13 @@ pub fn probe(adb: &Adb, transport: &str, wanted: &str) -> Result<Probe> {
 
 // ---- Words ----
 
-/// noapp, oldapp (older than 0.1.10, no control interface) or ready.
+/// noapp, lostapp (the app the PC looks after is not on the device, other Peanuts Native apps are), oldapp (older than 0.1.10, no
+/// control interface) or ready.
 pub fn app_state(record: &Record) -> &'static str {
     let wanted = s(record, "app");
-    match apps_of(record).into_iter().find(|a| a.package == wanted) {
+    let apps = apps_of(record);
+    match apps.iter().find(|a| a.package == wanted) {
+        None if !wanted.is_empty() && !apps.is_empty() => "lostapp",
         None => "noapp",
         Some(a) if version_of(&a.version) >= FIRST_CONTROL.to_vec() => "ready",
         Some(_) => "oldapp",
@@ -270,6 +273,7 @@ pub fn state_line(state: &str) -> Option<&'static str> {
         "offline" => "Unplug it and plug it in again",
         "looking" => "Looking at it…",
         "noapp" => "Peanuts Native is not on this device",
+        "lostapp" => "The app the PC looks after is not on this device",
         "oldapp" => "Update Peanuts Native on the device",
         "broken" => "It does not answer. Unplug it and plug it in again",
         _ => return None,
@@ -675,12 +679,12 @@ impl Hub {
             r.insert("firstSeen".into(), json!(now));
             r
         });
-        let picked = record
+        // a device the PC knows keeps its app: while that app is not listed, the card asks which one to use (lostapp)
+        let app = record
             .get("app")
             .and_then(Value::as_str)
-            .unwrap_or(wanted)
-            .to_string();
-        let app = choose_app(&got.apps, &picked);
+            .filter(|a| !a.is_empty())
+            .map_or_else(|| choose_app(&got.apps, wanted), str::to_string);
         for (k, v) in [
             ("model", json!(got.model)),
             ("maker", json!(got.maker)),
@@ -867,7 +871,17 @@ impl Hub {
                     label: app_label(a),
                 })
                 .collect(),
-            app_words: app.map_or_else(|| "No Peanuts Native".into(), app_label),
+            app_words: match app {
+                Some(a) => app_label(a),
+                None if app_state(record) == "lostapp" => format!(
+                    "{} is not on the device",
+                    app_label(&App {
+                        package: s(record, "app").into(),
+                        version: String::new(),
+                    })
+                ),
+                None => "No Peanuts Native".into(),
+            },
             state: state.into(),
             line,
             seen,
