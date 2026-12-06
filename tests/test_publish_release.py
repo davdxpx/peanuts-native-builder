@@ -11,12 +11,16 @@ publish = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publish)
 
 
-def artifact(folder: Path, notes: str = "**Peanuts Native Builder 1.1.0**\n\n```text\nab  x\n```\n", tag: str = "v1.1.0") -> Path:
+def artifact(folder: Path, notes: str = "**Peanuts Native Builder 1.1.0**\n\n```text\nab  x\n```\n", tag: str = "v1.1.0", packer: bool = False) -> Path:
     files = {}
+    extra = {}
+    if packer:
+        (folder / "packer-abd711af.zip").write_bytes(b"packer" * 100)
+        extra["packer"] = {"name": "packer-abd711af.zip", "sha256": hashlib.sha256(b"packer" * 100).hexdigest(), "size": 600}
     for name in publish.files("1.1.0"):
         (folder / name).write_bytes(name.encode() * 100)
         files[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
-    (folder / "release.json").write_text(json.dumps({"builder": "1.1.0", "peanuts": "0.1.11", "upstream": "abd711af", "files": files}), encoding="utf-8")
+    (folder / "release.json").write_text(json.dumps({"builder": "1.1.0", "peanuts": "0.1.11", "upstream": "abd711af", "files": files, **extra}), encoding="utf-8")
     (folder / "release-meta.json").write_text(json.dumps({"tag": tag, "title": "Peanuts Native Builder 1.1.0",
                                                           "commit": "c" * 40, "release": True}), encoding="utf-8-sig")
     (folder / "release-notes.md").write_text(notes, encoding="utf-8")
@@ -47,6 +51,17 @@ class PublishReleaseTests(unittest.TestCase):
     def test_notes_with_a_placeholder_are_refused(self) -> None:
         with self.assertRaisesRegex(publish.Refused, "placeholder"):
             publish.check_files(artifact(self.dir, notes="**Peanuts Native Builder {builder}**\n"))
+
+    def test_the_packer_kit_is_checked_and_published(self) -> None:
+        meta, info = publish.check_files(artifact(self.dir, packer=True))
+        cmd = publish.create_command(self.dir, meta, info)
+        self.assertEqual([Path(c).name for c in cmd[-4:]], [*publish.files("1.1.0"), "packer-abd711af.zip", "release.json"])
+
+    def test_a_changed_packer_kit_is_refused(self) -> None:
+        artifact(self.dir, packer=True)
+        (self.dir / "packer-abd711af.zip").write_bytes(b"changed")
+        with self.assertRaisesRegex(publish.Refused, "packer"):
+            publish.check_files(self.dir)
 
 
 if __name__ == "__main__":

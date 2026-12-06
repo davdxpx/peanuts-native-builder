@@ -16,11 +16,11 @@ CI works out the version of a release:
 1. If no release `v<VERSION>` exists yet, the release is `VERSION`.
 2. Otherwise (a new Peanuts Native base and no new `VERSION` committed), it is the highest existing `v<MAJOR>.<MINOR>.x` with PATCH one higher.
 
-CI writes the result into the bundle's own `VERSION` (`dist/PeanutsBuilder/VERSION`), which `core.builder_version()` reads in the built app. The repository's `VERSION` is not changed by CI.
+CI writes the result into the bundle's own `VERSION` (`dist/PeanutsBuilder/VERSION`), which `base::builder_version()` reads beside the program. The repository's `VERSION` is not changed by CI.
 
 ## When CI builds, and how a release is published
 
-CI never publishes. Every build uploads the artifact `release-<version>`, which holds the zip, Setup.exe, `release.json`, the filled-in `release-notes.md` and `release-meta.json` (tag, title, commit). A release is published from the owner's account with `python .github/scripts/publish_release.py <run id>`. The script checks that the run succeeded, that every file matches its SHA-256 in `release.json`, that the commit is the run's and that the tag is new. Only then does it run `gh release create`. `--dry-run` checks and shows the command.
+CI never publishes. Every build uploads the artifact `release-<version>`, which holds the zip, Setup.exe, the packer kit `packer-<upstream commit>.zip`, `release.json`, the filled-in `release-notes.md` and `release-meta.json` (tag, title, commit). A release is published from the owner's account with `python .github/scripts/publish_release.py <run id>`. The script checks that the run succeeded, that every file matches its SHA-256 (and the packer kit its size) in `release.json`, that the commit is the run's and that the tag is new. Only then does it run `gh release create`. `--dry-run` checks and shows the command.
 
 | Event | Builds and tests | Release files |
 |---|---|---|
@@ -34,7 +34,7 @@ The nightly run reads the base of the latest builder release from its `release.j
 ## What a release carries
 
 - Title: `Peanuts Native Builder <builder>`. The Peanuts Native version it is based on is the text's first line.
-- Files: `PeanutsBuilder-Setup-<builder>.exe`, `PeanutsBuilder-Windows-Portable-<builder>.zip` (up to 1.2.1 without the version), and a small `release.json`:
+- Files: `PeanutsBuilder-Setup-<builder>.exe`, `PeanutsBuilder-Windows-Portable-<builder>.zip` (up to 1.2.1 without the version), from 1.3 on the packer kit `packer-<upstream commit>.zip` ([../plan/rust.md](../plan/rust.md)), and a small `release.json`:
 
 ```json
 {
@@ -44,6 +44,11 @@ The nightly run reads the base of the latest builder release from its `release.j
   "files": {
     "PeanutsBuilder-Setup-<builder>.exe": "<sha256, lower-case hex>",
     "PeanutsBuilder-Windows-Portable-<builder>.zip": "<sha256, lower-case hex>"
+  },
+  "packer": {
+    "name": "packer-abd711af.zip",
+    "sha256": "<sha256, lower-case hex>",
+    "size": 115343360
   },
   "peanuts_apk": {
     "name": "PeanutsNative-0.1.12.apk",
@@ -55,9 +60,20 @@ The nightly run reads the base of the latest builder release from its `release.j
 
   `peanuts_apk` is the app of that Peanuts Native release in `igawa6/peanuts-native` (its tag and file name). Setup installs it on a device after checking it against this SHA-256 ([../plan/setup.md](../plan/setup.md)). A Peanuts Native release without that APK gives a `release.json` without the entry.
 
+  `files` names only the setup and the zip; the packer kit has its own entry `packer`, which the builder reads before the first build and 1.2's self-update leaves alone.
+
   Self-update reads this file from `https://github.com/davdxpx/peanuts-native-builder/releases/latest/download/release.json`; keep its shape.
 - The text from `.github/release-notes.md`, with a new `{builder}` placeholder next to `{version}` (the Peanuts Native version), `{sha}` and `{sums}`. The text says the builder version and the base in its first line.
 - The installer's `AppVersion` is the builder version. Give `PeanutsBuilder.iss` a fixed `AppId` so an update installs over the old copy (Inno Setup uses the name today; the fixed id must keep finding installs made so far).
+
+## New games without a builder update
+
+From 1.3, a new Peanuts Native release reaches the builder without a builder release. A new game needs that release's packer kit, which holds its `patches.py` and `game.tsv`, and that release's build kits.
+
+- **The packer release.** The release `packer` of this repository holds `packer-<upstream commit>.zip` for each Peanuts Native release and `packers.json`, which lists them. Each entry gives `peanuts` (the version), `upstream` (the commit), `name`, `size`, `sha256` and `format`. Entries are only ever added, so a builder that is offline or pinned keeps its kit.
+- **How a kit is added.** The workflow `packer-kit.yml` runs nightly and by hand. When Peanuts Native's latest release has a `kits-<version>.tsv` on its `kits` release, signed with its key, and `packers.json` has no entry for it, the workflow builds the packer kit from that release's commit with `packer_kit.py`. It uploads the kit first, then `packers.json` naming it.
+- **The builder follows the newest.** Before a build, with kit downloads allowed, the builder reads `packers.json`. It takes the newest entry whose `format` it drives and whose `kits-<version>.tsv` checks out with upstream's key. It fetches that packer kit, checked by size and SHA-256, and builds with that version's manifest, index and history. Offline, or with downloads not allowed, it uses the packer kit it followed last while that kit is on the PC. Otherwise it uses the one `release.json` › `packer` names, the floor a builder release starts from.
+- **`format`** is raised only when the builder must change to drive the packer: its command line or its folder layout. A builder skips kits of a newer format. While one exists, Settings › Kits says "A builder update is needed for newer games".
 
 ## In the window
 
