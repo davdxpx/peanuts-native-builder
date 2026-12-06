@@ -31,10 +31,10 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
-      - name: Qt 6.8.3, for the window (crates/app)
+      - name: Qt 6.12.1 (as 1.2.2's PySide6), for the window (crates/app)
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: '6.12.1'
           arch: ${{ runner.os == 'Windows' && 'win64_msvc2022_64' || 'linux_gcc_64' }}
           cache: true
       - name: What Qt needs to link on Linux
