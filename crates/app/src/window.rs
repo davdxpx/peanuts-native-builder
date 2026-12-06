@@ -1442,6 +1442,19 @@ fn followed_app() -> Option<String> {
     Some(f.kit.peanuts).filter(|p| !p.is_empty())
 }
 
+/// Tools' row for a packer that is not on this PC. A release fetches its packer kit (`kit_size`) before the first build, so that
+/// is no fault; a copy without release.json (run from source) is missing its packer.
+fn missing_packer(kit_size: Option<u64>) -> Value {
+    let Some(size) = kit_size else {
+        return serde_json::json!({ "name": "Packer", "ok": false, "detail": "scripts/bananative_env.py is missing" });
+    };
+    let detail = format!(
+        "Not on this PC yet. It is fetched before the first build ({})",
+        crate::prepare::size_words(size)
+    );
+    serde_json::json!({ "name": "Packer", "ok": false, "later": true, "detail": detail })
+}
+
 /// Import kits' toast.
 pub fn import_words(taken: usize, picked: usize) -> String {
     match (taken, picked) {
@@ -2651,6 +2664,7 @@ impl qobject::Backend {
         ) else {
             return;
         };
+        let kit_size = release().1.map(|k| k.size);
         std::thread::spawn(move || {
             let (packer, importer, tools, adb) = job;
             let server = adb.running();
@@ -2665,7 +2679,7 @@ impl qobject::Backend {
             ];
             let script = packer.repo.join("scripts").join("bananative_env.py");
             if !script.is_file() {
-                rows.push(serde_json::json!({ "name": "Packer", "ok": false, "detail": "scripts/bananative_env.py is missing" }));
+                rows.push(missing_packer(kit_size));
             } else {
                 let env = build::build::tool_env(&packer, tools.as_deref(), std::env::vars());
                 let mut cmd = std::process::Command::new(&packer.python);
@@ -4059,6 +4073,18 @@ mod tests {
         assert_eq!(import_words(3, 3), "3 kits imported");
         assert!(import_words(0, 2).starts_with("No signed manifest on this PC names these files"));
         assert!(import_words(1, 2).starts_with("1 of 2 kits imported"));
+    }
+
+    #[test]
+    fn a_packer_kit_not_fetched_yet_is_no_fault() {
+        let later = missing_packer(Some(113_666_971));
+        assert_eq!(later["later"], true);
+        assert_eq!(
+            later["detail"],
+            "Not on this PC yet. It is fetched before the first build (108 MB)"
+        );
+        let missing = missing_packer(None);
+        assert!(missing.get("later").is_none() && missing["ok"] == false);
     }
 
     #[test]

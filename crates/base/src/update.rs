@@ -38,6 +38,13 @@ pub const NOT_WRITABLE: &str = "The AppImage's folder cannot be written, so noth
 pub const RESTART: &str =
     "The builder is updated. Close it and start it again to use the new version.";
 pub const BY_HAND: &str = "This copy was not started from its AppImage, so it cannot update itself. Download the new version from the release page (What's new).";
+pub const DATA_INSIDE: &str = "This copy keeps its data inside its own folder, so the update cannot replace that folder. Nothing was changed. Unpack the new version into a new folder instead.";
+
+/// Whether `inner` is `outer` or inside it, as Windows compares paths: without case.
+pub fn within(inner: &Path, outer: &Path) -> bool {
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    low(inner).starts_with(low(outer))
+}
 
 /// What went wrong, in words for the window; or the user cancelled.
 #[derive(Debug, Clone, PartialEq)]
@@ -364,20 +371,31 @@ pub fn swap_command(root: &Path, new: &Path, pid: u32, script: &Path) -> Vec<Str
     .collect()
 }
 
-fn quiet(cmd: &mut Command, detached: bool) -> &mut Command {
+fn quiet(cmd: &mut Command, apart: bool) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED: u32 = 0x0000_0008 | 0x0000_0200; // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        cmd.creation_flags(if detached {
-            NO_WINDOW | DETACHED
+        const NO_WINDOW: u32 = 0x0800_0000; // a hidden console of its own
+        // never DETACHED_PROCESS: PowerShell without any console exits at once and runs nothing
+        const NEW_GROUP: u32 = 0x0000_0200; // CREATE_NEW_PROCESS_GROUP
+        cmd.creation_flags(if apart {
+            NO_WINDOW | NEW_GROUP
         } else {
             NO_WINDOW
         });
     }
-    let _ = detached;
+    let _ = apart;
     cmd
+}
+
+/// Starts a command line without a window, apart from this builder so that it outlives it.
+pub fn spawn_apart(cmd: &[String]) -> io::Result<()> {
+    quiet(Command::new(&cmd[0]).args(&cmd[1..]), true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
 }
 
 /// Runs a command line as [`swap_command`] gives it, without a window; the exit code.
@@ -388,18 +406,13 @@ pub fn run_hidden(cmd: &[String]) -> io::Result<i32> {
         .unwrap_or(-1))
 }
 
-/// Starts the helper that swaps the folders once this builder has closed; it runs from `folder`, outside the program.
+/// Starts the helper that swaps the folders once this builder has closed; its script is written into `folder`, and it works
+/// beside the program folder.
 pub fn start_swap(root: &Path, new: &Path, folder: &Path) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let script = folder.join("update_swap.ps1");
     fs::write(&script, SWAP)?;
-    let cmd = swap_command(root, new, std::process::id(), &script);
-    quiet(Command::new(&cmd[0]).args(&cmd[1..]), true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(drop)
+    spawn_apart(&swap_command(root, new, std::process::id(), &script))
 }
 
 /// Starts the setup silently; it starts the builder again when it is done.
@@ -478,7 +491,7 @@ const PYTHON_PARTS: [(&str, &str); 3] = [
 pub fn tidy(root: &Path, data: &Path, current: &str) -> Vec<PathBuf> {
     let mut gone = Vec::new();
     let mut remove = |p: PathBuf| {
-        if !data.starts_with(&p) && fs::remove_dir_all(&p).is_ok() {
+        if !within(data, &p) && fs::remove_dir_all(&p).is_ok() {
             gone.push(p);
         }
     };
@@ -866,6 +879,10 @@ impl Updates {
         let kind = self.0.ops.kind(&self.0.root);
         if kind == Kind::ByHand {
             return self.set("failed", BY_HAND);
+        }
+        // the swap renames the whole folder, and the new builder removes the old one: data inside it would go with it
+        if kind == Kind::Portable && within(&self.0.data, &self.0.root) {
+            return self.set("failed", DATA_INSIDE);
         }
         let (name, sha) = pick(&release, kind);
         let dest = self.0.folder.join(format!("{}-{name}", release.builder));
