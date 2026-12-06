@@ -15,6 +15,12 @@ UninstallDisplayIcon={app}\PeanutsBuilder.exe
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#ifdef Sign
+; code signing (docs/specs/signing.md): ISCC /DSign /Spnb=<command> signs the setup and its uninstaller; without /DSign
+; the script is the same as before and nothing is signed
+SignTool=pnb
+SignedUninstaller=yes
+#endif
 
 [InstallDelete]
 ; 1.2's Python builder (env, gui, upstream) and the program's own folders, so nothing of an older version stays

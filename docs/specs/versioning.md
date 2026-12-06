@@ -63,7 +63,7 @@ The nightly run reads the base of the latest builder release from its `release.j
   `files` names only the setup and the zip; the packer kit has its own entry `packer`, which the builder reads before the first build and 1.2's self-update leaves alone.
 
   Self-update reads this file from `https://github.com/davdxpx/peanuts-native-builder/releases/latest/download/release.json`; keep its shape.
-- The text from `.github/release-notes.md`, with a new `{builder}` placeholder next to `{version}` (the Peanuts Native version), `{sha}` and `{sums}`. The text says the builder version and the base in its first line.
+- The text from `.github/release-notes.md`, with a new `{builder}` placeholder next to `{version}` (the Peanuts Native version), `{sha}`, `{signing}` (whether the files carry a code signature, and whose) and `{sums}`. The text says the builder version and the base in its first line.
 - The installer's `AppVersion` is the builder version. Give `PeanutsBuilder.iss` a fixed `AppId` so an update installs over the old copy (Inno Setup uses the name today; the fixed id must keep finding installs made so far).
 
 ## New games without a builder update

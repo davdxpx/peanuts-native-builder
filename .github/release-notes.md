@@ -1,5 +1,5 @@
 <!-- Developed by @davdxpx -->
-<!-- The text of every release; the workflow fills in the builder version, the Peanuts Native version, the upstream commit and the checksums. -->
+<!-- The text of every release; the workflow fills in the builder version, the Peanuts Native version, the upstream commit, whether the files are signed and the checksums. -->
 **Peanuts Native Builder {builder}**, based on **Peanuts Native {version}**. It builds Peanuts Native packs on a Windows PC. The download is the builder with adb; the packer and each game's build kit are fetched when a build needs them, after you allowed it. You bring your own `prod.keys` and your own game files.
 
 ## Download
@@ -11,7 +11,7 @@
 
 Windows 10 or 11, 64-bit. The space a game needs is shown before a build starts.
 
-The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.
+{signing}
 
 ## New in 1.3
 

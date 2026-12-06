@@ -155,6 +155,16 @@ jobs:
     needs: check-upstream
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write  # code signing signs in to Azure with GitHub's OIDC token (docs/specs/signing.md); unused while it is off
+    env:
+      # code signing: on with the repository variable CODE_SIGNING, only for runs on main (Azure's federated credential takes
+      # only those); off, no signing step runs and the files are as before, unsigned
+      SIGN: ${{ vars.CODE_SIGNING == 'on' && github.ref == 'refs/heads/main' }}
+      SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+      SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+      SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
     steps:
       - name: Checkout builder repo
         uses: actions/checkout@v4
@@ -308,6 +318,30 @@ jobs:
           $p = Start-Process -FilePath ".\dist\PeanutsBuilder\tools\nximport_cli.exe" -NoNewWindow -Wait -PassThru
           if ($p.ExitCode -eq -1073741515 -or $p.ExitCode -eq 3221225781) { throw "nximport_cli.exe failed with STATUS_DLL_NOT_FOUND" }
 
+      - name: Sign in to Azure for code signing
+        if: env.SIGN == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign the program before it is packed
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Artifact Signing's dlib for signtool, pinned
+          nuget install Microsoft.ArtifactSigning.Client -Version 1.0.151 -x -OutputDirectory "$env:RUNNER_TEMP\signing" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "the Artifact Signing client could not be fetched" }
+          $dlib = "$env:RUNNER_TEMP\signing\Microsoft.ArtifactSigning.Client\bin\x64\Azure.CodeSigning.Dlib.dll"
+          if (-not (Test-Path $dlib)) { throw "$dlib is missing" }
+          # for this step and for Inno Setup's SignTool in the next one
+          "PNB_SIGN=azure", "SIGNING_DLIB=$dlib" | Add-Content $env:GITHUB_ENV
+          $env:PNB_SIGN = 'azure'
+          $env:SIGNING_DLIB = $dlib
+          .github\scripts\sign.ps1 dist\PeanutsBuilder\PeanutsBuilder.exe dist\PeanutsBuilder\tools\nximport_cli.exe
+
       - name: Package portable ZIP, Inno Setup installer and the packer kit
         shell: pwsh
         run: |
@@ -325,13 +359,37 @@ jobs:
             packer = [ordered]@{ name = $packer.Name; sha256 = (Get-FileHash $packer.FullName -Algorithm SHA256).Hash.ToLower(); size = $packer.Length }
           } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM dist\PeanutsBuilder\release.json
           Compress-Archive -Path dist\PeanutsBuilder\* -DestinationPath dist\PeanutsBuilder-Windows-Portable-$v.zip -Force
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" "/FPeanutsBuilder-Setup-$v" installer\PeanutsBuilder.iss
+          # with code signing on, Inno Setup signs the setup and its uninstaller while it compiles; off, the command is as before
+          $sign = @()
+          if ($env:SIGN -eq 'true') {
+            $sign = '/DSign', ('/Spnb=pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $q' + (Resolve-Path .github\scripts\sign.ps1).Path + '$q $f')
+          }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" "/FPeanutsBuilder-Setup-$v" @sign installer\PeanutsBuilder.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           $sizes = Get-ChildItem dist\PeanutsBuilder-Windows-Portable-$v.zip, dist\PeanutsBuilder-Setup-$v.exe, dist\packer-*.zip, dist\PeanutsBuilder\PeanutsBuilder.exe
           $folder = (Get-ChildItem -Recurse -File dist\PeanutsBuilder | Measure-Object Length -Sum).Sum
           $lines = @("| File | Size |", "|---|---|") + ($sizes | ForEach-Object { "| ``$($_.Name)`` | $([math]::Round($_.Length / 1MB, 1)) MB |" }) + "| installed folder | $([math]::Round($folder / 1MB, 1)) MB |"
           $lines
           $lines | Add-Content $env:GITHUB_STEP_SUMMARY
+
+      - name: The code signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = "${{ needs.check-upstream.outputs.builder_version }}"
+          $files = "dist\PeanutsBuilder\PeanutsBuilder.exe", "dist\PeanutsBuilder\tools\nximport_cli.exe"
+          if ($env:SIGN -eq 'true') {
+            .github\scripts\check_signatures.ps1 -Setup dist\PeanutsBuilder-Setup-$v.exe -Files $files
+            "Code signing: on" | Add-Content $env:GITHUB_STEP_SUMMARY
+          } else {
+            # off: nothing is signed, as before code signing existed
+            foreach ($f in $files + "dist\PeanutsBuilder-Setup-$v.exe") {
+              $status = (Get-AuthenticodeSignature $f).Status
+              if ($status -ne 'NotSigned') { throw "$f is $status, but code signing is off" }
+              "not signed: $f"
+            }
+            "Code signing: off (repository variable CODE_SIGNING)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
 
       - name: The packer kit starts its scripts from its own files
         shell: pwsh
@@ -378,10 +436,17 @@ jobs:
           $hashes = [ordered]@{}
           foreach ($f in $files) { $hashes[$f.Name] = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower() }
           $sums = $hashes.Keys | ForEach-Object { "$($hashes[$_])  $_" }
+          # whether the files are signed, and by whom: the name in the program's certificate
+          $signing = 'The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.'
+          if ($env:SIGN -eq 'true') {
+            $who = (Get-AuthenticodeSignature dist\PeanutsBuilder\PeanutsBuilder.exe).SignerCertificate.GetNameInfo('SimpleName', $false)
+            $signing = "The program and the setup are signed by $who. While a new publisher builds its reputation, Windows may still say `"Windows protected your PC`": choose **More info**, then **Run anyway**."
+          }
           (Get-Content .github\release-notes.md -Raw).
             Replace('{builder}', '${{ needs.check-upstream.outputs.builder_version }}').
             Replace('{version}', '${{ needs.check-upstream.outputs.app_version }}').
             Replace('{sha}', '${{ needs.check-upstream.outputs.upstream_sha }}').
+            Replace('{signing}', $signing).
             Replace('{sums}', ($sums -join "`n")) | Set-Content -Encoding utf8NoBOM dist\release-notes.md
           # self-update reads this file; keep its shape (docs/specs/versioning.md)
           $info = [ordered]@{
@@ -437,3 +502,52 @@ jobs:
         shell: pwsh
         run: |
           "Release files for v${{ needs.check-upstream.outputs.builder_version }} are ready. Publish them from the owner's account: ``python .github/scripts/publish_release.py ${{ github.run_id }}``" | Add-Content $env:GITHUB_STEP_SUMMARY
+
+  code-signing-check:
+    # the code signing path with a throwaway certificate made in the run, so it is tested before the code signing account
+    # exists (docs/specs/signing.md): the same sign.ps1, Inno Setup's SignTool for the setup and its uninstaller, the same check
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: A throwaway code signing certificate, trusted on this runner only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Peanuts Native Builder signing check' `
+            -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(1)
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\check.cer" | Out-Null
+          Import-Certificate -FilePath "$env:RUNNER_TEMP\check.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          "SIGNING_THUMBPRINT=$($cert.Thumbprint)" | Add-Content $env:GITHUB_ENV
+      - name: A stand-in builder folder
+        shell: powershell  # Windows PowerShell: its Add-Type writes a console program
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist\PeanutsBuilder\tools | Out-Null
+          Add-Type -TypeDefinition 'public static class P { public static void Main() {} }' -OutputType ConsoleApplication -OutputAssembly dist\PeanutsBuilder\PeanutsBuilder.exe
+          Copy-Item dist\PeanutsBuilder\PeanutsBuilder.exe dist\PeanutsBuilder\tools\nximport_cli.exe
+      - name: Without the switch, nothing is signed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=0.0.0" "/FPeanutsBuilder-Setup-off" installer\PeanutsBuilder.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $status = (Get-AuthenticodeSignature dist\PeanutsBuilder-Setup-off.exe).Status
+          if ($status -ne 'NotSigned') { throw "the setup is $status without /DSign" }
+          "not signed: PeanutsBuilder-Setup-off.exe"
+      - name: Sign as a release build does, with the throwaway certificate
+        shell: pwsh
+        env:
+          PNB_SIGN: test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .github\scripts\sign.ps1 dist\PeanutsBuilder\PeanutsBuilder.exe dist\PeanutsBuilder\tools\nximport_cli.exe
+          $sign = '/DSign', ('/Spnb=pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $q' + (Resolve-Path .github\scripts\sign.ps1).Path + '$q $f')
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=0.0.0" "/FPeanutsBuilder-Setup-0.0.0" @sign installer\PeanutsBuilder.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+      - name: Every signature is there, the uninstaller's too
+        shell: pwsh
+        run: |
+          .github\scripts\check_signatures.ps1 -Setup dist\PeanutsBuilder-Setup-0.0.0.exe `
+            -Files dist\PeanutsBuilder\PeanutsBuilder.exe, dist\PeanutsBuilder\tools\nximport_cli.exe `
+            -Publisher 'Peanuts Native Builder signing check'
