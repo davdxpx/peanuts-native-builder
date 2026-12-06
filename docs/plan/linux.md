@@ -9,6 +9,7 @@ One pull request, after 1.3. The app needs nothing new.
 
 - **64-bit x86 (x86_64) with glibc 2.35 or newer:** Ubuntu 22.04, Debian 12, Fedora 36, Linux Mint 21 and newer, and rolling releases such as Arch. The AppImage is built on Ubuntu 22.04, the oldest of these, so its program and libraries ask for nothing newer than that system has.
 - **X11 and Wayland.** The AppImage carries Qt's platform plugins for both, and Qt takes the one of the session.
+- **Checked in WSLg** (Ubuntu 24.04 on Windows 11): the AppImage starts with its own FUSE runtime, draws its window and asks about the app menu; Qt took xcb there because that session's Wayland socket was not reachable. Through the adb server running on Windows it found an AYN Thor and only read it. In CI it also starts under Xvfb and on a bare Ubuntu 22.04 with nothing of Qt installed.
 - **arm64 is not built yet.** The crates and upstream's packer build for it (upstream's Oodle worker has arm64 code), but every release would need a second AppImage and a second packer kit. It follows the same steps on GitHub's arm64 runners once someone asks for it.
 
 ## The download
