@@ -31,6 +31,11 @@ def at(*when) -> float:
     return time.mktime((*when, 0, 0, 0, -1))
 
 
+def low(words: str) -> str:
+    """As the questions put a time mid-sentence: "today 14:02", "4 Dec 14:02"."""
+    return words[0].lower() + words[1:]
+
+
 def later(path: Path, data: bytes) -> None:
     """A save the game wrote again: new bytes (or the same) and a later time."""
     t = path.stat().st_mtime + 60
@@ -223,7 +228,7 @@ class SavesTest(Device):
         self.assertEqual((o["kind"], o["theirs"]["id"], o["theirs"]["device"], o["mine"]), ("one", pixel, "Pixel 8", None))
         changed = o["theirs"]["changed"]
         self.assertEqual(saves.continue_words("Thor", "Zelda", o),
-                         {"title": f"Continue Zelda where you left it on the Pixel 8 ({saves.when(changed).lower()})?",
+                         {"title": f"Continue Zelda where you left it on the Pixel 8 ({low(saves.when(changed))})?",
                           "detail": "The Thor's save is backed up first and stays in the backups.", "rows": []})
         self.assertEqual(self.look()["theirs"]["id"], pixel)  # asked again until it is answered
 
@@ -436,8 +441,8 @@ class SavesWindowTests(Device):
         self.assertEqual(len(rows), 1)
         self.assertRegex(rows[0]["title"], r"^Today \d\d:\d\d, Thor$")
         self.assertEqual(s.ask(SERIAL, TID, "Zelda", rows[0]["id"]),
-                         f"Replace the Thor's save of Zelda (changed {saves.when(at(2026, 12, 4, 14, 2)).lower()}) with the Thor's from "
-                         f"{saves.when(saves.backups(TID)[0]['changed']).lower()}? The Thor's save stays in the backups.")
+                         f"Replace the Thor's save of Zelda (changed {low(saves.when(at(2026, 12, 4, 14, 2)))}) with the Thor's from "
+                         f"{low(saves.when(saves.backups(TID)[0]['changed']))}? The Thor's save stays in the backups.")
         later(self.save / TID / "save.bin", b"played on")
         toasts = []
         self.backend.toast.connect(toasts.append)
