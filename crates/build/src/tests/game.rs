@@ -1,0 +1,510 @@
+// Developed by @davdxpx
+//! test_builder_gui.py and the words of test_add_update.py: the command, the lines, the problems, reading a game.
+
+use super::*;
+use crate::build::*;
+use crate::game::*;
+
+const ONE: &str = "0100000000010000";
+const UPDATE: &str = "0100000000010800";
+
+fn packer(repo: &Path) -> Packer {
+    Packer {
+        python: python(),
+        repo: repo.into(),
+    }
+}
+
+fn has(cmd: &[String], flag: &str) -> bool {
+    cmd.iter().any(|c| c == flag)
+}
+
+#[test]
+fn build_command_flags() {
+    let t = Temp::new();
+    let imp = put(&t.0.join("nximport_cli.exe"), b"MZ");
+    let args = BuildArgs {
+        inputs: vec!["game.nsp".into(), "update.nsp".into()],
+        keys: "prod.keys".into(),
+        output: "out_dir".into(),
+        importer: Some(imp),
+        update: "131072".into(),
+        jobs: "4".into(),
+        no_shaders: true,
+        any_version: true,
+        force_nup: true,
+        dry_run: true,
+        push: true,
+        serial: "ABC123".into(),
+        ..BuildArgs::default()
+    };
+    let p = Packer {
+        python: "python.exe".into(),
+        repo: t.0.clone(),
+    };
+    let cmd = build_command(&p, &args).unwrap();
+    assert_eq!(cmd[0], "python.exe");
+    for flag in [
+        "--keys",
+        "--update",
+        "--nup",
+        "--importer",
+        "--any-version",
+        "--force-nup",
+        "--dry-run",
+        "--push",
+        "--serial",
+        "--",
+        "-J",
+        "--no-shaders",
+    ] {
+        assert!(has(&cmd, flag), "{flag}");
+    }
+    assert!(build_command(&p, &BuildArgs::default()).is_err());
+}
+
+#[test]
+fn build_command_direct_nup_uses_out_flag() {
+    let t = Temp::new();
+    let nup = put(
+        &t.0.join("Persona 4 Golden [010062B01525C000][v131072].nup"),
+        b"NUP",
+    );
+    let args = BuildArgs {
+        inputs: vec![s(&nup)],
+        output: s(&t.0.join("out_dir")),
+        jobs: "6".into(),
+        ..BuildArgs::default()
+    };
+    let cmd = build_command(
+        &Packer {
+            python: "python.exe".into(),
+            repo: t.0.clone(),
+        },
+        &args,
+    )
+    .unwrap();
+    assert!(!has(&cmd, "--nup") && has(&cmd, "--") && has(&cmd, "-J"));
+    let at = cmd.iter().position(|c| c == "--out").unwrap();
+    assert_eq!(
+        PathBuf::from(&cmd[at + 1]),
+        t.0.join("out_dir")
+            .join("010062B01525C000-work")
+            .join("android-pack")
+    );
+}
+
+#[test]
+fn parse_progress_lines() {
+    assert_eq!(
+        parse_progress_line("progress: 12/40"),
+        Some(Hint::Progress {
+            step: "find",
+            done: 12,
+            total: 40
+        })
+    );
+    assert_eq!(
+        parse_progress_line("progress 500 1000 code"),
+        Some(Hint::Progress {
+            step: "code",
+            done: 500,
+            total: 1000
+        })
+    );
+    assert_eq!(
+        parse_progress_line("progress 2310 5480 check"),
+        Some(Hint::Progress {
+            step: "make",
+            done: 2310,
+            total: 5480
+        })
+    );
+    assert_eq!(
+        parse_progress_line("  [  31.2s] 0123456789abcdef.nca            4096 / 11220 MiB"),
+        Some(Hint::Progress {
+            step: "import",
+            done: 4096,
+            total: 11220
+        })
+    );
+    assert_eq!(
+        parse_progress_line("[RED] no keys file at x"),
+        Some(Hint::Problem("no keys file at x".into()))
+    );
+    assert_eq!(parse_progress_line("probing the inputs"), None);
+    assert_eq!(
+        parse_progress_line("pack: C:\\games\\0100-work\\android-pack"),
+        Some(Hint::PackOut("C:\\games\\0100-work\\android-pack".into()))
+    );
+    assert_eq!(
+        parse_progress_line("game:   C:\\g.nup (dry run: nothing written)"),
+        Some(Hint::GameOut("C:\\g.nup".into()))
+    );
+    assert_eq!(
+        parse_progress_line("+ python push-pack.py x"),
+        Some(Hint::Step("copy"))
+    );
+}
+
+#[test]
+fn overall_progress_only_goes_up() {
+    let steps = build_steps(true, false, true);
+    // the packer's own steps; a build with kits puts their two steps in front (builder.rs)
+    assert_eq!(steps, ["import", "code", "find", "make", "finish", "copy"]);
+    let mut with_kits = steps.clone();
+    with_kits.splice(0..0, ["packer", "kit"]);
+    assert_eq!(with_kits, STEPS.iter().map(|s| s.0).collect::<Vec<_>>());
+    let seen: Vec<f64> = with_kits
+        .iter()
+        .flat_map(|s| [0.0, 0.5, 1.0].map(|f| overall_fraction(&with_kits, s, f)))
+        .collect();
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]));
+    assert_eq!((seen[0], *seen.last().unwrap()), (0.0, 1.0));
+    let seen: Vec<f64> = steps
+        .iter()
+        .flat_map(|s| [0.0, 0.5, 1.0].map(|f| overall_fraction(&steps, s, f)))
+        .collect();
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]));
+    assert_eq!((seen[0], *seen.last().unwrap()), (0.0, 1.0));
+    assert_eq!(build_steps(false, true, false), ["code", "finish"]);
+    assert_eq!(overall_fraction(&["code"], "import", 1.0), 0.0);
+}
+
+#[test]
+fn problems_in_words() {
+    let (title, advice) = explain_problem(&[
+        "profile 01 has no build for update v9 (the profile supports: v1 (1.0), v2 (1.1)); pass --any-version to pack it anyway".into(),
+    ]);
+    assert_eq!(title, "This update is not supported yet");
+    assert!(advice.contains("Supported: v1 (1.0), v2 (1.1)."));
+    assert_eq!(
+        explain_problem(&["no keys file at x".into()]).0,
+        "prod.keys is missing"
+    );
+    assert_eq!(explain_problem(&[]).0, "The build did not finish");
+    let missing = "FileNotFoundError: [Errno 2] No such file or directory: 'C:\\B\\upstream\\dm\\gfx\\../ios/tools/ios_metal.py'";
+    assert_eq!(
+        explain_problem(&[
+            missing.into(),
+            "[RED] pack_android.py failed (exit code 1)".into()
+        ])
+        .0,
+        "A part of the builder is missing"
+    );
+}
+
+const PROBE: &str = "C:\\g\\Game [0100000000010000][v0].nsp  (1 title, 0.02s)
+  title 0100000000010000  app 0100000000010000  kind base  version 0  name \"Sample: Game\"  publisher \"Maker\"
+  size 0100000000010000  1000  unpack 0  check 0
+C:\\g\\Game (2 titles).nsp  (2 titles, 0.01s)
+  title 0100000000010800  app 0100000000010000  kind update  version 393216  name \"Sample: Game\"  publisher \"Maker\"
+  title 0100000000011001  app 0100000000010000  kind dlc  version 0  name \"\"  publisher \"\"
+  size 0100000000010800  200  unpack 30  check 0
+  size 0100000000011001  4  unpack 0  check 0
+";
+
+#[test]
+fn a_game_from_its_files() {
+    let titles = parse_probe(PROBE);
+    assert_eq!(
+        titles.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(),
+        ["base", "update", "dlc"]
+    );
+    assert_eq!(titles[2].file, "C:\\g\\Game (2 titles).nsp");
+    let t = Temp::new();
+    let p = packer(&t.0);
+    assert_eq!(p.describe_game(&titles).support.support, "profile");
+    put(
+        &t.0.join("dm/games").join(ONE).join("game.tsv"),
+        b"name\tSAMPLE\nbuild\tv393216\t1.4.1\tmain=00\nbuild\tv65536\t?\tmain=01\n",
+    );
+    let got = p.describe_game(&titles);
+    assert_eq!(
+        (
+            got.name.as_str(),
+            got.version.as_str(),
+            got.dlc,
+            got.support.support.as_str()
+        ),
+        ("Sample: Game", "1.4.1", 1, "ready")
+    );
+    assert_eq!((got.size, got.unpack), (1204, 30));
+    assert_eq!(p.support(ONE, Some(1)).support, "version");
+    assert_eq!(
+        p.list_games(),
+        [ProfileGame {
+            app: ONE.into(),
+            name: "SAMPLE".into(),
+            versions: "1.4.1, v65536".into()
+        }]
+    );
+    put(
+        &p.script(),
+        b"import sys\nPC_DECODE = {}\ndef check_device_steps(app): sys.exit('not here')\n",
+    );
+    assert_eq!(p.support(ONE, Some(393216)).support, "phone");
+    assert_eq!(p.phone_only_reason(ONE), "not here");
+    let nowhere = packer(Path::new("."));
+    assert_eq!(nowhere.describe_game(&titles[1..]).problem, "base");
+    let other = Title {
+        app: "0100000000020000".into(),
+        ..titles[0].clone()
+    };
+    let mut both = titles.clone();
+    both.push(other);
+    assert_eq!(nowhere.describe_game(&both).problem, "several");
+}
+
+#[test]
+fn a_stopped_import_leaves_nothing() {
+    let t = Temp::new();
+    let nup = t.0.join("Game [0100000000010000][v0].nup");
+    put(&t.0.join(format!("{}.tmp", path_name(&nup))), b"half");
+    put(
+        &t.0.join(format!(".{}.tmp.unpack", path_name(&nup)))
+            .join("base.nca"),
+        b"x",
+    );
+    put(&t.0.join("Game.nsp"), b"game");
+    drop_unfinished_import(&nup);
+    let left: Vec<String> = std::fs::read_dir(&t.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["Game.nsp"]);
+}
+
+#[test]
+fn an_own_oodle_worker_builds_on_the_pc() {
+    assert!(oodle_blocks(true, true, ""));
+    assert!(!oodle_blocks(true, true, "C:/ooz.exe"));
+    assert!(!oodle_blocks(true, false, ""));
+    assert!(!oodle_blocks(false, true, ""));
+    let t = Temp::new();
+    let p = packer(&t.0);
+    put(
+        &p.script(),
+        b"PC_DECODE = {'0100A00000000000': 1}\ndef check_device_steps(app): pass\n",
+    );
+    let here = std::env::var("DM_OODLE_OOZ").unwrap_or_default().is_empty() && cfg!(windows);
+    assert_eq!(!p.phone_only_reason("0100A00000000000").is_empty(), here);
+    assert_eq!(p.phone_only_reason("0100B00000000000"), "");
+}
+
+#[test]
+fn tool_check() {
+    let rows = parse_tool_check(
+        "ok Python 3.14: 3.14.10 (C:\\x)\n[RED] spirv-val: not found\nok lz4\n[RED] Tk (the window): missing\n",
+    );
+    let got: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.ok)).collect();
+    assert_eq!(
+        got,
+        [("Python 3.14", true), ("spirv-val", false), ("lz4", true)]
+    );
+}
+
+#[test]
+fn tool_env_isolates_dotnet_and_unbuffers() {
+    let t = Temp::new();
+    let dotnet = t.0.join("env").join("dotnet");
+    std::fs::create_dir_all(&dotnet).unwrap();
+    let py = put(&t.0.join("env").join("python.exe"), b"");
+    let repo = t.0.join("upstream");
+    put(&repo.join(".builder_upstream.json"), b"\xef\xbb\xbf{\"repo\": \"igawa6/peanuts-native\", \"branch\": \"dev\", \"sha\": \"abc12345\"}");
+    let env = tool_env(
+        &Packer {
+            python: py,
+            repo: repo.clone(),
+        },
+        None,
+        [("PATH".to_string(), "C:\\Windows".to_string())],
+    );
+    assert_eq!(env["PYTHONUNBUFFERED"], "1");
+    assert_eq!(env["DOTNET_ROOT"], s(&dotnet));
+    assert_eq!(env["DOTNET_MULTILEVEL_LOOKUP"], "0");
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    assert!(env["PATH"].split(sep).any(|p| p == s(&dotnet)));
+    assert_eq!(env["DM_PACKER_COMMIT"], "abc12345");
+    assert_eq!(env["PEANUTS_REPO"], s(&repo));
+}
+
+#[test]
+fn tool_env_ignores_latest_placeholder_sha() {
+    let t = Temp::new();
+    put(
+        &t.0.join(".builder_upstream.json"),
+        b"{\"sha\": \"latest\"}",
+    );
+    let env = tool_env(
+        &Packer {
+            python: "python".into(),
+            repo: t.0.clone(),
+        },
+        None,
+        [("PATH".to_string(), String::new())],
+    );
+    assert!(!env.contains_key("DM_PACKER_COMMIT"));
+}
+
+#[test]
+fn export_for_phone_nup() {
+    let t = Temp::new();
+    let nup = put(
+        &t.0.join("Persona 4 Golden [010062B01525C000][v131072].nup"),
+        b"NUP",
+    );
+    let icon = put(&nup.with_extension("png"), b"PNG");
+    let pack = t.0.join("010062B01525C000-work").join("android-pack");
+    put(&pack.join("manifest.json"), b"{}");
+    let out = export_for_phone(&s(&nup), &pack, &t.0.join("phone_export")).unwrap();
+    assert_eq!(path_name(&out), "Persona 4 Golden");
+    assert!(out.join(path_name(&nup)).is_file() && out.join(path_name(&icon)).is_file());
+    assert!(
+        out.join("010062B01525C000-work/android-pack/manifest.json")
+            .is_file()
+    );
+}
+
+#[test]
+fn export_for_phone_flat_dump() {
+    let t = Temp::new();
+    let dump = t.0.join("MyGame");
+    put(&dump.join("exefs").join("main"), b"NSO0");
+    let pack = t.0.join("0100000000010000-work").join("android-pack");
+    put(&pack.join("pack.tsv"), b"title_id\t0100000000010000\n");
+    let out = export_for_phone(&s(&dump), &pack, &t.0.join("phone_export")).unwrap();
+    assert!(out.join("exefs").join("main").is_file());
+    assert!(
+        out.join("0100000000010000-work/android-pack/pack.tsv")
+            .is_file()
+    );
+    assert!(export_for_phone("", &t.0.join("none"), &t.0).is_err());
+}
+
+#[test]
+fn the_update_title_id() {
+    assert_eq!(update_title(ONE), UPDATE);
+    assert_eq!(update_title("short"), "");
+}
+
+#[test]
+fn the_wanted_update() {
+    let builds: Builds = [(131072, "1.2.0".to_string()), (65536, "1.1.0".to_string())]
+        .into_iter()
+        .collect();
+    let (wanted, needs) = wanted_update(&builds, ONE, 0);
+    assert_eq!(
+        wanted,
+        Wanted {
+            version: Some(131072),
+            label: "1.2.0".into(),
+            title: UPDATE.into()
+        }
+    );
+    assert_eq!(needs, "Needs update 1.2.0 (v131072).");
+    let one: Builds = [(131072, "1.2.0".to_string())].into_iter().collect();
+    assert_eq!(
+        wanted_update(&one, ONE, 196608).1,
+        "Needs update 1.2.0 (v131072). The files have a newer one, v196608."
+    );
+    let base: Builds = [(0, "1.0.0".to_string())].into_iter().collect();
+    assert_eq!(
+        wanted_update(&base, ONE, 65536),
+        (
+            Wanted::default(),
+            "Only the base game 1.0.0 is supported. Remove the update from the game's files."
+                .into()
+        )
+    );
+    assert_eq!(serde_json::to_string(&Wanted::default()).unwrap(), "{}");
+}
+
+#[test]
+fn what_is_in_a_game() {
+    let t = |f: &str, kind: &str, id: String, v: u64| title(f, ONE, &id, kind, v, "");
+    let titles = [
+        t("d.nsp", "dlc", format!("{}1001", &ONE[..12]), 0),
+        t("d.nsp", "dlc", format!("{}1002", &ONE[..12]), 0),
+        t("u.nsp", "update", UPDATE.into(), 131072),
+        t("b.nsp", "base", ONE.into(), 0),
+    ];
+    let (parts, line) = game_parts(
+        &titles,
+        ONE,
+        &[(131072, "1.2.0".to_string())].into_iter().collect(),
+    );
+    assert_eq!(line, "Base v0 · Update 1.2.0 · 2 DLC");
+    let got: Vec<(&str, &str, bool)> = parts
+        .iter()
+        .map(|p| (p.name.as_str(), p.words.as_str(), p.base))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("b.nsp", "Base v0", true),
+            ("u.nsp", "Update 1.2.0", false),
+            ("d.nsp", "2 DLC", false)
+        ]
+    );
+}
+
+#[test]
+fn inputs_are_sorted_by_kind_and_a_folder_is_looked_through_one_level() {
+    let t = Temp::new();
+    let folder = t.0.join("games");
+    std::fs::create_dir_all(folder.join("Dumped [0100000000020000]").join("exefs")).unwrap();
+    put(
+        &folder
+            .join("deeper")
+            .join("Hidden [0100000000010000][v393216].nup"),
+        b"NUP",
+    );
+    let packed = put(
+        &folder.join("Packed [0100000000010000][v393216].nup"),
+        b"NUP",
+    );
+    let nsp = put(&folder.join("Game.NSP"), b"NSP");
+    put(&folder.join(".hidden.nsp"), b"NSP");
+    let (nups, dumps, files) = sort_inputs(&[s(&folder), s(&packed)]);
+    assert_eq!(nups, [s(&packed)]);
+    assert_eq!(dumps, [s(&folder.join("Dumped [0100000000020000]"))]);
+    assert_eq!(files, [s(&nsp)]);
+    assert_eq!(collect_import_files(&[s(&folder)]), [s(&nsp)]);
+    assert_eq!(
+        tag_number("Packed [0100000000010000][v393216]"),
+        Some(393216)
+    );
+    assert_eq!(title_id("Odd [NOTAHEXTITLEID!!][v1]"), "");
+}
+
+#[test]
+fn a_count_replaces_its_last_line() {
+    let mut log = Log::default();
+    for line in ["progress: 1/9", "progress: 2/9"] {
+        log.add(line, "find");
+    }
+    log.add("done", "");
+    assert_eq!(log.lines, ["progress: 2/9", "done"]);
+    assert_eq!(
+        (
+            Log::tone("[RED] x"),
+            Log::tone("[YELLOW] x"),
+            Log::tone("$ x"),
+            Log::tone("x")
+        ),
+        ("bad", "warn", "quiet", "")
+    );
+}
+
+#[test]
+fn the_command_line_is_quoted_as_windows_reads_it() {
+    let cmd: Vec<String> = ["python", "C:\\a b\\x.py", "say \"hi\"", ""]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(
+        command_line(&cmd),
+        r#"python "C:\a b\x.py" "say \"hi\"" """#
+    );
+    assert_eq!(thousands(1234567), "1,234,567");
+}

@@ -1,0 +1,47 @@
+{
+  "devices": [
+    {
+      "serial": "R5CT1234ABC",
+      "name": "Galaxy S23",
+      "firstSeen": 1733000000.5,
+      "model": "SM S911B",
+      "maker": "samsung",
+      "android": "14",
+      "gpu": "Adreno (TM) 740",
+      "apps": [
+        {
+          "package": "dev.peanuts.native",
+          "version": "0.1.12"
+        }
+      ],
+      "free": 51234567890,
+      "whole": 256000000000,
+      "app": "dev.peanuts.native",
+      "appVersion": "0.1.12",
+      "lastSeen": 1733400000.0,
+      "inventory": null,
+      "link": "cable",
+      "future": {
+        "from": "a newer builder",
+        "list": [
+          1,
+          2.5,
+          null,
+          true
+        ],
+        "\u00fc": "\u00f6"
+      }
+    },
+    {
+      "serial": "192.168.1.20:5555",
+      "name": "Handheld",
+      "firstSeen": 1733000001,
+      "apps": [],
+      "app": "",
+      "inventory": {
+        "read": "x",
+        "games": []
+      }
+    }
+  ]
+}

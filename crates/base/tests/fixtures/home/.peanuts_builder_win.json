@@ -1,0 +1,22 @@
+{
+  "theme": "Dark",
+  "motion": "System",
+  "keys": "",
+  "output": "D:\\Packs",
+  "jobs": "4",
+  "window": "",
+  "onConnect": "Show what it needs",
+  "backupSaves": "on",
+  "continueSaves": "on",
+  "liveLog": "off",
+  "future": {
+    "from": "a newer builder",
+    "list": [
+      1,
+      2.5,
+      null,
+      true
+    ],
+    "\u00fc": "\u00f6"
+  }
+}

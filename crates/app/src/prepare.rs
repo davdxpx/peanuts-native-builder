@@ -1,0 +1,312 @@
+// Developed by @davdxpx
+//! The kits a build needs, from `kits` (docs/plan/rust.md): the packer kit (the newest of packers.json that this builder drives,
+//! else the floor its release.json names) and the game's build kit, placed under the packer's `dm/games/<title ID>/`. Nothing is
+//! fetched without the user's yes; with what is on the PC, a build needs no network.
+
+use build::builder::KitSource;
+use build::game::Packer;
+use kits::{Error, Kits, PackerKit};
+use std::path::{Path, PathBuf};
+
+/// Where the kits come from: the builder release's floor and the folders `kits` keeps them in.
+pub struct KitsPrep {
+    /// release.json › packer, None for a copy run from source (it runs the packer of its own folder, without kits).
+    pub floor: Option<PackerKit>,
+    pub floor_url: String,
+    /// release.json › peanuts: the build kits of the floor.
+    pub peanuts: String,
+    pub packers: kits::Packer,
+    /// The build kits of a Peanuts Native version.
+    pub kits: Box<dyn Fn(&str) -> Kits + Send + Sync>,
+    /// The packer of the program's folder, for a copy run from source.
+    pub fallback: Packer,
+}
+
+/// The packer of an unpacked packer kit (or of a 1.2 bundle): its Python and its upstream folder.
+pub fn packer_in(root: &Path) -> Packer {
+    let python = if cfg!(windows) {
+        root.join("env").join("python.exe")
+    } else {
+        root.join("env").join("bin").join("python3")
+    };
+    Packer {
+        python,
+        repo: root.join("upstream"),
+    }
+}
+
+/// What the Build page says when the kits are not there: (what happened, what to do).
+pub fn kit_words(e: &Error) -> (String, String) {
+    let missing = "The packer kit and this game's build kit are not on this PC".to_string();
+    match e {
+        Error::NotAllowed => (
+            missing,
+            "Allow kit downloads to fetch them: build again and answer Allow.".into(),
+        ),
+        Error::Network(_) | Error::Io(_) => (
+            missing,
+            "Connect to the internet once, or import kits in Settings › Kits".into(),
+        ),
+        Error::Refused(why) => (
+            "The kits were refused".into(),
+            format!("{why}. Nothing was built."),
+        ),
+    }
+}
+
+impl KitsPrep {
+    /// The packer kit to build with (no network without the user's yes).
+    fn packer_kit(&self) -> Option<kits::Follow> {
+        let floor = self.floor.clone()?;
+        Some(
+            self.packers
+                .follow(floor, &self.floor_url, &|app: &str| (self.kits)(app)),
+        )
+    }
+
+    /// What is missing on this PC before a build of these games, with its size, for the question: (packer bytes, build kits'
+    /// bytes, how many build kits). Asks no network.
+    pub fn missing(&self, title_ids: &[String]) -> Option<(Option<u64>, u64, usize)> {
+        let follow = self.packer_kit()?;
+        let packer = self
+            .packers
+            .path(&follow.kit)
+            .is_none()
+            .then_some(follow.kit.size);
+        let app = if follow.kit.peanuts.is_empty() {
+            self.peanuts.clone()
+        } else {
+            follow.kit.peanuts.clone()
+        };
+        let kits = (self.kits)(&app);
+        let manifest = kits.manifest().unwrap_or_default();
+        let on_pc: Vec<PathBuf> = kits.list().into_iter().map(|l| l.path).collect();
+        let mut size = 0;
+        let mut count = 0;
+        for id in title_ids {
+            let row = manifest.get(&id.to_uppercase());
+            let there = row.is_some_and(|r| {
+                on_pc
+                    .iter()
+                    .any(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == r.file))
+            });
+            if !there {
+                count += 1;
+                size += row.map(|r| r.size).unwrap_or(0);
+            }
+        }
+        (packer.is_some() || count > 0).then_some((packer, size, count))
+    }
+}
+
+/// The kit-download question with the real sizes.
+pub fn question(packer: Option<u64>, kits_size: u64, kits: usize) -> String {
+    let sized = |n: u64| {
+        if n == 0 {
+            String::new()
+        } else {
+            format!(" ({})", size_words(n))
+        }
+    };
+    let kit = match kits {
+        0 => String::new(),
+        1 => format!("this game's build kit{}", sized(kits_size)),
+        n => format!("the build kits of {n} games{}", sized(kits_size)),
+    };
+    let what = match (packer, kit.is_empty()) {
+        (Some(p), false) => format!("The packer{} and {kit} are", sized(p)),
+        (Some(p), true) => format!("The packer{} is", sized(p)),
+        (None, _) => format!(
+            "{}{} {}",
+            kit[..1].to_uppercase(),
+            &kit[1..],
+            if kits == 1 { "is" } else { "are" }
+        ),
+    };
+    format!("{what} fetched from GitHub. Nothing is fetched before you allow it.")
+}
+
+/// A size as the question says it: KB below a megabyte, then MB.
+pub fn size_words(n: u64) -> String {
+    const MB: u64 = 1 << 20;
+    if n >= MB {
+        format!("{} MB", (n as f64 / MB as f64).round())
+    } else {
+        format!("{} KB", ((n as f64) / 1024.0).round().max(1.0))
+    }
+}
+
+impl KitSource for KitsPrep {
+    fn prepare(
+        &self,
+        title_id: &str,
+        progress: &dyn Fn(&'static str, u64, u64),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Packer, (String, String)> {
+        let Some(follow) = self.packer_kit() else {
+            return Ok(self.fallback.clone());
+        };
+        let root = self
+            .packers
+            .ensure(&follow.kit, &follow.url, &mut |done, total| {
+                progress("packer", done, total);
+                !stop()
+            })
+            .map_err(|e| kit_words(&e))?;
+        progress("packer", 1, 1);
+        let app = if follow.kit.peanuts.is_empty() {
+            self.peanuts.clone()
+        } else {
+            follow.kit.peanuts.clone()
+        };
+        let kits = (self.kits)(&app);
+        let kit = kits
+            .get(&title_id.to_uppercase(), &mut |done, total| {
+                progress("kit", done, total);
+                !stop()
+            })
+            .map_err(|e| kit_words(&e))?;
+        let packer = packer_in(&root);
+        kits.place(&kit, &packer.repo).map_err(|e| kit_words(&e))?;
+        progress("kit", 1, 1);
+        Ok(packer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Tmp(PathBuf);
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tmp(name: &str) -> Tmp {
+        let p = std::env::temp_dir().join(format!("pnb-app-prepare-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+
+    const FLOOR: &str = "packer-abcdef0123.zip";
+
+    /// No server answers here: every fetch is offline.
+    const NOWHERE: &str = "http://127.0.0.1:9/";
+
+    fn prep(t: &Tmp, allowed: Option<bool>) -> KitsPrep {
+        let settings = t.0.join("settings.json");
+        if let Some(on) = allowed {
+            kits::set_allowed(&settings, on).unwrap();
+        }
+        let (dir, s2) = (t.0.join("kits"), settings.clone());
+        KitsPrep {
+            floor: Some(PackerKit {
+                name: FLOOR.into(),
+                sha256: "0".repeat(64),
+                size: 108 << 20,
+                format: 1,
+                peanuts: "0.1.12".into(),
+                upstream: String::new(),
+            }),
+            floor_url: format!("{NOWHERE}{FLOOR}"),
+            peanuts: "0.1.12".into(),
+            packers: kits::Packer {
+                dir: t.0.join("packer"),
+                settings: settings.clone(),
+                base: NOWHERE.into(),
+            },
+            kits: Box::new(move |app| {
+                Kits::with(dir.clone(), s2.clone(), NOWHERE, app, kits::KEY).unwrap()
+            }),
+            fallback: packer_in(&t.0.join("app")),
+        }
+    }
+
+    fn quiet(_: &'static str, _: u64, _: u64) {}
+
+    #[test]
+    fn without_the_yes_nothing_is_fetched_and_the_page_says_so() {
+        let t = tmp("consent-off");
+        let p = prep(&t, None);
+        let err = p
+            .prepare("0100000000010000", &quiet, &|| false)
+            .unwrap_err();
+        assert_eq!(
+            err.1,
+            "Allow kit downloads to fetch them: build again and answer Allow."
+        );
+        assert!(!t.0.join("packer").join("abcdef0123").exists());
+    }
+
+    #[test]
+    fn with_the_yes_but_offline_a_missing_kit_says_to_connect_once() {
+        let t = tmp("offline");
+        let p = prep(&t, Some(true));
+        let err = p
+            .prepare("0100000000010000", &quiet, &|| false)
+            .unwrap_err();
+        assert_eq!(
+            err.1,
+            "Connect to the internet once, or import kits in Settings › Kits"
+        );
+    }
+
+    #[test]
+    fn the_floor_is_the_packer_while_nothing_newer_was_followed_and_one_on_the_pc_needs_no_network()
+    {
+        let t = tmp("floor");
+        let p = prep(&t, Some(true));
+        let follow = p.packer_kit().unwrap();
+        assert_eq!(follow.kit.name, FLOOR, "offline: the release's floor");
+        // the packer kit unpacked on this PC: ensure takes it without asking anyone
+        std::fs::create_dir_all(t.0.join("packer").join("abcdef0123")).unwrap();
+        let root = p
+            .packers
+            .ensure(&follow.kit, &follow.url, &mut |_, _| true)
+            .unwrap();
+        assert_eq!(root, t.0.join("packer").join("abcdef0123"));
+        let (packer, _, _) = p.missing(&["0100000000010000".into()]).unwrap();
+        assert_eq!(packer, None, "the packer is not asked for again");
+    }
+
+    #[test]
+    fn a_copy_run_from_source_runs_its_own_packer() {
+        let t = tmp("source");
+        let mut p = prep(&t, None);
+        p.floor = None;
+        let packer = p.prepare("0100000000010000", &quiet, &|| false).unwrap();
+        assert_eq!(packer.repo, t.0.join("app").join("upstream"));
+        assert_eq!(
+            p.missing(&["0100000000010000".into()]),
+            None,
+            "nothing to ask"
+        );
+    }
+
+    #[test]
+    fn the_question_says_what_is_fetched_and_how_much() {
+        assert_eq!(
+            question(Some(108 << 20), 300 << 10, 1),
+            "The packer (108 MB) and this game's build kit (300 KB) are fetched from GitHub. Nothing is fetched before you allow it."
+        );
+        assert_eq!(
+            question(None, 300 << 10, 1),
+            "This game's build kit (300 KB) is fetched from GitHub. Nothing is fetched before you allow it."
+        );
+        assert_eq!(
+            question(None, 900 << 10, 3),
+            "The build kits of 3 games (900 KB) are fetched from GitHub. Nothing is fetched before you allow it."
+        );
+        assert_eq!(
+            question(Some(108 << 20), 0, 0),
+            "The packer (108 MB) is fetched from GitHub. Nothing is fetched before you allow it."
+        );
+        assert_eq!(
+            question(None, 0, 1),
+            "This game's build kit is fetched from GitHub. Nothing is fetched before you allow it."
+        );
+    }
+}

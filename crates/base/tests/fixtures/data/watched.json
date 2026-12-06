@@ -1,0 +1,47 @@
+{
+ "folders": [
+  "D:\\Downloads",
+  "E:\\Spiele"
+ ],
+ "files": {
+  "D:\\Downloads\\game [v131072].nsp": {
+   "size": 734003200,
+   "mtime": 1733300000.123456,
+   "app": "0100000000010000",
+   "title": "0100000000010800",
+   "kind": "update",
+   "version": 131072,
+   "name": "S\u00fcper Game \u2122",
+   "dismissed": false,
+   "future": {
+    "from": "a newer builder",
+    "list": [
+     1,
+     2.5,
+     null,
+     true
+    ],
+    "\u00fc": "\u00f6"
+   }
+  },
+  "D:\\Downloads\\broken.xci": {
+   "size": 1,
+   "mtime": 1733300001.0,
+   "app": "",
+   "title": "",
+   "kind": "",
+   "version": 0,
+   "name": ""
+  }
+ },
+ "future": {
+  "from": "a newer builder",
+  "list": [
+   1,
+   2.5,
+   null,
+   true
+  ],
+  "\u00fc": "\u00f6"
+ }
+}

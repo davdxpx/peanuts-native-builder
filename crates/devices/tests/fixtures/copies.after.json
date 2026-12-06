@@ -1,0 +1,28 @@
+{
+ "games": {
+  "0100F2C0115B6000": {
+   "files": {
+    "/storage/emulated/0/Peanut Roms/Zelda \u00fc/0100F2C0115B6000-work/android-pack/pack.tsv": {
+     "size": 120,
+     "time": 1764870000,
+     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "/storage/emulated/0/Peanut Roms/Zelda \u00fc/0100F2C0115B6000-work/android-pack/shaders/0.bin": {
+     "size": 100000,
+     "time": 1764870001,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "copied": "2026-12-04T21:00:00",
+   "future": {
+    "from": "a newer builder",
+    "\u00fc": "\u00f6"
+   }
+  }
+ },
+ "speed": 31457280,
+ "future": {
+  "from": "a newer builder",
+  "\u00fc": "\u00f6"
+ }
+}

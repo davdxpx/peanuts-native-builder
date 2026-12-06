@@ -1,0 +1,15 @@
+# mod kits	format 1
+kit	0100152000022000	ctgpdx	1.0.0	2026-12-01	2	modkit-0100152000022000-ctgpdx-dd1a12af20de.zip	47783	dd1a12af20dec84e9c147f8844a386c6934c55ff9f75bb7e0b538b63263cec66
+mod	0100152000022000	ctgpdx	CTGP Deluxe
+match	0100152000022000	ctgpdx	romfs/skyline/plugins/CTGPDX.nro
+match	0100152000022000	ctgpdx	romfs/Course/CT_00/course_model.szs
+match	0100152000022000	ctgpdx	romfs/Audio/Resource/Stream/pBGM_CT_00_N.bfstm
+note	0100152000022000	ctgpdx	1.0.0	about	CTGP Deluxe 1.1.1 by the CTGP Deluxe Team, made for version 3.0.3 of Mario Kart 8 Deluxe and converted for version 4.0.1 on your device. You add the mod as you download it from ctgpdx.com, the kit holds none of its files. CTGP Deluxe support in Peanuts Native: davdxpx.
+note	0100152000022000	ctgpdx	1.0.0	new	All 16 CTGP cups with their 64 tracks beside the game's own cups, on pages of their own in the cup select. They need no Booster Course Pass, and the game's own tracks stay.
+note	0100152000022000	ctgpdx	1.0.0	new	Trophies, stars, time trial records and ghosts of CTGP's cups and tracks, kept apart from the game's own save.
+note	0100152000022000	ctgpdx	1.0.0	new	The tracks' music, or the game's own music where CTGP plays one of its tracks, and the second music of 13 tracks with D-pad down in a race.
+note	0100152000022000	ctgpdx	1.0.0	new	CTGP's speedometer, and the songs' titles and composers in a race.
+note	0100152000022000	ctgpdx	1.0.0	new	Cup and track names in all 15 languages of the game, with CTGP's cup icons and track pictures.
+note	0100152000022000	ctgpdx	1.0.0	new	The sounds each track needs, from CTGP or from the game's track CTGP names for it.
+note	0100152000022000	ctgpdx	1.0.0	new	CTGP's title screen with its logo, its main menu and its loading screen pictures.
+note	0100152000022000	ctgpdx	1.0.0	not	The box behind a song's title, and CTGP's own bar for switching the music.

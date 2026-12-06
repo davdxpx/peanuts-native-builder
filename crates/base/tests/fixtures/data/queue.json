@@ -1,0 +1,56 @@
+[
+ {
+  "kind": "build",
+  "id": "20261130-210411-a1b2c3",
+  "name": "S\u00fcper Game \u2122",
+  "version": "1.2.0",
+  "state": "waiting",
+  "reason": "",
+  "note": "",
+  "picture": "",
+  "inputs": [
+   "D:\\Games\\game.nsp"
+  ],
+  "options": {
+   "anyVersion": true
+  },
+  "game": {
+   "app": "0100000000010000",
+   "titles": []
+  },
+  "future": {
+   "from": "a newer builder",
+   "list": [
+    1,
+    2.5,
+    null,
+    true
+   ],
+   "\u00fc": "\u00f6"
+  }
+ },
+ {
+  "id": "20261130-210412-d4e5f6",
+  "inputs": [],
+  "game": {},
+  "options": {}
+ },
+ {
+  "kind": "copy",
+  "id": "20261130-210413-0718aa",
+  "serial": "R5CT1234ABC",
+  "package": "dev.peanuts.native",
+  "state": "waiting",
+  "app": "0100000000010000",
+  "future": {
+   "from": "a newer builder",
+   "list": [
+    1,
+    2.5,
+    null,
+    true
+   ],
+   "\u00fc": "\u00f6"
+  }
+ }
+]
