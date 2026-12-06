@@ -11,7 +11,10 @@ use ::devices::{Error, saves};
 use adb::fake::{self, FakeAdb, FakeApp, Reply, Shell};
 use adb::{Adb, words};
 use base::Task;
+use base::signature::Key;
 use common::*;
+use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use p256::pkcs8::{EncodePublicKey, LineEnding};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -333,32 +336,126 @@ fn the_release_entry() {
     assert!(setup::apk_entry(&json!({"builder": "1.2.0"})).is_none());
 }
 
+/// Test keys: the builder's update keys (current, next) and one it does not carry.
+fn signer(n: u8) -> SigningKey {
+    SigningKey::from_slice(&[n; 32]).unwrap()
+}
+
+fn keys() -> Vec<Key> {
+    [1, 2]
+        .map(|n| {
+            let pem = signer(n)
+                .verifying_key()
+                .to_public_key_pem(LineEnding::LF)
+                .unwrap();
+            base::signature::key(&pem).unwrap()
+        })
+        .to_vec()
+}
+
+fn sign(n: u8, text: &[u8]) -> Vec<u8> {
+    let s: Signature = signer(n).sign(text);
+    s.to_der().as_bytes().to_vec()
+}
+
+fn release_body() -> Vec<u8> {
+    json!({"peanuts_apk": {"name": "PeanutsNative-0.1.11.apk", "tag": "v0.1.11-1", "sha256": sha(APK)}})
+        .to_string()
+        .into_bytes()
+}
+
+/// GitHub's stand-in: `text` at release.json, `sig` at release.json.sig (404 for None).
+fn release_with(text: Vec<u8>, sig: Option<Vec<u8>>) -> impl Fn(&str) -> setup::Got {
+    move |url: &str| {
+        if url.ends_with(".sig") {
+            sig.clone().map_or(setup::Got::NotFound, setup::Got::Body)
+        } else {
+            setup::Got::Body(text.clone())
+        }
+    }
+}
+
 #[test]
 fn the_entry_comes_from_this_builders_release() {
-    let body = json!({"peanuts_apk": {"name": "PeanutsNative-0.1.11.apk", "tag": "v0.1.11-1", "sha256": sha(APK)}}).to_string();
+    let body = release_body();
+    let sig = sign(1, &body);
     let asked = Mutex::new(Vec::new());
     let get = |url: &str| {
         asked.lock().unwrap().push(url.to_string());
         if url.contains("/v1.3.0/") {
             setup::Got::NotFound
+        } else if url.ends_with(".sig") {
+            setup::Got::Body(sig.clone())
         } else {
-            setup::Got::Body(body.clone().into_bytes())
+            setup::Got::Body(body.clone())
         }
     };
-    assert_eq!(setup::fetch_entry("1.3.0", &get).unwrap(), entry());
+    assert_eq!(setup::fetch_entry("1.3.0", &get, &keys()).unwrap(), entry());
     assert_eq!(
-        asked.lock().unwrap().len(),
-        2,
-        "no release of this version yet: the latest"
+        *asked.lock().unwrap(),
+        [
+            "https://github.com/davdxpx/peanuts-native-builder/releases/download/v1.3.0/release.json",
+            setup::LATEST,
+            format!("{}.sig", setup::LATEST).as_str(),
+        ],
+        "no release of this version yet: the latest, with its signature"
     );
     assert_eq!(
-        setup::fetch_entry("", &|_| setup::Got::Offline).unwrap_err(),
+        setup::fetch_entry("", &|_| setup::Got::Offline, &keys()).unwrap_err(),
         Error::Setup(setup::OFFLINE.into())
     );
     assert_eq!(
-        setup::fetch_entry("1.3.0", &|_| setup::Got::Body(b"{}".to_vec())).unwrap_err(),
+        setup::fetch_entry(
+            "1.3.0",
+            &release_with(b"{}".to_vec(), Some(sign(1, b"{}"))),
+            &keys()
+        )
+        .unwrap_err(),
         Error::Setup(setup::NO_APK.into())
     );
+}
+
+#[test]
+fn the_entry_is_taken_only_signed_with_an_update_key() {
+    let body = release_body();
+    let refused = |get: &dyn Fn(&str) -> setup::Got, why: &str| {
+        assert_eq!(
+            setup::fetch_entry("1.3.0", get, &keys()).unwrap_err(),
+            Error::Setup(why.into())
+        );
+    };
+    refused(&release_with(body.clone(), None), setup::UNSIGNED);
+    refused(
+        &release_with(body.clone(), Some(sign(3, &body))),
+        setup::NOT_OURS,
+    );
+    refused(
+        &release_with(body.clone(), Some(b"not DER".to_vec())),
+        setup::NOT_OURS,
+    );
+    let mut changed = body.clone();
+    changed.extend_from_slice(b" ");
+    refused(
+        &release_with(changed, Some(sign(1, &body))),
+        setup::NOT_OURS,
+    );
+    let offline_sig = |url: &str| {
+        if url.ends_with(".sig") {
+            setup::Got::Offline
+        } else {
+            setup::Got::Body(release_body())
+        }
+    };
+    refused(&offline_sig, setup::OFFLINE);
+    // the next key, after a key rotation
+    for n in [1, 2] {
+        let got = setup::fetch_entry(
+            "1.3.0",
+            &release_with(body.clone(), Some(sign(n, &body))),
+            &keys(),
+        );
+        assert_eq!(got.unwrap(), entry(), "key {n}");
+    }
 }
 
 #[test]

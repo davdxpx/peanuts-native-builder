@@ -34,6 +34,7 @@ pub mod qobject {
         #[qproperty(bool, asked)]
         #[qproperty(QString, packer)]
         #[qproperty(bool, update_needed)]
+        #[qproperty(QString, refused)]
         #[qproperty(QList_QVariant, list)]
         #[qproperty(QString, size)]
         type KitList = super::KitListRust;

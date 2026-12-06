@@ -10,6 +10,7 @@ use crate::devices::{self, Hub, app_state, choose_app, picture, version_of};
 use crate::tasks::{self, Line, Plan, PlanDevice};
 use crate::{Adb, Error, Result, list, num, obj, s, saves, sha256_file};
 use adb::{control, words};
+use base::signature::{self, Key};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -38,6 +39,9 @@ pub const OTHER_KEY: &str = "The Peanuts Native on the device was signed with an
 pub const OFFLINE: &str = "Could not reach GitHub. Check the internet connection, then try again.";
 pub const UNREADABLE: &str = "The newest release could not be read. Try again later.";
 pub const MISMATCH: &str = "The download did not match the release, so it was thrown away. Nothing was changed. Try again.";
+pub const UNSIGNED: &str = "This builder's release is not signed, so the app it names was not installed. Nothing was changed.";
+pub const NOT_OURS: &str = "This builder's release is not signed with the builder's key, so the app it names was not installed. \
+     Nothing was changed.";
 /// What the app's first start asks, in its order.
 pub const PICKS: [&str; 2] = ["Allow access to all files", "Game folder: Peanut Roms"];
 pub const TITLES: [&str; 6] = [
@@ -102,7 +106,8 @@ pub type Get<'a> = &'a dyn Fn(&str) -> Got;
 pub type Download<'a> = &'a dyn Fn(&str, &Path, &str) -> std::result::Result<PathBuf, String>;
 
 /// The peanuts_apk of this builder's own release.json; a copy run from source, whose version has no release, reads the latest one.
-pub fn fetch_entry(builder: &str, get: Get<'_>) -> Result<ApkEntry> {
+/// The file is taken only when one of `keys` (the builder's update keys) signed it (`release.json.sig` beside it).
+pub fn fetch_entry(builder: &str, get: Get<'_>, keys: &[Key]) -> Result<ApkEntry> {
     let mut urls = Vec::new();
     if base::version_key(builder).is_some() {
         urls.push(format!("https://github.com/davdxpx/peanuts-native-builder/releases/download/v{builder}/release.json"));
@@ -115,6 +120,18 @@ pub fn fetch_entry(builder: &str, get: Get<'_>) -> Result<ApkEntry> {
             Got::Refused => return Err(setup(UNREADABLE)),
             Got::Offline => return Err(setup(OFFLINE)),
         };
+        let sig = match get(&format!("{url}.sig")) {
+            Got::Body(sig) => sig,
+            Got::NotFound => return Err(setup(UNSIGNED)),
+            Got::Refused => return Err(setup(UNREADABLE)),
+            Got::Offline => return Err(setup(OFFLINE)),
+        };
+        if raw.len() > base::update::MAX_RELEASE {
+            return Err(setup(UNREADABLE));
+        }
+        if !signature::check(keys, &raw, &sig) {
+            return Err(setup(NOT_OURS));
+        }
         let entry = std::str::from_utf8(&raw)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(t).ok())

@@ -1,13 +1,15 @@
 # Developed by @davdxpx
 """Publishes the release files a workflow run built, from the account gh is signed in to (the owner's), not from GitHub Actions.
 
-    python .github/scripts/publish_release.py <run id>          # check, then publish
-    python .github/scripts/publish_release.py <run id> --dry-run # check and show what would be published
+    python .github/scripts/publish_release.py <run id>          # check, sign, then publish
+    python .github/scripts/publish_release.py <run id> --dry-run # check and sign, show what would be published
 
 The run must have succeeded and carry the artifact release-<version> (zip, Setup.exe, release.json, release-notes.md,
 release-meta.json, and the packer kit packer-<upstream commit>.zip when release.json names one). Every file is checked
-against release.json's SHA-256 before anything is published, the tag must not exist yet, and the release points at the
-commit the run built. Needs the GitHub CLI (gh), signed in.
+against release.json's SHA-256 before anything is published, the tag must not exist yet, the release points at the
+commit the run built, and packers.json on the packer release must be signed (a signed builder refuses an unsigned one).
+release.json is then signed with the builder's update key (docs/specs/signing.md) and published with release.json.sig.
+Needs the GitHub CLI (gh), signed in, and openssl.
 """
 from __future__ import annotations
 
@@ -19,13 +21,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import publish_packer  # noqa: E402
+import signing  # noqa: E402
+from signing import Refused  # noqa: E402
+
 def files(version: str) -> tuple[str, str]:
     """The release's two files, named with the builder's version (self-update takes these names since 1.2.1)."""
     return f"PeanutsBuilder-Windows-Portable-{version}.zip", f"PeanutsBuilder-Setup-{version}.exe"
-
-
-class Refused(Exception):
-    pass
 
 
 def gh(*args: str, capture: bool = True) -> str:
@@ -71,18 +74,29 @@ def check_files(folder: Path) -> tuple[dict, dict]:
     return meta, info
 
 
+def sign_release(folder: Path, key: Path) -> Path:
+    """Signs release.json's exact bytes into release.json.sig beside it; the public key the signature checks out with."""
+    sig, pub = signing.sign_checked((folder / "release.json").read_bytes(), key)
+    (folder / "release.json.sig").write_bytes(sig)
+    return pub
+
+
 def create_command(folder: Path, meta: dict, info: dict) -> list[str]:
+    """gh's command: it uploads every file to a draft and publishes the release only then, so release.json never stands
+    without its signature."""
+    names = (*files(info["builder"]), *([info["packer"]["name"]] if info.get("packer") else []), "release.json", "release.json.sig")
     return ["release", "create", meta["tag"], "--target", meta["commit"], "--title", meta["title"],
-            "--notes-file", str(folder / "release-notes.md"),
-            *(str(folder / n) for n in (*files(info["builder"]), *([info["packer"]["name"]] if info.get("packer") else []), "release.json"))]
+            "--notes-file", str(folder / "release-notes.md"), *(str(folder / n) for n in names)]
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("run", help="the workflow run id (its URL ends with it)")
-    ap.add_argument("--dry-run", action="store_true", help="check everything and print the gh command, publish nothing")
+    ap.add_argument("--dry-run", action="store_true", help="check and sign everything, print the gh command, publish nothing")
+    ap.add_argument("--key", help="the private update key (default: PNB_UPDATE_KEY, else ~/.peanuts-builder/update-1.pem)")
     a = ap.parse_args(argv)
     try:
+        key = signing.key_file(a.key)
         run = json.loads(gh("run", "view", a.run, "--json", "conclusion,headSha,status"))
         if run.get("status") != "completed" or run.get("conclusion") != "success":
             raise Refused(f"run {a.run} is {run.get('status')} / {run.get('conclusion')}, not a success")
@@ -100,8 +114,14 @@ def main(argv: list[str] | None = None) -> int:
             tags = gh("release", "list", "--limit", "1000", "--json", "tagName", "--jq", ".[].tagName").split()
             if meta["tag"] in tags:
                 raise Refused(f"{meta['tag']} is released already")
+            (folder / "published").mkdir()
+            listing, list_sig, _ = publish_packer.published_list(repo, folder / "published")
+            list_key = publish_packer.check_signed(listing, list_sig)
+            pub = sign_release(folder, key)
             cmd = create_command(folder, meta, info)
             print(f"{meta['title']}\n  commit {meta['commit'][:8]}, Peanuts Native {info['peanuts']} ({info['upstream']})")
+            print(f"  release.json signed, checks out with keys/{pub.name}")
+            print(f"  packers.json on the packer release: {f'signed (keys/{list_key.name})' if list_key else 'none published yet'}")
             if a.dry_run:
                 print("dry run, would run: gh " + " ".join(cmd))
                 return 0

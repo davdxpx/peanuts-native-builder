@@ -99,6 +99,7 @@ name = "base"
 version = "1.3.0"
 dependencies = [
  "chrono",
+ "p256",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -555,6 +556,7 @@ dependencies = [
  "base",
  "chrono",
  "fs4",
+ "p256",
  "regex",
  "serde",
  "serde_json",
