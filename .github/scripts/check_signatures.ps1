@@ -1,7 +1,8 @@
 # Developed by @davdxpx
 # Checks the Authenticode signatures CI made (docs/specs/signing.md): each file given and the setup with `signtool verify /pa`,
 # then the uninstaller after a silent install of the setup into a temporary folder, which is uninstalled again. Fails on the first
-# file without a valid signature. -Publisher, when given, must be the signer's name. Prints who signed.
+# file without a valid signature. -Publisher, when given, must be the signer's name. Prints who signed, and each file's product
+# name and version (SignPath Foundation signs only files that carry the project's).
 param(
     [Parameter(Mandatory)] [string] $Setup,
     [string[]] $Files = @(),
@@ -19,7 +20,8 @@ function Test-Signed([string] $file) {
     if ($LASTEXITCODE -ne 0) { throw "$file carries no valid signature" }
     $signer = (Get-AuthenticodeSignature $file).SignerCertificate.GetNameInfo('SimpleName', $false)
     if ($Publisher -and $signer -ne $Publisher) { throw "$file is signed by '$signer', not '$Publisher'" }
-    "signed by ${signer}: $(Split-Path -Leaf $file)"
+    $info = (Get-Item $file).VersionInfo
+    "signed by ${signer}: $(Split-Path -Leaf $file) (product '$($info.ProductName)', version '$($info.ProductVersion)')"
 }
 
 foreach ($f in @($Files) + $Setup) { Test-Signed $f }

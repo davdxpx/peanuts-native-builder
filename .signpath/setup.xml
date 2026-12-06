@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Developed by @davdxpx -->
+<!-- SignPath artifact configuration "setup" (docs/specs/signing.md): the second signing request of a release run, the setup,
+     built with the program and the uninstaller signed by the first. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="setup.exe" product-name="Peanuts Native Builder" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

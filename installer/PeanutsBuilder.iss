@@ -15,11 +15,14 @@ UninstallDisplayIcon={app}\PeanutsBuilder.exe
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-#ifdef Sign
-; code signing (docs/specs/signing.md): ISCC /DSign /Spnb=<command> signs the setup and its uninstaller; without /DSign
-; the script is the same as before and nothing is signed
-SignTool=pnb
+; the setup's version in its file properties, as the program carries its own
+VersionInfoVersion={#MyAppVersion}
+#ifdef SignedUninstallerDir
+; code signing (docs/specs/signing.md): the uninstaller comes signed from SignPath, from this folder. A first run writes it
+; there unsigned and stops (.github/scripts/unsigned_uninstaller.ps1); the run after it was signed takes it. Without
+; /DSignedUninstallerDir the script is as before and nothing is signed
 SignedUninstaller=yes
+SignedUninstallerDir={#SignedUninstallerDir}
 #endif
 
 [InstallDelete]
