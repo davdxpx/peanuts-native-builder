@@ -151,6 +151,20 @@ struct State {
     clock: Option<std::time::Instant>,
     devices: crate::hub::Devices,
     saves: devices::saves::SavesModel,
+    reports: Reporting,
+}
+
+/// The problem reports and the live log of the device the Devices tab shows.
+#[derive(Default)]
+struct Reporting {
+    fetching: std::collections::HashSet<String>,
+    report: Map<String, Value>,
+    live: devices::reports::Live,
+    /// The device whose logcat is followed ("" for none), and how to stop it.
+    following: String,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Lines the logcat thread read, taken in by the drain.
+    incoming: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 /// What the builder release says about itself (`release.json` beside the program): the Peanuts Native version it is based on and the
@@ -237,6 +251,7 @@ struct Objects {
     setup: Option<*mut Setup>,
     log: Option<*mut Log>,
     entries: Option<*mut Entries>,
+    live: Option<*mut LiveLines>,
 }
 
 thread_local! {
@@ -272,7 +287,8 @@ registers!(
     register_reports: Reports => reports,
     register_setup: Setup => setup,
     register_log: Log => log,
-    register_entries: Entries => entries
+    register_entries: Entries => entries,
+    register_live_lines: LiveLines => live
 );
 
 fn toast(words: &str) {
@@ -301,6 +317,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             clock: None,
             devices,
             saves: Default::default(),
+            reports: Default::default(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -406,6 +423,7 @@ pub fn drain(_backend: Pin<&mut Backend>) {
     if changed {
         show_pages();
     }
+    take_live();
 }
 
 /// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
@@ -764,6 +782,151 @@ fn save_put(serial: String, got: devices::Result<devices::saves::Put>) {
         }
     }
     show_saves();
+}
+
+// ---- Problem reports and the live log ----
+
+/// A device's logs, fetched when it settled (a failed fetch is tried again when it next settles).
+fn fetch_logs(serial: String, transport: String, package: String) {
+    if !with(|s| s.reports.fetching.insert(serial.clone())).unwrap_or(false) {
+        return;
+    }
+    let (Some(adb), Some(qt)) = (with(|s| s.devices.adb.clone()), qt()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let _ = devices::reports::fetch(&adb, &base::data_dir(), &serial, &transport, &package);
+        let _ = qt.queue(move |_| {
+            with(|s| s.reports.fetching.remove(&serial));
+            show_reports();
+        });
+    });
+}
+
+/// `backend.reports`: the stops of each device, the report made, the live log's state.
+fn show_reports() {
+    let data = base::data_dir();
+    let Some((serials, report, live, paused)) = with(|s| {
+        let serials: Vec<String> = s.devices.hub.records.keys().cloned().collect();
+        let r = &s.reports;
+        (
+            serials,
+            r.report.clone(),
+            r.following.clone(),
+            r.live.paused,
+        )
+    }) else {
+        return;
+    };
+    let stops: Map<String, Value> = serials
+        .iter()
+        .map(|serial| {
+            (
+                serial.clone(),
+                serde_json::to_value(devices::reports::stops(&data, serial)).unwrap_or_default(),
+            )
+        })
+        .collect();
+    if let Some(mut r) = object!(reports) {
+        r.as_mut().set_stops(qmap(&stops));
+        r.as_mut().set_report(qmap(&report));
+        let state =
+            serde_json::json!({ "serial": live, "paused": paused, "following": !live.is_empty() });
+        r.as_mut().set_live_state(obj(state));
+    }
+}
+
+/// Follows the watched device's logcat while Show the device's live log is on and it is connected; stops otherwise. Then takes in
+/// what the logcat thread read.
+fn take_live() {
+    let watching = object!(reports)
+        .map(|r| r.watching().to_string())
+        .unwrap_or_default();
+    let Some((want, transport, following)) = with(|s| {
+        let want = if s.settings.live_log == "on" {
+            watching.clone()
+        } else {
+            String::new()
+        };
+        let transport = if want.is_empty() {
+            String::new()
+        } else {
+            s.devices.hub.transport(&want)
+        };
+        (want, transport, s.reports.following.clone())
+    }) else {
+        return;
+    };
+    let target = if transport.is_empty() {
+        String::new()
+    } else {
+        want
+    };
+    if target != following {
+        with(|s| {
+            if let Some(stop) = s.reports.stop.take() {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            s.reports.live.clear();
+            s.reports.following = target.clone();
+        });
+        if !target.is_empty()
+            && let Some((adb, incoming)) =
+                with(|s| (s.devices.adb.clone(), s.reports.incoming.clone()))
+        {
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            with(|s| s.reports.stop = Some(stop.clone()));
+            std::thread::spawn(move || {
+                devices::reports::follow_live(
+                    &adb,
+                    &transport,
+                    || stop.load(std::sync::atomic::Ordering::SeqCst),
+                    |line| {
+                        if let Ok(mut lines) = incoming.lock() {
+                            lines.push(line);
+                        }
+                    },
+                );
+            });
+        }
+        show_reports();
+        show_live();
+    }
+    let came = with(|s| {
+        s.reports
+            .incoming
+            .lock()
+            .map(|mut l| std::mem::take(&mut *l))
+            .unwrap_or_default()
+    })
+    .unwrap_or_default();
+    if !came.is_empty() {
+        with(|s| s.reports.live.add(came));
+        show_live();
+    }
+}
+
+/// The live log's lines, with their tones.
+fn show_live() {
+    let Some(lines) = with(|s| {
+        s.reports
+            .live
+            .lines
+            .iter()
+            .map(|l| (l.clone(), devices::reports::tone(l).to_string()))
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    let Some(mut l) = object!(live) else { return };
+    if l.lines != lines {
+        // SAFETY: the reset brackets the change of the rows
+        unsafe { l.as_mut().begin_reset_model() };
+        l.as_mut().rust_mut().lines = lines;
+        unsafe { l.as_mut().end_reset_model() };
+        let n = l.lines.len() as i32;
+        l.as_mut().set_count(n);
+    }
 }
 
 /// Runs a change on the hub, then shows it again.
@@ -1673,14 +1836,135 @@ pub struct ReportsRust {
 }
 
 impl Reports {
-    pub fn fetch(self: Pin<&mut Self>, _serial: QString, _transport: QString, _name: QString) {}
-    pub fn make(self: Pin<&mut Self>, _serial: QString, _words: QString) {}
-    pub fn copy_text(self: Pin<&mut Self>) {}
-    pub fn open_folder(self: Pin<&mut Self>) {}
-    pub fn close_report(self: Pin<&mut Self>) {}
-    pub fn pause_live(self: Pin<&mut Self>, _paused: bool) {}
-    pub fn clear_live(self: Pin<&mut Self>) {}
-    pub fn save_live(self: Pin<&mut Self>, _url: QVariant) {}
+    pub fn fetch(self: Pin<&mut Self>, serial: QString, transport: QString, package: QString) {
+        fetch_logs(
+            serial.to_string(),
+            transport.to_string(),
+            package.to_string(),
+        );
+    }
+    /// A report of one run: made on a thread, then its folder opens.
+    pub fn make(self: Pin<&mut Self>, serial: QString, run: QString) {
+        let (serial, run) = (serial.to_string(), run.to_string());
+        let data = base::data_dir();
+        let runs = devices::reports::read_runs(&data, &serial);
+        let Some(job) = with(|s| {
+            let record = s.devices.hub.record(&serial)?.clone();
+            runs.get(&run)?;
+            let pc = vec![
+                base::home().to_string_lossy().into_owned(),
+                s.settings.output.clone(),
+                data.to_string_lossy().into_owned(),
+            ];
+            Some((
+                devices::reports::DeviceInfo::of(&record),
+                pc,
+                s.builder.packer.repo.clone(),
+            ))
+        })
+        .flatten() else {
+            return;
+        };
+        let Some(qt) = qt() else { return };
+        std::thread::spawn(move || {
+            let (device, pc, repo) = job;
+            let tid = run.get(..16).unwrap_or(&run).to_uppercase();
+            let version = runs
+                .get(&run)
+                .and_then(|r| r.get("version"))
+                .and_then(Value::as_u64);
+            let label = version
+                .and_then(|v| {
+                    devices::inventory::profile_builds(&repo, &tid)
+                        .get(&v)
+                        .cloned()
+                })
+                .unwrap_or_default();
+            let got = devices::reports::make(&data, &serial, &run, &device, &pc, &label).map(|folder| {
+                let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+                files.sort();
+                let files: Vec<Value> = files
+                    .iter()
+                    .map(|f| serde_json::json!({ "name": f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "size": devices::reports::size_words(f.metadata().map(|m| m.len()).unwrap_or(0)) }))
+                    .collect();
+                let name = runs.get(&run).and_then(|r| r.get("name")).and_then(Value::as_str).unwrap_or_default().to_string();
+                let text = std::fs::read_to_string(folder.join("report.md")).unwrap_or_default();
+                serde_json::json!({ "folder": folder.to_string_lossy(), "name": name, "files": files, "text": text })
+            });
+            let _ = qt.queue(move |_| match got {
+                Ok(Value::Object(report)) => {
+                    let folder = report
+                        .get("folder")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    with(|s| s.reports.report = report);
+                    show_reports();
+                    qobject::open_url(&qs(&folder));
+                }
+                Ok(_) => {}
+                Err(e) => toast(&format!("The report was not made. {e}")),
+            });
+        });
+    }
+    /// report.md as it is now on disk, with what the user wrote in it.
+    pub fn copy_text(self: Pin<&mut Self>) {
+        let folder = with(|s| {
+            s.reports
+                .report
+                .get("folder")
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
+        .flatten();
+        match folder
+            .and_then(|f| std::fs::read_to_string(std::path::Path::new(&f).join("report.md")).ok())
+        {
+            Some(text) => {
+                qobject::copy_text(&qs(&text));
+                toast("Report copied. Nothing was posted");
+            }
+            None => toast("The report is gone from its folder"),
+        }
+    }
+    pub fn open_folder(self: Pin<&mut Self>) {
+        if let Some(folder) = with(|s| {
+            s.reports
+                .report
+                .get("folder")
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
+        .flatten()
+        {
+            qobject::open_url(&qs(&folder));
+        }
+    }
+    pub fn close_report(self: Pin<&mut Self>) {
+        with(|s| s.reports.report.clear());
+        show_reports();
+    }
+    pub fn pause_live(self: Pin<&mut Self>, paused: bool) {
+        with(|s| s.reports.live.pause(paused));
+        show_reports();
+        show_live();
+    }
+    pub fn clear_live(self: Pin<&mut Self>) {
+        with(|s| s.reports.live.clear());
+        show_live();
+    }
+    pub fn save_live(self: Pin<&mut Self>, url: QVariant) {
+        let path = local_path(&url);
+        if path.is_empty() {
+            return;
+        }
+        let text = with(|s| s.reports.live.text()).unwrap_or_default();
+        toast(if std::fs::write(&path, text).is_ok() {
+            "Saved"
+        } else {
+            "The live log was not saved"
+        });
+    }
 }
 
 #[derive(Default)]

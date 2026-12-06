@@ -229,7 +229,9 @@ bool open(Window& w)
     register_saves(*saves);
     b->setSaves(saves);
     auto* reports = new Reports(b);
-    reports->setLive(new LiveLines(reports));
+    auto* live = new LiveLines(reports);
+    register_live_lines(*live);
+    reports->setLive(live);
     register_reports(*reports);
     b->setReports(reports);
     auto* watched = new Watched(b);
