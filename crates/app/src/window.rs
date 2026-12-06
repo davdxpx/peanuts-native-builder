@@ -388,6 +388,27 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
         );
     }
     show_hub();
+    show_reports();
+    with(|s| {
+        // the device rows of the Tasks list, run by devices
+        let output = if s.settings.output.is_empty() {
+            base::data_dir()
+        } else {
+            PathBuf::from(&s.settings.output)
+        };
+        s.builder.queue.devices = Some(Box::new(crate::tasks::DeviceWork {
+            adb: s.devices.adb.clone(),
+            data: base::data_dir(),
+            folder: output.join("Moved from devices"),
+            shared: s.tasks.clone(),
+        }));
+        // Copy to the phone after a build, through the devices' copy
+        s.builder.phone = Some(Arc::new(crate::hub::PhoneLink {
+            adb: s.devices.adb.clone(),
+            data: base::data_dir(),
+            adb_exe: devices::devices::bundled_adb(&base::app_root()),
+        }));
+    });
 }
 
 pub fn window_closed(_backend: Pin<&mut Backend>) {
