@@ -220,6 +220,7 @@ mod tests {
                 dir: t.0.join("packer"),
                 settings: settings.clone(),
                 base: NOWHERE.into(),
+                keys: base::signature::update_keys(),
             },
             kits: Box::new(move |app| {
                 Kits::with(dir.clone(), s2.clone(), NOWHERE, app, kits::KEY).unwrap()

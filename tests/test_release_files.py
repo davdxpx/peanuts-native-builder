@@ -65,14 +65,21 @@ class ReleaseFilesTests(unittest.TestCase):
         real = release_files.notes((ROOT / ".github" / "release-notes.md").read_text(encoding="utf-8"), r)
         self.assertNotIn("{", real.split("```")[0])
 
+    def test_the_notes_say_whether_the_files_are_signed(self) -> None:
+        r = release_files.info(folder(WINDOWS), "1.4.0", "0.1.12", "abd711af")
+        self.assertTrue(release_files.notes("{signing}", r).startswith("The files are not signed."))
+        signed = release_files.notes("{signing}", r, True, "owner/repo")
+        self.assertIn("SignPath Foundation", signed)
+        self.assertIn("https://github.com/owner/repo#code-signing-policy", signed)
+
     def test_publish_takes_what_it_writes(self) -> None:
         f = folder(WINDOWS + LINUX)
         release_files.main([str(f), "--builder", "1.4.0", "--peanuts", "0.1.12", "--upstream", "abd711af", "--commit", "c" * 40,
                             "--release", "--apk", "PeanutsNative-0.1.12.apk", "v0.1.12", "e" * 64])
         meta, info = publish.check_files(f)
         self.assertEqual((meta["tag"], meta["release"]), ("v1.4.0", True))
-        names = [Path(c).name for c in publish.create_command(f, meta, info)[-6:]]
-        self.assertEqual(names, [*publish.files("1.4.0"), "packer-abd711af.zip", *LINUX, "release.json"])
+        names = [Path(c).name for c in publish.create_command(f, meta, info)[-7:]]
+        self.assertEqual(names, [*publish.files("1.4.0"), "packer-abd711af.zip", *LINUX, "release.json", "release.json.sig"])
         self.assertEqual(json.loads((f / "release.json").read_text(encoding="utf-8"))["peanuts_apk"]["tag"], "v0.1.12")
 
 

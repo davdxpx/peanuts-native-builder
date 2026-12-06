@@ -140,6 +140,34 @@ The tests of `base` and `devices` read files the 1.2 Python builder wrote, kept 
 
 What is planned is in [docs/plan](docs/plan/README.md).
 
+## Privacy
+
+The builder sends nothing about you, your PC or your games anywhere. It connects to:
+
+- **GitHub**, to look for a new builder version, at most once a day when it starts (**Settings › Updates › Look for
+  updates on start** turns that off) and when you press **Look for updates**; to download an update you chose to
+  install; to fetch the packer and the games' build kits, only after you allowed kit downloads (**Settings › Kits**);
+  and to download the official Peanuts Native app when you set up a device. These are plain downloads: no account and
+  nothing of yours is sent.
+- **Your devices**, through adb on this PC.
+
+A problem report is written into a folder on your PC for you to read; the builder never sends it.
+
+## Code signing policy
+
+The builder's own release files are to be signed through [SignPath Foundation](https://signpath.org)'s free code signing
+for open source projects, once the project is accepted. Until then they are not signed. Signed releases say:
+free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **What is signed:** `PeanutsBuilder.exe`, the setup and the setup's uninstaller, built from this repository by GitHub
+  Actions on GitHub-hosted runners ([build-windows.yml](.github/workflows/build-windows.yml)). Files of other projects
+  that come with the builder (Qt, adb, the Visual C++ runtime, Peanuts Native's importer) are not signed by this project.
+- **Committers and reviewers:** [davdxpx](https://github.com/davdxpx). Changes from anyone else come as pull requests
+  and are reviewed before they are merged.
+- **Approvers:** [davdxpx](https://github.com/davdxpx) approves every signing request.
+- The data the builder updates itself from (`release.json`, `packers.json`) carries a signature of the project's own,
+  made on the maintainer's PC and checked by the builder ([docs/specs/signing.md](docs/specs/signing.md)).
+
 ## Credits and licence
 
 - The window is made with [Qt](https://www.qt.io) 6, licensed under the LGPL-3.0, and driven from Rust with

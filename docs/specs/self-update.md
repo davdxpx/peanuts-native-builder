@@ -8,7 +8,8 @@
 ## Looking for a new version
 
 - On start, at most once a day, and with **Look for updates** in Settings › Updates. Settings › Updates also has a switch **Look for updates on start** (on by default) and shows the version and when it last looked.
-- It reads `release.json` of the latest release (see [versioning.md](versioning.md)) from `https://github.com/davdxpx/peanuts-native-builder/releases/latest/download/release.json`. Nothing else is sent; no other host is asked.
+- It reads `release.json` of the latest release (see [versioning.md](versioning.md)) from `https://github.com/davdxpx/peanuts-native-builder/releases/latest/download/release.json`, and `release.json.sig` beside it. Nothing else is sent; no other host is asked.
+- From the first release after 1.3.0, `release.json` is taken only when it is signed with the builder's update key ([signing.md](signing.md)); an unsigned file, or one whose signature does not check out, changes nothing, and **Look for updates** says so.
 - `release.json` comes from the network: check every field (versions `MAJOR.MINOR.PATCH`, the two known file names only, SHA-256 as 64 hex characters) and ignore a file that does not pass.
 - Newer means a higher builder version. No network, a timeout (10 s) or a broken file: nothing is shown at start; the button in Settings says what went wrong in words.
 

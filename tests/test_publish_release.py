@@ -44,7 +44,7 @@ class PublishReleaseTests(unittest.TestCase):
         meta, info = publish.check_files(artifact(self.dir))
         cmd = publish.create_command(self.dir, meta, info)
         self.assertEqual(cmd[:6], ["release", "create", "v1.1.0", "--target", "c" * 40, "--title"])
-        self.assertEqual([Path(c).name for c in cmd[-3:]], [*publish.files("1.1.0"), "release.json"])
+        self.assertEqual([Path(c).name for c in cmd[-4:]], [*publish.files("1.1.0"), "release.json", "release.json.sig"])
         self.assertEqual(info["peanuts"], "0.1.11")
 
     def test_a_changed_file_is_refused(self) -> None:
@@ -64,7 +64,8 @@ class PublishReleaseTests(unittest.TestCase):
     def test_the_packer_kit_is_checked_and_published(self) -> None:
         meta, info = publish.check_files(artifact(self.dir, packer=True))
         cmd = publish.create_command(self.dir, meta, info)
-        self.assertEqual([Path(c).name for c in cmd[-4:]], [*publish.files("1.1.0"), "packer-abd711af.zip", "release.json"])
+        self.assertEqual([Path(c).name for c in cmd[-5:]], [*publish.files("1.1.0"), "packer-abd711af.zip", "release.json",
+                                                            "release.json.sig"])
 
     def test_a_changed_packer_kit_is_refused(self) -> None:
         artifact(self.dir, packer=True)
@@ -76,8 +77,8 @@ class PublishReleaseTests(unittest.TestCase):
     def test_the_linux_files_are_checked_and_published(self) -> None:
         meta, info = publish.check_files(artifact(self.dir, packer=True, linux=True))
         cmd = publish.create_command(self.dir, meta, info)
-        self.assertEqual([Path(c).name for c in cmd[-6:]],
-                         [*publish.files("1.1.0"), "packer-abd711af.zip", IMAGE, LINUX_KIT, "release.json"])
+        self.assertEqual([Path(c).name for c in cmd[-7:]],
+                         [*publish.files("1.1.0"), "packer-abd711af.zip", IMAGE, LINUX_KIT, "release.json", "release.json.sig"])
 
     def test_wrong_linux_files_are_refused(self) -> None:
         for change, words in (
@@ -104,6 +105,21 @@ class PublishReleaseTests(unittest.TestCase):
         (folder / "release.json").write_text(json.dumps(info), encoding="utf-8")
         with self.assertRaisesRegex(publish.Refused, "linux packer"):
             publish.check_files(folder)
+
+    def test_release_json_is_signed_as_it_is(self) -> None:
+        from test_signing import make_key
+        artifact(self.dir)
+        keys = Path(tempfile.mkdtemp())
+        key, pub = make_key(keys, "update-1")
+        other, _ = make_key(keys, "other")
+        before = (self.dir / "release.json").read_bytes()
+        sig, got = publish.signing.sign_checked(before, key, [pub])
+        self.assertEqual(got, pub)
+        # sign_release checks against the keys the builder carries (keys/): a throwaway key is not one of them
+        with self.assertRaisesRegex(publish.Refused, "not one of the builder's update keys"):
+            publish.sign_release(self.dir, other)
+        self.assertFalse((self.dir / "release.json.sig").exists(), "nothing is written for a refused key")
+        self.assertEqual((self.dir / "release.json").read_bytes(), before, "the bytes signed are the bytes published")
 
 
 if __name__ == "__main__":

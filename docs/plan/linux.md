@@ -74,8 +74,8 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
 - **Checked on a PC in WSL** (Ubuntu 24.04, x86_64): Tomodachi Life with its update 1.0.4, built from its `.nsp` files with the Linux packer kit and the game's signed build kit. Import 414 s (a 6.2 GB `.nup` of 66,347 files, `verify` ok), pack 516 s (14,469 shaders in 16,723 SPIR-V modules, each one valid), a pack of 208 MiB.
 - **Links and modes stay.** The kit keeps the environment's symbolic links as links and every file's mode, so its programs run once it is unpacked.
 - **Games with Oodle shaders.** The Windows builder leaves them to the device ("Its shaders are packed in a way only the device can read"). On Linux it does not stop them: upstream's builder decodes their shaders with the kit's `unoodle` for the games whose `pc_build.tsv` says `decode oodle` and refuses the others. This is upstream's code; no such game was built with the Linux builder yet.
-- **One listing per system.** Windows' kits stay in `packers.json`, which 1.3.0 reads. Linux kits are listed in `packers-linux-x86_64.json` on the same `packer` release, with the same entry shape and the same `format`. 1.3.0 takes every entry of `packers.json` it can drive, so a Linux entry there would reach Windows builders.
-- `packer-kit.yml` builds both kits for each new Peanuts Native release, each on its own system, and adds each to its own listing. A listing that lacks the release gets its kit on the next run, so the first run after this change also makes the Linux kit of the newest release.
+- **One list per system, each signed.** Windows' kits stay in `packers.json`, which 1.3.0 reads. Linux kits are listed in `packers-linux-x86_64.json` on the same `packer` release, with the same entry shape and the same `format`, and signed the same way: `packers-linux-x86_64.json.sig` beside it, with the builder's update keys ([../specs/signing.md](../specs/signing.md)). The Linux builder takes its list only when that signature checks out. 1.3.0 takes every entry of `packers.json` it can drive, so a Linux entry there would reach Windows builders.
+- `packer-kit.yml` builds both kits for each new Peanuts Native release, each on its own system, and keeps each in an artifact of its own (`packer-kit-<version>`, `packer-kit-linux-<version>`). `publish_packer.py <run id>` on the owner's PC checks every kit of the run, adds each to its own list, signs each list, and uploads only once all of them passed. A list that lacks the release gets its kit on the next run, so the first run after this change also makes the Linux kit of the newest release.
 
 ## release.json and self-update
 
@@ -88,7 +88,7 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
   }
   ```
 
-  The Windows builders, 1.2's Python one too, read `files` and `packer` and leave `linux` alone. The Linux builder reads only `linux`: its `files` must name exactly the AppImage of that version. A release without a `linux` key has nothing for Linux and is not offered.
+  The Windows builders, 1.2's Python one too, read `files` and `packer` and leave `linux` alone. The Linux builder reads only `linux`: its `files` must name exactly the AppImage of that version. A release without a `linux` key has nothing for Linux and is not offered. `release.json.sig` signs the whole file, so it covers the Linux files too, and the Linux builder takes a release only when that signature checks out, as the Windows builder does ([../specs/signing.md](../specs/signing.md)).
 - The `release.json` beside the program in the AppImage has the same shape as the Windows one, with `packer` naming the Linux kit. It is the floor the Linux builder starts from, and the release carries that kit too.
 - **Self-update, started as an AppImage:** once a day, never while a build runs, as on Windows. The builder downloads the new AppImage into `update/` in the data folder and checks its SHA-256. It writes it beside the running file as `<name>.new`, makes it executable and renames it over the AppImage. The running builder keeps its old file open until it closes; once it has closed, the new one starts. The file keeps its name and its place, so menu entries, shortcuts and scripts that start it keep working; the window shows the new version.
 - When the AppImage's folder cannot be written (for example `/opt` without root), the update stops before anything changed and says so.
@@ -112,7 +112,7 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
 ## How it is built and released
 
 - **CI** builds the AppImage and the Linux packer kit on Ubuntu 22.04 in a job `build-linux`, beside `build-windows`. It checks the kit as the Windows kit is checked (the packer's own self-checks, the importer, the two modules, the Oodle worker), then starts the AppImage under Xvfb and keeps a screenshot. The Rust tests run on Windows and Linux as before.
-- **The release artifact** `release-<version>` gains the AppImage and the Linux packer kit. `release.json` gains `linux`, the release notes a Linux row with the AppImage's SHA-256, and `publish_release.py` checks the Linux files against `release.json` like the Windows ones before it publishes them.
+- **The release artifact** `release-<version>` gains the AppImage and the Linux packer kit. `release.json` gains `linux`, the release notes a Linux row with the AppImage's SHA-256, and `publish_release.py` checks the Linux files against `release.json` like the Windows ones, and that `packers-linux-x86_64.json` is signed, before it signs `release.json` and publishes them.
 
 ## Not in this change
 

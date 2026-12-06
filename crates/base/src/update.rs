@@ -1,8 +1,10 @@
 // Developed by @davdxpx
 //! Self-update: notices a new builder release, downloads it, checks it and installs it, and tidies up after an update
-//! (docs/specs/self-update.md). [`Updates`] is what Settings › Updates and the notice on the Build page show; the window drives
+//! (docs/specs/self-update.md). A release is taken only when its `release.json` is signed with the builder's update keys
+//! (docs/specs/signing.md). [`Updates`] is what Settings › Updates and the notice on the Build page show; the window drives
 //! it and is told through [`Hooks`].
 
+use crate::signature::{self, Key};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -23,6 +25,8 @@ pub const PORTABLE: &str = "PeanutsBuilder-Windows-Portable.zip";
 /// The helper that swaps a portable copy's folder once the builder has closed.
 pub const SWAP: &str = include_str!("update_swap.ps1");
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// `release.json` is a few hundred bytes; a larger answer is not one.
+pub const MAX_RELEASE: usize = 65536;
 const DAY: i64 = 24 * 3600;
 
 pub const OFFLINE: &str = "Could not reach GitHub. Check the internet connection, then try again.";
@@ -38,6 +42,9 @@ pub const NOT_WRITABLE: &str = "The AppImage's folder cannot be written, so noth
 pub const RESTART: &str =
     "The builder is updated. Close it and start it again to use the new version.";
 pub const BY_HAND: &str = "This copy was not started from its AppImage, so it cannot update itself. Download the new version from the release page (What's new).";
+pub const UNSIGNED: &str =
+    "The newest release is not signed, so it was not taken. Nothing was changed.";
+pub const NOT_OURS: &str = "The newest release is not signed with the builder's key, so it was not taken. Nothing was changed.";
 pub const DATA_INSIDE: &str = "This copy keeps its data inside its own folder, so the update cannot replace that folder. Nothing was changed. Unpack the new version into a new folder instead.";
 
 /// Whether `inner` is `outer` or inside it, as Windows compares paths: without case.
@@ -152,25 +159,56 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-/// The newest release's `release.json` at `url` ([`LATEST`]).
-pub fn fetch_release(url: &str) -> Result<Release, Error> {
-    fetch_release_for(url, crate::LINUX)
+/// Why a signed file was not taken.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SignedError {
+    /// The file or its signature could not be fetched.
+    Get(GetError),
+    /// The file is larger than it may be.
+    TooLarge,
+    /// There is no signature beside it.
+    Unsigned,
+    /// The signature is not one of `keys` over these bytes.
+    NotOurs,
 }
 
-/// [`fetch_release`] for the Windows builder or the Linux one. On Linux a release that carries only the Windows files (a hotfix
-/// for Windows) is no update: [`NEWEST`], not [`UNREADABLE`].
-pub fn fetch_release_for(url: &str, linux: bool) -> Result<Release, Error> {
-    let raw = get(url).map_err(|e| {
+/// A small file at `url` (at most `max` bytes) and its signature `<url>.sig`; the file only when one of `keys` signed its exact bytes.
+pub fn get_signed(url: &str, max: usize, keys: &[Key]) -> Result<Vec<u8>, SignedError> {
+    let raw = get(url).map_err(SignedError::Get)?;
+    if raw.len() > max {
+        return Err(SignedError::TooLarge);
+    }
+    let sig = match get(&format!("{url}.sig")) {
+        Ok(sig) => sig,
+        Err(GetError::NotFound) => return Err(SignedError::Unsigned),
+        Err(e) => return Err(SignedError::Get(e)),
+    };
+    if !signature::check(keys, &raw, &sig) {
+        return Err(SignedError::NotOurs);
+    }
+    Ok(raw)
+}
+
+/// The newest release's `release.json` at `url` ([`LATEST`]), when one of `keys` ([`signature::update_keys`]) signed it.
+pub fn fetch_release(url: &str, keys: &[Key]) -> Result<Release, Error> {
+    fetch_release_for(url, keys, crate::LINUX)
+}
+
+/// [`fetch_release`] for the Windows builder or the Linux one. On Linux a signed release that carries only the Windows files (a
+/// hotfix for Windows) is no update: [`NEWEST`], not [`UNREADABLE`].
+pub fn fetch_release_for(url: &str, keys: &[Key], linux: bool) -> Result<Release, Error> {
+    let raw = get_signed(url, MAX_RELEASE, keys).map_err(|e| {
         Error::Words(match e {
-            GetError::NotFound => NOT_FOUND,
-            GetError::Status(_) => UNREADABLE,
-            GetError::Offline => OFFLINE,
+            SignedError::Get(GetError::NotFound) => NOT_FOUND,
+            SignedError::Get(GetError::Status(_)) | SignedError::TooLarge => UNREADABLE,
+            SignedError::Get(GetError::Offline) => OFFLINE,
+            SignedError::Unsigned => UNSIGNED,
+            SignedError::NotOurs => NOT_OURS,
         })
     })?;
-    let raw = &raw[..raw.len().min(65536)];
-    match parse_release_for(raw, linux) {
+    match parse_release_for(&raw, linux) {
         Some(r) => Ok(r),
-        None if linux && parse_release_for(raw, false).is_some() => Err(Error::Words(NEWEST)),
+        None if linux && parse_release_for(&raw, false).is_some() => Err(Error::Words(NEWEST)),
         None => Err(Error::Words(UNREADABLE)),
     }
 }
@@ -186,7 +224,7 @@ pub enum GetError {
     Offline,
 }
 
-/// A whole file from `url`, not cached on the way (`release.json`, the app's checksum for Set up).
+/// A whole small file from `url` (at most [`MAX_SMALL`] bytes), not cached on the way (`release.json` and its signature).
 pub fn get(url: &str) -> Result<Vec<u8>, GetError> {
     let r = agent()
         .get(url)
@@ -203,10 +241,14 @@ pub fn get(url: &str) -> Result<Vec<u8>, GetError> {
         .into_with_config()
         .limit(u64::MAX)
         .reader()
+        .take(MAX_SMALL)
         .read_to_end(&mut raw)
         .map_err(|_| GetError::Offline)?;
     Ok(raw)
 }
+
+/// What [`get`] reads at most: a file cut off there fails its signature or its checks.
+pub const MAX_SMALL: u64 = 1 << 20;
 
 /// Installed (Inno Setup's uninstaller is beside the program) or portable on Windows; on Linux the AppImage, or a copy that was
 /// not started from one (unpacked, or run from source), which cannot update itself.
@@ -543,7 +585,7 @@ pub fn tidy(root: &Path, data: &Path, current: &str) -> Vec<PathBuf> {
 /// What the steps of an update do; tests put stand-ins here.
 pub trait Ops: Send + Sync {
     fn fetch(&self) -> Result<Release, Error> {
-        fetch_release(LATEST)
+        fetch_release(LATEST, &signature::update_keys())
     }
     fn download(
         &self,

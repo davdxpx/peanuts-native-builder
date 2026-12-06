@@ -82,6 +82,19 @@ fn sign(k: &SigningKey, text: &[u8]) -> Vec<u8> {
     s.to_der().as_bytes().to_vec()
 }
 
+/// The builder's update keys in the tests: the current one and the next.
+fn update_key() -> SigningKey {
+    SigningKey::from_slice(&[11u8; 32]).unwrap()
+}
+
+fn next_key() -> SigningKey {
+    SigningKey::from_slice(&[13u8; 32]).unwrap()
+}
+
+fn public(k: &SigningKey) -> base::signature::Key {
+    base::signature::key(&k.verifying_key().to_public_key_pem(LineEnding::LF).unwrap()).unwrap()
+}
+
 /// A kit as nxKits writes it, with these extra entries.
 fn kit(id: &str, extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -159,6 +172,17 @@ impl World {
 
     fn put(&self, name: &str, b: &[u8]) {
         self.files.lock().unwrap().insert(name.into(), b.to_vec());
+    }
+
+    /// The packer release's `packers.json`, signed with the builder's update key.
+    fn put_list(&self, list: &[PackerKit]) -> Vec<u8> {
+        let json = serde_json::to_vec(list).unwrap();
+        self.put(
+            &format!("{}.sig", kits::packers_list()),
+            &sign(&update_key(), &json),
+        );
+        self.put(&kits::packers_list(), &json);
+        json
     }
 
     /// The kits release: this kit, and the manifest, index and history naming it, signed.
@@ -335,11 +359,7 @@ fn nothing_is_fetched_without_the_users_yes() {
     assert_eq!(kits::allowed(&w.kits.settings), None);
     assert!(matches!(w.kits.refresh(), Err(Error::NotAllowed)));
     assert!(matches!(w.kits.get(ID, &mut go), Err(Error::NotAllowed)));
-    let p = Packer {
-        dir: w.tmp.0.join("packer"),
-        settings: w.kits.settings.clone(),
-        base: w.kits.base.clone(),
-    };
+    let p = packer(&w);
     let pk = PackerKit {
         name: kn("663e598b"),
         sha256: "0".repeat(64),
@@ -487,11 +507,7 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
     let zip = packer_zip();
     w.put(&kn("663e598b"), &zip);
     let url = format!("{}{}", w.kits.base, kn("663e598b"));
-    let p = Packer {
-        dir: w.tmp.0.join("packer"),
-        settings: w.kits.settings.clone(),
-        base: w.kits.base.clone(),
-    };
+    let p = packer(&w);
     let kit = PackerKit {
         name: kn("663e598b"),
         sha256: sha(&zip),
@@ -561,6 +577,7 @@ fn packer(w: &World) -> Packer {
         dir: w.tmp.0.join("packer"),
         settings: w.kits.settings.clone(),
         base: w.kits.base.clone(),
+        keys: vec![public(&update_key()), public(&next_key())],
     }
 }
 
@@ -577,7 +594,7 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
         entry("0.1.13", "44444444", &zip, kits::PACKER_FORMAT + 1),
         entry("0.1.14", "55555555", &zip, kits::PACKER_FORMAT),
     ];
-    w.put(&kits::packers_list(), &serde_json::to_vec(&all).unwrap());
+    w.put_list(&all);
     for k in &all {
         w.put(&k.name, &zip);
     }
@@ -629,10 +646,7 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
 fn a_newer_floor_wins_over_older_published_kits() {
     let w = World::new("floor", true);
     let zip = packer_zip();
-    w.put(
-        &kits::packers_list(),
-        &serde_json::to_vec(&[entry("0.1.10", "22222222", &zip, 1)]).unwrap(),
-    );
+    w.put_list(&[entry("0.1.10", "22222222", &zip, 1)]);
     w.publish_for("0.1.10", &kit(ID, &[]));
     let p = packer(&w);
     let make = |v: &str| {
@@ -651,4 +665,83 @@ fn a_newer_floor_wins_over_older_published_kits() {
         (f.kit, f.url.as_str(), f.update_needed),
         (floor, "http://floor/", false)
     );
+}
+
+#[test]
+fn the_list_of_packers_is_taken_only_signed_with_an_update_key() {
+    let w = World::new("listsig", true);
+    let zip = packer_zip();
+    w.publish_for("0.1.12", &kit(ID, &[]));
+    let floor = entry(APP, "11111111", &zip, kits::PACKER_FORMAT);
+    let newer = entry("0.1.12", "33333333", &zip, kits::PACKER_FORMAT);
+    let p = packer(&w);
+    let make = |v: &str| {
+        Kits::with(
+            w.kits.dir.clone(),
+            w.kits.settings.clone(),
+            &w.kits.base,
+            v,
+            &w.pem,
+        )
+        .unwrap()
+    };
+    let follow = || p.follow(floor.clone(), "http://floor/", &make);
+    let refused = |why: &str| {
+        let f = follow();
+        assert_eq!((&f.kit, f.refused.as_str()), (&floor, why), "{why}");
+        assert!(
+            !p.dir.join("followed.json").exists(),
+            "nothing is kept from a refused list"
+        );
+    };
+
+    // no signature beside it
+    let json = w.put_list(std::slice::from_ref(&newer));
+    w.files
+        .lock()
+        .unwrap()
+        .remove(&format!("{}.sig", kits::packers_list()));
+    refused(kits::LIST_UNSIGNED);
+    // signed with another key: upstream's build kit key is not an update key
+    w.put(
+        &format!("{}.sig", kits::packers_list()),
+        &sign(&w.signer, &json),
+    );
+    refused(kits::LIST_NOT_OURS);
+    // not a signature at all
+    w.put(&format!("{}.sig", kits::packers_list()), b"not DER");
+    refused(kits::LIST_NOT_OURS);
+    // the bytes changed after signing
+    w.put(
+        &format!("{}.sig", kits::packers_list()),
+        &sign(&update_key(), &json),
+    );
+    let mut changed = json.clone();
+    changed.extend_from_slice(b" ");
+    w.put(&kits::packers_list(), &changed);
+    refused(kits::LIST_NOT_OURS);
+    // signed, but not a list
+    w.put(
+        &format!("{}.sig", kits::packers_list()),
+        &sign(&update_key(), b"{}"),
+    );
+    w.put(&kits::packers_list(), b"{}");
+    refused(kits::LIST_UNREADABLE);
+    // offline is no refusal
+    w.files.lock().unwrap().clear();
+    let f = follow();
+    assert_eq!((&f.kit, f.refused.as_str()), (&floor, ""));
+
+    // signed with the next key, after a key rotation: taken
+    w.publish_for("0.1.12", &kit(ID, &[]));
+    w.put(
+        &format!("{}.sig", kits::packers_list()),
+        &sign(&next_key(), &json),
+    );
+    w.put(&kits::packers_list(), &json);
+    let f = follow();
+    assert_eq!((&f.kit, f.refused.as_str()), (&newer, ""));
+    // and with the current one
+    w.put_list(std::slice::from_ref(&newer));
+    assert_eq!(follow().kit, newer);
 }

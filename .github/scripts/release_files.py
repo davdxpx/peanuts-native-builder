@@ -3,7 +3,8 @@
 have made them (docs/specs/versioning.md, docs/plan/linux.md).
 
     python .github/scripts/release_files.py <folder> --builder 1.4.0 --peanuts 0.1.12 --upstream abd711af --commit <sha>
-                                            [--release] [--apk <name> <tag> <sha256>] [--notes .github/release-notes.md]
+                                            [--release] [--signed --repo <owner/name>] [--apk <name> <tag> <sha256>]
+                                            [--notes .github/release-notes.md]
 
 The folder holds PeanutsBuilder-Windows-Portable-<builder>.zip, PeanutsBuilder-Setup-<builder>.exe, packer-<upstream>.zip, and,
 when the Linux build ran, PeanutsBuilder-Linux-x86_64-<builder>.AppImage and packer-<upstream>-linux-x86_64.zip. release.json keeps
@@ -49,12 +50,23 @@ def info(folder: Path, builder: str, peanuts: str, upstream: str, apk: tuple[str
     return out
 
 
-def notes(template: str, release: dict) -> str:
-    """The release text: the versions, the upstream commit and the SHA-256 of every download filled in."""
+def signing_words(signed: bool, repo: str) -> str:
+    """Whether the Windows files are code-signed; SignPath Foundation asks every download page to name the signing service and
+    the certificate (docs/specs/signing.md)."""
+    if not signed:
+        return 'The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.'
+    return ("The program and the setup are signed: free code signing provided by [SignPath.io](https://signpath.io), certificate by "
+            f"[SignPath Foundation](https://signpath.org) ([code signing policy](https://github.com/{repo}#code-signing-policy)). "
+            'While the signature is new, Windows may still say "Windows protected your PC": choose **More info**, then **Run anyway**.')
+
+
+def notes(template: str, release: dict, signed: bool = False, repo: str = "davdxpx/peanuts-native-builder") -> str:
+    """The release text: the versions, the upstream commit, whether the files are signed and the SHA-256 of every download filled
+    in."""
     files = {**release["files"], **release.get("linux", {}).get("files", {})}
     sums = "\n".join(f"{sha}  {name}" for name, sha in files.items())
     return (template.replace("{builder}", release["builder"]).replace("{version}", release["peanuts"])
-            .replace("{sha}", release["upstream"]).replace("{sums}", sums))
+            .replace("{sha}", release["upstream"]).replace("{signing}", signing_words(signed, repo)).replace("{sums}", sums))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--upstream", required=True)
     ap.add_argument("--commit", required=True)
     ap.add_argument("--release", action="store_true")
+    ap.add_argument("--signed", action="store_true", help="the Windows files carry a code signature (CODE_SIGNING)")
+    ap.add_argument("--repo", default="davdxpx/peanuts-native-builder")
     ap.add_argument("--apk", nargs=3, metavar=("NAME", "TAG", "SHA256"))
     ap.add_argument("--notes", type=Path, default=Path(__file__).resolve().parents[1] / "release-notes.md")
     a = ap.parse_args(argv)
@@ -72,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     write = lambda name, text: (a.folder / name).write_bytes(text.encode("utf-8"))
     # self-update reads release.json; keep its shape (docs/specs/versioning.md)
     write("release.json", json.dumps(release, indent=2) + "\n")
-    write("release-notes.md", notes(a.notes.read_text(encoding="utf-8"), release))
+    write("release-notes.md", notes(a.notes.read_text(encoding="utf-8"), release, a.signed, a.repo))
     write("release-meta.json", json.dumps({"tag": f"v{a.builder}", "title": f"Peanuts Native Builder {a.builder}",
                                             "commit": a.commit, "release": a.release}, indent=2) + "\n")
     print((a.folder / "release.json").read_text(encoding="utf-8"))

@@ -2,7 +2,10 @@
 //! Self-update (docs/specs/self-update.md), as 1.2's tests had it, and the tidying after the move from 1.2: the Python
 //! builder's folders go, the data folder and the new builder stay.
 
+use base::signature::{self, Key};
 use base::update::*;
+use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use p256::pkcs8::{EncodePublicKey, LineEnding};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -133,8 +136,31 @@ fn body() -> Vec<u8> {
     (0..300_000u32).map(|i| (i * 31 % 251) as u8).collect()
 }
 
+/// Test keys: the builder's update keys (current, next) and one it does not carry.
+fn signer(n: u8) -> SigningKey {
+    SigningKey::from_slice(&[n; 32]).unwrap()
+}
+
+fn public(k: &SigningKey) -> Key {
+    signature::key(&k.verifying_key().to_public_key_pem(LineEnding::LF).unwrap()).unwrap()
+}
+
+fn keys() -> Vec<Key> {
+    vec![public(&signer(1)), public(&signer(2))]
+}
+
+fn sign(k: &SigningKey, text: &[u8]) -> Vec<u8> {
+    let s: Signature = k.sign(text);
+    s.to_der().as_bytes().to_vec()
+}
+
 /// Serves `release` at any path ending in release.json, else body() with Range like GitHub's download host; on one port.
 fn serve(release: Arc<Mutex<Vec<u8>>>) -> String {
+    serve_signed(release, Arc::default())
+}
+
+/// The same, with `sig` at release.json.sig (404 while empty).
+fn serve_signed(release: Arc<Mutex<Vec<u8>>>, sig: Arc<Mutex<Vec<u8>>>) -> String {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -153,10 +179,18 @@ fn serve(release: Arc<Mutex<Vec<u8>>>) -> String {
             }
             let data = if path.ends_with("release.json") {
                 release.lock().unwrap().clone()
+            } else if path.ends_with("release.json.sig") {
+                sig.lock().unwrap().clone()
             } else {
                 body()
             };
             let mut s = s;
+            if path.ends_with(".sig") && data.is_empty() {
+                let _ = s.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                continue;
+            }
             // /status/<code> answers with that status and nothing else
             if let Some(code) = path.strip_prefix("/status/") {
                 let head =
@@ -313,7 +347,7 @@ fn get_tells_not_found_another_status_and_offline_apart() {
         Err(GetError::Status(503))
     );
     assert_eq!(
-        fetch_release(&format!("{url}/status/404")),
+        fetch_release(&format!("{url}/status/404"), &keys()),
         Err(Error::Words(NOT_FOUND))
     );
     assert_eq!(get("http://127.0.0.1:9/f"), Err(GetError::Offline));
@@ -321,24 +355,94 @@ fn get_tells_not_found_another_status_and_offline_apart() {
 
 #[test]
 fn fetch_says_what_went_wrong() {
-    // a release with Windows and Linux files: this system's builder reads its own
-    let release = Arc::new(Mutex::new(with_linux("1.0.1").to_string().into_bytes()));
-    let url = serve(release.clone());
-    assert_eq!(
-        fetch_release(&format!("{url}/release.json"))
-            .unwrap()
-            .builder,
-        "1.0.1"
-    );
+    // a release with Windows and Linux files: either system's builder takes it
+    let text = with_linux("1.0.1").to_string().into_bytes();
+    let release = Arc::new(Mutex::new(text.clone()));
+    let sig = Arc::new(Mutex::new(sign(&signer(1), &text)));
+    let url = serve_signed(release.clone(), sig.clone());
+    let fetch = || fetch_release(&format!("{url}/release.json"), &keys());
+    assert_eq!(fetch().unwrap().builder, "1.0.1");
+    // signed, but not a release.json
     *release.lock().unwrap() = b"{}".to_vec();
+    *sig.lock().unwrap() = sign(&signer(1), b"{}");
+    assert_eq!(fetch(), Err(Error::Words(UNREADABLE)));
     assert_eq!(
-        fetch_release(&format!("{url}/release.json")),
-        Err(Error::Words(UNREADABLE))
-    );
-    assert_eq!(
-        fetch_release("http://127.0.0.1:9/release.json"),
+        fetch_release("http://127.0.0.1:9/release.json", &keys()),
         Err(Error::Words(OFFLINE))
     );
+}
+
+#[test]
+fn a_release_is_taken_only_signed_with_an_update_key() {
+    let text = with_linux("1.0.1").to_string().into_bytes();
+    let release = Arc::new(Mutex::new(text.clone()));
+    let sig = Arc::new(Mutex::new(Vec::new()));
+    let url = serve_signed(release.clone(), sig.clone());
+    let fetch = || fetch_release(&format!("{url}/release.json"), &keys());
+
+    // no release.json.sig beside it
+    assert_eq!(fetch(), Err(Error::Words(UNSIGNED)));
+    // signed with a key the builder does not carry
+    *sig.lock().unwrap() = sign(&signer(3), &text);
+    assert_eq!(fetch(), Err(Error::Words(NOT_OURS)));
+    // not a signature at all
+    *sig.lock().unwrap() = b"not DER".to_vec();
+    assert_eq!(fetch(), Err(Error::Words(NOT_OURS)));
+    // the bytes changed after signing: another file name's SHA-256
+    *sig.lock().unwrap() = sign(&signer(1), &text);
+    let mut changed = with_linux("1.0.1");
+    changed["files"]["PeanutsBuilder-Setup.exe"] = "b".repeat(64).into();
+    *release.lock().unwrap() = changed.to_string().into_bytes();
+    assert_eq!(fetch(), Err(Error::Words(NOT_OURS)));
+    // signed, but larger than any release.json
+    let big = vec![b' '; MAX_RELEASE + 1];
+    *sig.lock().unwrap() = sign(&signer(1), &big);
+    *release.lock().unwrap() = big;
+    assert_eq!(fetch(), Err(Error::Words(UNREADABLE)));
+
+    // the current key, and the next one after a key rotation
+    *release.lock().unwrap() = text.clone();
+    for k in [1, 2] {
+        *sig.lock().unwrap() = sign(&signer(k), &text);
+        assert_eq!(fetch().unwrap().builder, "1.0.1", "key {k}");
+    }
+    // a builder that dropped a key no longer takes it
+    *sig.lock().unwrap() = sign(&signer(1), &text);
+    assert_eq!(
+        fetch_release(&format!("{url}/release.json"), &[public(&signer(2))]),
+        Err(Error::Words(NOT_OURS))
+    );
+    // the signature fetched from the same place as the file
+    assert_eq!(
+        get_signed(&format!("{url}/release.json"), MAX_RELEASE, &keys()),
+        Ok(text)
+    );
+}
+
+#[test]
+fn the_builder_carries_two_update_keys() {
+    let keys = signature::update_keys();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1], "the next key is not the current one");
+}
+
+#[test]
+fn a_refused_release_says_why_when_looked_for_by_hand() {
+    let w = Window::new("ui-unsigned");
+    w.fake
+        .fetch
+        .lock()
+        .unwrap()
+        .push(Err(Error::Words(NOT_OURS)));
+    let up = w.updates();
+    up.startup();
+    assert_eq!((up.state().as_str(), up.message().as_str()), ("", ""));
+    up.check();
+    assert_eq!(
+        (up.state().as_str(), up.message().as_str(), up.shown()),
+        ("", NOT_OURS, false)
+    );
+    assert!(up.release().is_none() && w.fake.downloads.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1107,10 +1211,20 @@ fn appimage_set_on_windows_does_not_change_the_kind() {
 #[test]
 fn a_windows_only_release_is_no_update_for_linux() {
     // a hotfix for Windows: its release.json has no `linux`
-    let release = Arc::new(Mutex::new(good().to_string().into_bytes()));
-    let url = format!("{}/release.json", serve(release));
-    assert_eq!(fetch_release_for(&url, true), Err(Error::Words(NEWEST)));
-    assert_eq!(fetch_release_for(&url, false).unwrap().builder, "1.0.1");
+    let text = good().to_string().into_bytes();
+    let sig = sign(&signer(1), &text);
+    let url = format!(
+        "{}/release.json",
+        serve_signed(Arc::new(Mutex::new(text)), Arc::new(Mutex::new(sig)))
+    );
+    assert_eq!(
+        fetch_release_for(&url, &keys(), true),
+        Err(Error::Words(NEWEST))
+    );
+    assert_eq!(
+        fetch_release_for(&url, &keys(), false).unwrap().builder,
+        "1.0.1"
+    );
 
     let w = Window::new("ui-no-linux");
     w.fake.fetch.lock().unwrap().push(Err(Error::Words(NEWEST)));
