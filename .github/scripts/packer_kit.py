@@ -54,26 +54,32 @@ def entries(bundle: Path) -> list[Path]:
     return sorted(found)
 
 
-def link_inside(link: Path, bundle: Path) -> bool:
-    """A relative link whose target stays in the bundle, as the builder's unzip takes it (zip's ExtractRecursiveInFolder)."""
+def link_target(link: Path, bundle: Path) -> str:
+    """What a symbolic link of the bundle points at, relative to the link, as the builder's unzip takes it (zip's
+    ExtractRecursiveInFolder). A broken link, or one that leaves the bundle, stops the kit build with its path."""
+    resolved = link.resolve()
+    if not resolved.exists():
+        raise SystemExit(f"{link}: a broken symbolic link, the packer kit is not made")
+    if not resolved.is_relative_to(bundle.resolve()):
+        raise SystemExit(f"{link}: a symbolic link out of the bundle (to {resolved}), the packer kit is not made")
     target = os.readlink(link)
-    return not os.path.isabs(target) and (link.parent / target).resolve().is_relative_to(bundle.resolve())
+    return os.path.relpath(resolved, link.parent.resolve()) if os.path.isabs(target) else target
 
 
 def make(bundle: Path, out: Path) -> int:
     """Writes the kit; the number of files in it. A file keeps its mode, and a symbolic link (the Linux environment has many) stays
-    a link when it points inside the bundle; one that points outside becomes the file it points to."""
+    a link; a broken one, or one out of the bundle, stops the build (link_target)."""
     n = 0
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for f in entries(bundle):
             rel = f.relative_to(bundle).as_posix()
             if not wanted(rel):
                 continue
-            if f.is_symlink() and link_inside(f, bundle):
+            if f.is_symlink():
                 info = zipfile.ZipInfo(rel)
                 info.create_system = 3  # Unix: the mode below is read
                 info.external_attr = (stat.S_IFLNK | 0o777) << 16
-                z.writestr(info, os.readlink(f))
+                z.writestr(info, link_target(f, bundle))
             elif f.is_file():
                 z.write(f, rel)
             else:
