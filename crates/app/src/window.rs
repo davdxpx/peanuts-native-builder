@@ -155,6 +155,8 @@ struct State {
     tasks: Arc<crate::tasks::Shared>,
     plan: Planning,
     storage: Counting,
+    /// Move to the PC: busy, words, question, detail, serial, package, name, and what was moved.
+    moving: Map<String, Value>,
 }
 
 /// Tools › Storage.
@@ -280,6 +282,7 @@ struct Objects {
     log: Option<*mut Log>,
     entries: Option<*mut Entries>,
     live: Option<*mut LiveLines>,
+    moves: Option<*mut Moves>,
 }
 
 thread_local! {
@@ -316,7 +319,8 @@ registers!(
     register_setup: Setup => setup,
     register_log: Log => log,
     register_entries: Entries => entries,
-    register_live_lines: LiveLines => live
+    register_live_lines: LiveLines => live,
+    register_moves: Moves => moves
 );
 
 fn toast(words: &str) {
@@ -349,6 +353,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             tasks: Default::default(),
             plan: Default::default(),
             storage: Default::default(),
+            moving: Map::new(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -1988,15 +1993,169 @@ pub struct MovesRust {
 }
 
 impl Moves {
+    /// Move to the PC: the game files are pulled and checked on both sides, and only then the question whether they go from the
+    /// device (1.2's order: serial, package, name, paths).
     pub fn start(
-        self: Pin<&mut Self>,
-        _serial: QString,
-        _name: QString,
-        _app: QString,
-        _games: QList_QVariant,
+        mut self: Pin<&mut Self>,
+        serial: QString,
+        package: QString,
+        name: QString,
+        paths: QList_QVariant,
     ) {
+        if from_qmap(&self.state().clone())
+            .get("busy")
+            .and_then(Value::as_str)
+            .is_some_and(|b| !b.is_empty())
+        {
+            return;
+        }
+        let (serial, package, name) = (serial.to_string(), package.to_string(), name.to_string());
+        let paths: Vec<String> = paths.iter().map(local_path).collect();
+        let Some((adb, folder)) = with(|s| {
+            let output = if s.settings.output.is_empty() {
+                base::data_dir()
+            } else {
+                PathBuf::from(&s.settings.output)
+            };
+            (s.devices.adb.clone(), output.join("Moved from devices"))
+        }) else {
+            return;
+        };
+        self.as_mut().set_state(obj(serde_json::json!({ "busy": "move", "serial": serial, "package": package, "name": name })));
+        self.as_mut().changed();
+        let Some(qt) = qt() else { return };
+        std::thread::spawn(move || {
+            let shown = qt.clone();
+            let mut on = move |p: &devices::transfers::Progress| {
+                let words = devices::transfers::speed_words(p);
+                let _ = shown.queue(move |_| {
+                    set_move(|m| {
+                        m.insert("words".into(), Value::String(words));
+                    })
+                });
+            };
+            let opts = devices::transfers::MoveOptions {
+                progress: Some(&mut on),
+                name: name.clone(),
+                ..Default::default()
+            };
+            let got = devices::transfers::move_to_pc(&adb, &serial, &paths, &folder, opts);
+            let _ = qt.queue(move |_| moved(serial, package, name, folder, got));
+        });
     }
-    pub fn answer(self: Pin<&mut Self>, _remove: bool) {}
+    pub fn answer(mut self: Pin<&mut Self>, remove: bool) {
+        let state = with(|s| std::mem::take(&mut s.moving)).unwrap_or_default();
+        self.as_mut().set_state(QMap_QString_QVariant::default());
+        self.as_mut().changed();
+        if !remove {
+            return;
+        }
+        let s = |k: &str| {
+            state
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (serial, package, name) = (s("serial"), s("package"), s("name"));
+        let items: Vec<devices::transfers::Confirmed> = state
+            .get("moved")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.get("ok").and_then(Value::as_bool) == Some(true))
+            .map(|o| devices::transfers::Confirmed {
+                path: o
+                    .get("device")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+                size: o.get("size").and_then(Value::as_u64).unwrap_or(0),
+                mtime: o.get("mtime").and_then(Value::as_u64).unwrap_or(0),
+            })
+            .collect();
+        let (Some(adb), Some(qt)) = (with(|s| s.devices.adb.clone()), qt()) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let got = devices::transfers::remove(&adb, &serial, &package, &items, None);
+            let _ = qt.queue(move |_| match got {
+                Ok(gone) => toast(&format!("Removed {} game files from {name}", gone.len())),
+                Err(e) => toast(&format!("Nothing was removed. {e}")),
+            });
+        });
+    }
+}
+
+/// Changes what Move to the PC shows (`library.moves.state`); what it moved is kept on the Rust side only.
+fn set_move(f: impl FnOnce(&mut Map<String, Value>)) {
+    let Some(shown) = with(|s| {
+        f(&mut s.moving);
+        let mut shown = s.moving.clone();
+        shown.remove("moved");
+        shown
+    }) else {
+        return;
+    };
+    if let Some(mut m) = object!(moves) {
+        m.as_mut().set_state(qmap(&shown));
+        m.as_mut().changed();
+    }
+}
+
+fn moved(
+    serial: String,
+    package: String,
+    name: String,
+    folder: PathBuf,
+    got: devices::Result<Vec<devices::transfers::Moved>>,
+) {
+    let clear = || set_move(|m| m.clear());
+    let got = match got {
+        Ok(got) => got,
+        Err(e) => {
+            clear();
+            toast(&format!("Nothing was moved. {e}"));
+            return;
+        }
+    };
+    if !got.iter().any(|o| o.ok) {
+        clear();
+        toast("The copies on the PC did not check out. The files stay on the device");
+        return;
+    }
+    let failed: Vec<String> = got
+        .iter()
+        .filter(|o| !o.ok)
+        .map(|o| {
+            std::path::Path::new(&o.device)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let detail = format!(
+        "{}The PC's copy is in {}.",
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} did not check out and stays on {name}. ",
+                failed.join(", ")
+            )
+        },
+        folder.display()
+    );
+    let question = devices::transfers::removal_question(&got, &name);
+    let moved: Vec<Value> = got.iter().map(|o| serde_json::json!({ "device": o.device, "size": o.size, "mtime": o.mtime, "ok": o.ok })).collect();
+    set_move(|m| {
+        *m = serde_json::json!({
+            "busy": "", "words": "", "serial": serial, "package": package, "name": name, "question": question, "detail": detail, "moved": moved,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    });
 }
 
 #[derive(Default)]

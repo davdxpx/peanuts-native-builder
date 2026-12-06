@@ -210,7 +210,9 @@ bool open(Window& w)
     register_build_queue(*queue);
     b->setUpNext(queue);
     auto* library = new Library(b);
-    library->setMoves(new Moves(library));
+    auto* moves = new Moves(library);
+    register_moves(*moves);
+    library->setMoves(moves);
     register_library(*library);
     b->setLibrary(library);
     auto* storage = new Storage(b);
