@@ -164,6 +164,14 @@ struct State {
     /// This PC's name in pc.json.
     pc_name: String,
     pc_looked: Option<std::time::Instant>,
+    /// The setup sheet of one device at a time; a new sheet makes the answers for an older one go nowhere.
+    sheet: Option<devices::setup::Sheet>,
+    sheet_token: u64,
+    sheet_looked: Option<std::time::Instant>,
+    /// The cards' Update Peanuts Native.
+    app_updates: devices::setup::Updates,
+    /// peanuts_apk of this builder's release.json, once read.
+    apk: Option<devices::setup::ApkEntry>,
 }
 
 /// Tools › Storage.
@@ -370,6 +378,11 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "PC".into()),
             pc_looked: None,
+            sheet: None,
+            sheet_token: 0,
+            sheet_looked: None,
+            app_updates: Default::default(),
+            apk: None,
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -483,6 +496,20 @@ pub fn drain(_backend: Pin<&mut Backend>) {
     }
     take_live();
     pc_link_tick();
+    // a setup step that waits for a game or a build is tried again (setup._retry)
+    let due = with(|s| {
+        let due = s.sheet.is_some()
+            && s.sheet_looked
+                .is_none_or(|t| t.elapsed().as_secs_f64() >= devices::tasks::RECHECK);
+        if due {
+            s.sheet_looked = Some(std::time::Instant::now());
+        }
+        due
+    })
+    .unwrap_or(false);
+    if due {
+        setup_go();
+    }
 }
 
 /// The device tasks that ended and the progress of those that run; the list goes on (build_queue's `then`).
@@ -727,7 +754,9 @@ fn pc_take(serial: String, request: devices::pclink::Request) {
             })
             .unwrap_or_default();
             match devices::pclink::take_plan(&rows, &serial, &device.name, &request, &plan) {
-                Some(Ok(())) => run_plan(&plan, &records),
+                Some(Ok(())) => {
+                    run_plan(&plan, &records);
+                }
                 Some(Err(line)) => {
                     with(|s| s.builder.log.add(&line, ""));
                 }
@@ -736,6 +765,326 @@ fn pc_take(serial: String, request: devices::pclink::Request) {
             with(|s| s.pclink.taken(&serial, &request));
             pc_cycle(serial, false);
             show_pages();
+        });
+    });
+}
+
+// ---- Set up ----
+
+/// A GET of a small file by the self-update's client, as devices::setup asks for it.
+fn http_get(url: &str) -> devices::setup::Got {
+    use base::update::GetError;
+    use devices::setup::Got;
+    match base::update::get(url) {
+        Ok(body) => Got::Body(body),
+        Err(GetError::NotFound) => Got::NotFound,
+        Err(GetError::Status(_)) => Got::Refused,
+        Err(GetError::Offline) => Got::Offline,
+    }
+}
+
+/// Step 2 and the card's Update: this builder's Peanuts Native, fetched once and installed when the device's is older.
+fn app_step(
+    adb: &Adb,
+    transport: &str,
+    entry: Option<devices::setup::ApkEntry>,
+    say: &mut dyn FnMut(&str),
+) -> (
+    Option<devices::setup::ApkEntry>,
+    devices::Result<devices::setup::AppStep>,
+) {
+    let entry = match entry {
+        Some(e) => e,
+        None => {
+            say("Looking for this builder's Peanuts Native");
+            match devices::setup::fetch_entry(&base::builder_version(&base::app_root()), &http_get)
+            {
+                Ok(e) => e,
+                Err(e) => return (None, Err(e)),
+            }
+        }
+    };
+    let folder = base::data_dir().join("setup");
+    let download = |url: &str, dest: &std::path::Path, sha: &str| {
+        base::update::download(url, dest, sha, &mut |_, _| true).map_err(|e| e.to_string())
+    };
+    let apk = |e: &devices::setup::ApkEntry| devices::setup::get_apk(e, &folder, &download);
+    let got = devices::setup::app_step(adb, transport, &entry, &apk, say);
+    (Some(entry), got)
+}
+
+use devices::Adb;
+
+/// `backend.setup`: the sheet (1.2's keys, its steps) and the cards' words while Update Peanuts Native runs.
+fn show_setup() {
+    let Some((sheet, updating)) = with(|s| {
+        let sheet = s.sheet.as_ref().map(|sh| {
+            serde_json::json!({
+                "serial": sh.serial, "name": sh.name, "step": sh.step, "busy": sh.busy, "bad": sh.bad, "templates": sh.templates,
+                "template": sh.template, "lines": sh.lines, "saves": sh.saves, "notes": sh.notes, "top": sh.top, "done": sh.done,
+                "ids": sh.ids, "picks": devices::setup::PICKS, "steps": sh.steps(),
+            })
+        });
+        (
+            sheet,
+            serde_json::to_value(&s.app_updates.words).unwrap_or_default(),
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut st) = object!(setup) {
+        st.as_mut().set_sheet(obj(sheet.unwrap_or(Value::Null)));
+        st.as_mut().set_updating(obj(updating));
+        st.changed();
+    }
+}
+
+/// Runs the step the sheet is at, when it runs by itself (1 to 3) and nothing runs yet.
+fn setup_go() {
+    let Some((job, token, adb, entry)) = with(|s| {
+        let job = s.sheet.as_mut()?.go(&s.devices.hub)?;
+        Some((job, s.sheet_token, s.devices.adb.clone(), s.apk.clone()))
+    })
+    .flatten() else {
+        show_setup();
+        return;
+    };
+    show_setup();
+    run_sheet_job(job, token, adb, entry);
+}
+
+fn run_sheet_job(
+    job: devices::setup::SheetJob,
+    token: u64,
+    adb: Adb,
+    entry: Option<devices::setup::ApkEntry>,
+) {
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || match job {
+        devices::setup::SheetJob::App { transport } => {
+            let said = qt.clone();
+            let mut say = move |words: &str| {
+                let words = words.to_string();
+                let _ = said.queue(move |_| {
+                    with(|s| {
+                        if s.sheet_token == token
+                            && let Some(sh) = s.sheet.as_mut()
+                        {
+                            sh.words.insert(2, words);
+                        }
+                    });
+                    show_setup();
+                });
+            };
+            let (entry, got) = app_step(&adb, &transport, entry, &mut say);
+            let _ = qt.queue(move |_| {
+                let refresh = with(|s| {
+                    if entry.is_some() {
+                        s.apk = entry;
+                    }
+                    if s.sheet_token != token {
+                        return None;
+                    }
+                    let sh = s.sheet.as_mut()?;
+                    Some((sh.app_done(&s.devices.hub, got), sh.serial.clone()))
+                })
+                .flatten();
+                if let Some((true, serial)) = refresh {
+                    refresh_apps(serial);
+                }
+                setup_go();
+            });
+        }
+        devices::setup::SheetJob::FirstStart { transport } => {
+            let stop = || with_token_changed(token);
+            let every = std::time::Duration::from_secs_f64(devices::setup::EVERY);
+            let got = devices::setup::first_start(
+                &adb,
+                &transport,
+                devices::adb::control::RELEASE,
+                &stop,
+                every,
+            );
+            let _ = qt.queue(move |_| {
+                let to_plan = with(|s| {
+                    if s.sheet_token != token {
+                        return false;
+                    }
+                    let Some(sh) = s.sheet.as_mut() else {
+                        return false;
+                    };
+                    sh.first_start_done(&s.devices.hub, got);
+                    sh.step == 4
+                })
+                .unwrap_or(false);
+                if to_plan {
+                    setup_plan();
+                }
+                setup_go();
+            });
+        }
+        devices::setup::SheetJob::Saves { transport, lines } => {
+            let got = devices::setup::saves_lines(
+                &adb,
+                &base::data_dir(),
+                &transport,
+                devices::adb::control::RELEASE,
+                &lines,
+            );
+            let _ = qt.queue(move |_| {
+                with(|s| {
+                    if s.sheet_token == token
+                        && let Some(sh) = s.sheet.as_mut()
+                    {
+                        sh.saves_done(got);
+                    }
+                });
+                show_setup();
+            });
+        }
+    });
+}
+
+/// Whether the sheet the job was for is gone (step 3's stop): asked from its thread, so through a flag the window keeps.
+fn with_token_changed(token: u64) -> bool {
+    SHEET_TOKEN.load(std::sync::atomic::Ordering::SeqCst) != token
+}
+
+static SHEET_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Step 4's plan: the template's games, or the library's to pick by hand, judged as a plan needs them.
+fn setup_plan() {
+    let Some((library, watched, repo, peanuts, token)) = with(|s| {
+        if let Some(sh) = s.sheet.as_mut() {
+            sh.busy = true;
+            sh.top = "Looking at what fits".into();
+        }
+        (
+            s.builder.library.records.clone(),
+            s.builder.watched.records(),
+            s.builder.packer.repo.clone(),
+            s.builder.peanuts.clone(),
+            s.sheet_token,
+        )
+    }) else {
+        return;
+    };
+    show_setup();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let _ = qt.queue(move |_| {
+            with(|s| {
+                if s.sheet_token != token {
+                    return;
+                }
+                if let Some(sh) = s.sheet.as_mut() {
+                    sh.busy = false;
+                    sh.make_plan(&s.devices.hub, &base::data_dir(), &records);
+                }
+                s.plan.records = records
+                    .into_iter()
+                    .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r)))
+                    .collect();
+            });
+            show_setup();
+        });
+    });
+}
+
+/// The device's apps read again after an install, and its games after the inventory read it (as when it came).
+fn refresh_apps(serial: String) {
+    let Some((adb, transport)) =
+        with(|s| (s.devices.adb.clone(), s.devices.hub.transport(&serial)))
+    else {
+        return;
+    };
+    if transport.is_empty() {
+        return;
+    }
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let got = devices::setup::refresh(&adb, &transport);
+        let _ = qt.queue(move |_| {
+            with(|s| devices::setup::refreshed(&mut s.devices.hub, &serial, &transport, got));
+            after_hub();
+        });
+    });
+}
+
+/// The sheet's step 6 follows its tasks on the list.
+fn setup_tasks_changed() {
+    with(|s| {
+        let Some(sh) = s.sheet.as_mut() else { return };
+        if sh.step != 6 {
+            return;
+        }
+        let rows: std::collections::BTreeMap<String, devices::setup::TaskRow> = s
+            .builder
+            .queue
+            .entries
+            .iter()
+            .filter(|e| sh.ids.contains(&e.id))
+            .map(|e| {
+                let size = e.extra.get("size").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    e.id.clone(),
+                    devices::setup::TaskRow {
+                        kind: e.kind.clone(),
+                        state: e.state.clone(),
+                        size,
+                    },
+                )
+            })
+            .collect();
+        sh.tasks_changed(&rows);
+    });
+}
+
+/// The card's Update Peanuts Native, on a thread; one that waits for a game or a build is tried again later.
+fn update_app(serial: String) {
+    let Some((transport, adb, entry)) = with(|s| {
+        s.app_updates
+            .update(&s.devices.hub, &serial)
+            .map(|t| (t, s.devices.adb.clone(), s.apk.clone()))
+    })
+    .flatten() else {
+        show_setup();
+        return;
+    };
+    show_setup();
+    let Some(qt) = qt() else { return };
+    std::thread::spawn(move || {
+        let (entry, got) = app_step(&adb, &transport, entry, &mut |_| {});
+        let _ = qt.queue(move |_| {
+            let Some((words, refresh)) = with(|s| {
+                if entry.is_some() {
+                    s.apk = entry;
+                }
+                s.app_updates.done(&s.devices.hub, &serial, got)
+            }) else {
+                return;
+            };
+            match words {
+                Some(words) => toast(&words),
+                None => {
+                    // it waits: tried again after a while
+                    let again = serial.clone();
+                    let qt = qt();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs_f64(
+                            devices::tasks::RECHECK,
+                        ));
+                        if let Some(qt) = qt {
+                            let _ = qt.queue(move |_| update_app(again));
+                        }
+                    });
+                }
+            }
+            if refresh {
+                refresh_apps(serial);
+            }
+            show_setup();
         });
     });
 }
@@ -1015,7 +1364,9 @@ fn run_plan(
         } else {
             s.builder.start_list();
         }
-    });
+        ids
+    })
+    .unwrap_or_default()
 }
 
 /// The Build page, the Tasks list, the log, the Library tab and the watched folders, as the builder has them now.
@@ -1130,6 +1481,7 @@ pub fn show_pages() {
     show_watched();
     show_storage();
     pc_link_moved();
+    setup_tasks_changed();
     let now = got.state == "building" || got.running;
     let flipped =
         with(|s| s.busy.swap(now, std::sync::atomic::Ordering::SeqCst) != now).unwrap_or(false);
@@ -1294,6 +1646,7 @@ fn after_hub() {
         show_pages();
     }
     show_hub();
+    setup_go();
 }
 
 /// The Devices tab's cards, the panel, and `backend.devices` for the phone pickers.
@@ -3013,13 +3366,100 @@ pub struct SetupRust {
 }
 
 impl Setup {
-    pub fn open(self: Pin<&mut Self>, _serial: QString) {}
-    pub fn close(self: Pin<&mut Self>) {}
-    pub fn retry(self: Pin<&mut Self>) {}
-    pub fn pick(self: Pin<&mut Self>, _key: QString) {}
-    pub fn tick(self: Pin<&mut Self>, _key: QString, _on: bool) {}
-    pub fn next(self: Pin<&mut Self>) {}
-    pub fn update(self: Pin<&mut Self>, _serial: QString) {}
+    pub fn open(self: Pin<&mut Self>, serial: QString) {
+        with(|s| {
+            if let Some(sheet) = devices::setup::Sheet::open(&s.devices.hub, &serial.to_string()) {
+                s.sheet_token += 1;
+                SHEET_TOKEN.store(s.sheet_token, std::sync::atomic::Ordering::SeqCst);
+                s.sheet = Some(sheet);
+            }
+        });
+        setup_go();
+    }
+    pub fn close(self: Pin<&mut Self>) {
+        with(|s| {
+            s.sheet_token += 1;
+            SHEET_TOKEN.store(s.sheet_token, std::sync::atomic::Ordering::SeqCst);
+            s.sheet = None;
+        });
+        show_setup();
+    }
+    /// Try again, after a step said why it did not happen.
+    pub fn retry(self: Pin<&mut Self>) {
+        let Some((job, token, adb, entry)) = with(|s| {
+            let job = s.sheet.as_mut()?.retry(&s.devices.hub)?;
+            Some((job, s.sheet_token, s.devices.adb.clone(), s.apk.clone()))
+        })
+        .flatten() else {
+            show_setup();
+            return;
+        };
+        show_setup();
+        run_sheet_job(job, token, adb, entry);
+    }
+    /// Step 4: a template ("Like my Thor") or "" to pick by hand.
+    pub fn pick(self: Pin<&mut Self>, key: QString) {
+        let picked = with(|s| {
+            let sh = s.sheet.as_mut().filter(|sh| sh.step == 4)?;
+            sh.template = key.to_string();
+            Some(())
+        })
+        .flatten();
+        if picked.is_some() {
+            setup_plan();
+        }
+    }
+    pub fn tick(self: Pin<&mut Self>, key: QString, on: bool) {
+        with(|s| {
+            if let Some(sh) = s.sheet.as_mut() {
+                sh.tick(&key.to_string(), on);
+            }
+        });
+        show_setup();
+    }
+    /// Step 4 to 5 (the saves of the chosen games, read on the device), or 5 to 6 (Start: the tasks go on the list).
+    pub fn next(self: Pin<&mut Self>) {
+        let step = with(|s| s.sheet.as_ref().map(|sh| (sh.step, sh.busy))).flatten();
+        match step {
+            Some((4, false)) => {
+                let Some((job, token, adb)) = with(|s| {
+                    let job = s.sheet.as_mut()?.next_to_saves(&s.devices.hub)?;
+                    Some((job, s.sheet_token, s.devices.adb.clone()))
+                })
+                .flatten() else {
+                    show_setup();
+                    return;
+                };
+                show_setup();
+                run_sheet_job(job, token, adb, None);
+            }
+            Some((5, false)) => {
+                let started = with(|s| {
+                    s.sheet
+                        .as_mut()
+                        .and_then(|sh| sh.start())
+                        .map(|p| (p, s.plan.records.clone()))
+                })
+                .flatten();
+                if let Some((plan, records)) = started {
+                    let ids = run_plan(&plan, &records);
+                    with(|s| {
+                        if let Some(sh) = s.sheet.as_mut() {
+                            sh.started(ids);
+                        }
+                    });
+                    setup_tasks_changed();
+                }
+                show_setup();
+                show_pages();
+            }
+            _ => {}
+        }
+    }
+    /// The card's Update Peanuts Native.
+    pub fn update(self: Pin<&mut Self>, serial: QString) {
+        update_app(serial.to_string());
+    }
 }
 
 #[cfg(test)]
