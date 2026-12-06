@@ -333,6 +333,15 @@ jobs:
           $lines
           $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 
+      - name: The packer kit, unpacked as the builder does, has every module the packer imports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -Path dist\packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip -DestinationPath kit-check -Force
+          # the packer's entry points with their module-level imports, each setting sys.path as it does in a build; none of them builds
+          .\kit-check\env\python.exe -c "import runpy, sys; [runpy.run_path(p, run_name='kit_check') for p in sys.argv[1:]]; print('ok', len(sys.argv) - 1, 'entry points')" kit-check\upstream\scripts\pack_android.py kit-check\upstream\dm\tools\recommend.py kit-check\upstream\dm\tools\docs_patches.py
+          if ($LASTEXITCODE -ne 0) { throw "the packer kit misses a module the packer imports" }
+
       - name: Smoke-test the window and capture a screenshot
         shell: pwsh
         run: |
