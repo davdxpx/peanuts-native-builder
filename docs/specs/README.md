@@ -12,6 +12,7 @@ The builder becomes the central place to build Peanuts Native packs on a Windows
 | [storage.md](storage.md) | See what the builder's imports, work folders and caches take on disk, and free it with one click. |
 | [tasks.md](tasks.md) | 1.1: **Bring it up to date** builds what a device is missing once and copies it to every device that needs it, from one list. |
 | [build-page.md](build-page.md) | 1.2.2: the Build page names the update a game is missing, finds it next to the base file, in the watched folders or the library, and adds or removes a game's files without starting over. |
+| [signing.md](signing.md) | An update reaches the builder only when it was signed on the owner's PC, so a break-in on GitHub cannot send code to every builder; and, once the code signing account exists, Windows names the publisher instead of "Unknown publisher". |
 
 Each spec is one pull request. What comes after 1.0, with devices at the centre, is in [../plan](../plan/README.md). Not planned yet: profile and mod kits like the app, winget, more languages.
 

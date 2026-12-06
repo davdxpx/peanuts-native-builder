@@ -18,3 +18,5 @@ fs4 = { version = "0.13", features = ["sync"] }
 
 [dev-dependencies]
 adb = { path = "../adb", features = ["fake"] }
+# signs test data with a test key
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "pem", "std"] }
