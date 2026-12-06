@@ -34,6 +34,13 @@ pub const NOT_PREPARED: &str = "The update could not be prepared. Nothing was ch
 pub const NOT_STARTED: &str =
     "The new builder could not be started. Nothing was changed. Try again.";
 pub const NEWEST: &str = "This is the newest version.";
+pub const DATA_INSIDE: &str = "This copy keeps its data inside its own folder, so the update cannot replace that folder. Nothing was changed. Unpack the new version into a new folder instead.";
+
+/// Whether `inner` is `outer` or inside it, as Windows compares paths: without case.
+pub fn within(inner: &Path, outer: &Path) -> bool {
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    low(inner).starts_with(low(outer))
+}
 
 /// What went wrong, in words for the window; or the user cancelled.
 #[derive(Debug, Clone, PartialEq)]
@@ -376,7 +383,7 @@ const PYTHON_PARTS: [(&str, &str); 3] = [
 pub fn tidy(root: &Path, data: &Path, current: &str) -> Vec<PathBuf> {
     let mut gone = Vec::new();
     let mut remove = |p: PathBuf| {
-        if !data.starts_with(&p) && fs::remove_dir_all(&p).is_ok() {
+        if !within(data, &p) && fs::remove_dir_all(&p).is_ok() {
             gone.push(p);
         }
     };
@@ -752,6 +759,10 @@ impl Updates {
             return;
         };
         let kind = copy_kind(&self.0.root);
+        // the swap renames the whole folder, and the new builder removes the old one: data inside it would go with it
+        if kind == Kind::Portable && within(&self.0.data, &self.0.root) {
+            return self.set("failed", DATA_INSIDE);
+        }
         let (name, sha) = pick(&release, kind);
         let dest = self.0.folder.join(format!("{}-{name}", release.builder));
         let url = format!("{RELEASES}/download/v{}/{name}", release.builder);

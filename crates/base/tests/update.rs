@@ -408,17 +408,7 @@ fn the_portable_swap() {
         .spawn()
         .unwrap();
     let cmd = swap_command(&root, &new, closing.id(), &script);
-    let swapped = {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new(&cmd[0])
-            .args(&cmd[1..])
-            .current_dir(&root)
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .status()
-            .unwrap()
-            .code()
-    };
-    assert_eq!(swapped, Some(0));
+    assert_eq!(swap_in(&cmd, &root), Some(0));
     closing.wait().unwrap();
     assert_eq!(
         fs::read_to_string(root.join("qml/file.txt")).unwrap(),
@@ -443,6 +433,60 @@ fn the_portable_swap() {
     );
     assert!(new.is_dir());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Runs the swap without a window, working in `dir`, as the builder starts it; its exit code.
+#[cfg(windows)]
+fn swap_in(cmd: &[String], dir: &Path) -> Option<i32> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .current_dir(dir)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .status()
+        .unwrap()
+        .code()
+}
+
+#[cfg(windows)]
+#[test]
+fn the_swap_works_beside_the_folder_also_when_it_sits_inside_it() {
+    let dir = scratch("swap-inside");
+    let (root, new) = (dir.join("PeanutsBuilder"), dir.join("PeanutsBuilder.new"));
+    for (folder, words) in [(&root, "old"), (&new, "new")] {
+        put(&folder.join("qml/file.txt"));
+        fs::write(folder.join("qml/file.txt"), words).unwrap();
+    }
+    // a data folder inside the program folder holds update/ and so the script
+    let script = root.join("data/update/update_swap.ps1");
+    put(&script);
+    fs::write(&script, SWAP).unwrap();
+    let cmd = swap_command(&root, &new, 0, &script);
+    assert_eq!(swap_in(&cmd, &root), Some(0));
+    assert_eq!(
+        fs::read_to_string(root.join("qml/file.txt")).unwrap(),
+        "new"
+    );
+    assert!(
+        dir.join("PeanutsBuilder.old/data/update/update_swap.ps1")
+            .is_file()
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_folder_is_within_another_as_windows_compares_them() {
+    let root = Path::new("C:/Users/Me/PeanutsNativeBuilder");
+    assert!(within(
+        Path::new("c:/users/me/peanutsnativebuilder/data"),
+        root
+    ));
+    assert!(within(root, root));
+    assert!(!within(
+        Path::new("C:/Users/Me/PeanutsNativeBuilder.old"),
+        root
+    ));
+    assert!(!within(Path::new("C:/Users/Me/AppData"), root));
 }
 
 // ---- What the window shows ----
@@ -531,6 +575,11 @@ impl Window {
 
     /// Updates as the window holds it, with the work done at once instead of on a thread.
     fn updates(&self) -> Updates {
+        self.updates_with(&self.dir.join("data"))
+    }
+
+    /// The same, with the data folder elsewhere.
+    fn updates_with(&self, data: &Path) -> Updates {
         let (busy, left) = (self.busy.clone(), self.left.clone());
         let hooks = Hooks {
             busy: Box::new(move || *busy.lock().unwrap()),
@@ -538,12 +587,7 @@ impl Window {
             run: Box::new(|work| work()),
             ..Hooks::new()
         };
-        Updates::new(
-            &self.root,
-            &self.dir.join("data"),
-            Box::new(Steps(self.fake.clone())),
-            hooks,
-        )
+        Updates::new(&self.root, data, Box::new(Steps(self.fake.clone())), hooks)
     }
 
     fn state_file(&self) -> PathBuf {
@@ -727,6 +771,30 @@ fn the_portable_copy_swaps_its_folder() {
         )]
     );
     assert!(w.fake.setups.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_portable_copy_with_its_data_inside_is_not_swapped() {
+    let w = Window::new("ui-data-inside");
+    let mut r = good();
+    r["builder"] = "1.3.0".into();
+    r["files"] = serde_json::json!({"PeanutsBuilder-Setup-1.3.0.exe": SHA, "PeanutsBuilder-Windows-Portable-1.3.0.zip": SHA});
+    w.fake.fetch.lock().unwrap().push(Ok(parse(&r).unwrap()));
+    // on Windows, as the folder may be spelled in another case there
+    let root = if cfg!(windows) {
+        PathBuf::from(w.root.to_string_lossy().to_uppercase())
+    } else {
+        w.root.clone()
+    };
+    let up = w.updates_with(&root.join("data"));
+    up.check();
+    up.update();
+    assert_eq!(
+        (up.state().as_str(), up.message().as_str()),
+        ("failed", DATA_INSIDE)
+    );
+    assert!(w.fake.downloads.lock().unwrap().is_empty() && w.fake.swaps.lock().unwrap().is_empty());
+    assert_eq!(*w.left.lock().unwrap(), 0);
 }
 
 #[test]

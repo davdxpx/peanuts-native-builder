@@ -20,7 +20,7 @@
 ## Updating
 
 - Installed copy (`unins000.exe` next to `PeanutsBuilder.exe`): download `PeanutsBuilder-Setup-<version>.exe` (up to 1.2.1 `PeanutsBuilder-Setup.exe`) into `update/` in the data folder (`base::data_dir()`), check its SHA-256 against `release.json`, start it with `/SILENT /SUPPRESSMSGBOXES /NORESTART`, close the window. The installer starts the builder again when it is done (an `[Run]` entry for silent installs).
-- Portable copy: download the zip, check it, unpack it next to the program folder, then a small helper (`crates/base/src/update_swap.ps1`, written into `update/` and run from there) first leaves the program folder it was started in, since Windows renames no folder a process works in, then waits for the builder to close, swaps the old folder for the new one (the old one kept as `<folder>.old` until the new one starts) and starts the new builder. Settings live outside the program folder and stay.
+- Portable copy: download the zip, check it, unpack it next to the program folder, then a small helper (`crates/base/src/update_swap.ps1`, written into `update/` and run from there) first moves to the folder beside the program folder, since it starts in the program folder and Windows renames no folder a process works in, then waits for the builder to close, swaps the old folder for the new one (the old one kept as `<folder>.old` until the new one starts) and starts the new builder. Settings live outside the program folder and stay. A portable copy whose data folder sits inside its own folder is not swapped, since its data would go with the old folder: the notice says so and to unpack the new version into a new folder, and nothing is downloaded.
 - Download progress in the notice (MB of MB), with **Cancel**. A download is resumed when possible and is deleted after the update or when it fails its check.
 - A failed check or a failed start changes nothing: the old builder keeps running and says what happened.
 
@@ -36,7 +36,7 @@ The data folder is never touched, also when it sits inside the program folder (t
 
 ## From 1.2 to 1.3
 
-1.2.2's self-update takes 1.3 as any other release: `release.json` names the two files with the version, and the new `packer` entry is not one it checks. The setup has the same `AppId` and installs over 1.2. A portable 1.2 downloads and unpacks the zip, but its helper works in the program folder it has to rename, so it gives up after 30 seconds and starts 1.2 again; a portable copy of 1.2 moves to 1.3 by unpacking the zip into a new folder.
+1.2.2's self-update takes 1.3 as any other release: `release.json` names the two files with the version, and the new `packer` entry is not one it checks. The setup has the same `AppId` and installs over 1.2. A portable 1.2 downloads and unpacks the zip, but its helper works in the program folder it has to rename, so it cannot rename it: it gives up and starts 1.2 again. A portable copy of 1.2 moves to 1.3 by unpacking the zip into a new folder.
 
 ## Done when
 
