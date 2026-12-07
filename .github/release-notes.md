@@ -2,11 +2,15 @@
 <!-- The text of every release. "What's new" is written fresh for each release; earlier releases keep their own text on GitHub. The workflow fills in the builder version, the Peanuts Native version, the upstream commit, whether the files are signed and the checksums. -->
 **Peanuts Native Builder {builder}** builds Peanuts Native packs on a Windows or Linux PC and looks after the phones and handhelds that play them. It is based on **Peanuts Native {version}**. You bring your own `prod.keys` and your own game files.
 
-## What's new in 1.4.2
+## What's new in 1.4.3
 
-### Ignore PCs
+### Check files before your first build
 
-With **Ignore PCs** on in the Peanuts Native app (**Settings › Library**), the builder now stops writing to the device and takes no requests from it. Turn the switch off and the PC link comes back by itself. An app without the switch works as before.
+**Check files** now works on a fresh setup, before the first build has fetched the packer. Before, it stopped at once with "Der Verzeichnisname ist ungültig (os error 267)" and then called your files damaged. A check that cannot start now says so and no longer calls your files damaged.
+
+### The packer's first download shows how far it is
+
+The first build fetches the packer once. The download takes seconds, but unpacking its 7,500 files takes about half a minute, and the bar sat at 100 % the whole time. Unpacking is now its own step, **Unpacking the packer**, with a real percentage, and **Stop** works during it.
 
 Since 1.4 the builder also runs on Linux as one AppImage, `PeanutsBuilder-Linux-x86_64-{builder}.AppImage`, with nothing to install, and it updates itself like the Windows builder.
 
@@ -32,7 +36,7 @@ Windows 10 or 11, 64-bit, or Linux on 64-bit x86 with glibc 2.35 or newer (Ubunt
 2. Check what it says about the game, then **Build**. The builder asks once before it fetches the kits.
 3. Copy the pack to your device, or export it. Later, find it again in **Library**.
 
-What came before 1.4.2 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
+What came before 1.4.3 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
 
 Built from [igawa6/peanuts-native@{sha}](https://github.com/igawa6/peanuts-native/commit/{sha}), the Peanuts Native {version} release.
 
