@@ -16,8 +16,10 @@
 //! - host-serial:<serial>:features and host:host-features ([`State::set_features`]; "" for a server without sendrecv_v2);
 //! - sync: STAT, LIST, SEND and SND2 (with the file's time; zstd when asked; the mode each path was sent with is kept), RECV and
 //!   RCV2, QUIT on the folder;
-//! - [`files`] is a shell handler for the commands transfers and saves run on the folder (cp -a, sha256sum, rm, mv, df, mkdir -p,
-//!   chmod, dumpsys battery);
+//! - a SEND into a folder [`State::adb_made`] names fails as on a device where adb's shell made that folder (no setgid): "remote
+//!   fchown failed"; /data/local/tmp is always there;
+//! - [`files`] is a shell handler for the commands transfers and saves run on the folder (cp -a, cp, sha256sum, rm, mv, df,
+//!   mkdir -p, test -d, chmod, dumpsys battery, date +%s with [`State::set_clock`]);
 //! - [`FolderShell`] answers from the folder as a device's toybox would, with the app's side of the control interface;
 //! - [`FakeApp`] is the app's side of the control interface alone.
 //!
@@ -91,6 +93,8 @@ pub struct State {
     compressed: AtomicUsize,
     modes: Mutex<HashMap<String, u32>>,
     denied: Mutex<HashSet<String>>,
+    adb_made: Mutex<HashSet<String>>,
+    clock: Mutex<i64>,
     free: AtomicU64,
     battery: Mutex<(u32, u32)>,
     installs: Mutex<Vec<Installed>>,
@@ -168,6 +172,19 @@ impl State {
         self.denied.lock().unwrap().insert(device_path.to_string());
     }
 
+    /// A device folder adb's shell made: a push into it fails as SEND's fchown does on a device, cp in the shell still works.
+    pub fn adb_made(&self, device_folder: &str) {
+        self.adb_made
+            .lock()
+            .unwrap()
+            .insert(device_folder.trim_end_matches('/').to_string());
+    }
+
+    /// The device's clock from now on: this many seconds ahead of the PC's (behind when negative), as `date +%s` says.
+    pub fn set_clock(&self, ahead: i64) {
+        *self.clock.lock().unwrap() = ahead;
+    }
+
     pub fn free(&self) -> u64 {
         self.free.load(Ordering::SeqCst)
     }
@@ -225,6 +242,8 @@ impl FakeAdb {
             compressed: AtomicUsize::new(0),
             modes: Mutex::default(),
             denied: Mutex::default(),
+            adb_made: Mutex::default(),
+            clock: Mutex::new(0),
             free: AtomicU64::new(64 << 30),
             battery: Mutex::new((100, 2)),
             installs: Mutex::default(),
@@ -460,6 +479,18 @@ fn sync(st: &Arc<State>, conn: &mut TcpStream) -> std::io::Result<()> {
                         data.extend(exact(conn, m as usize)?);
                     } else if w == b"DONE" {
                         let target = st.path(&path);
+                        if path.starts_with("/data/local/tmp/") {
+                            std::fs::create_dir_all(target.parent().unwrap_or(&st.root))?; // every device has it
+                        }
+                        let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
+                        if st.adb_made.lock().unwrap().contains(folder) {
+                            let why = "remote fchown failed: Operation not permitted";
+                            let mut msg = b"FAIL".to_vec();
+                            msg.extend_from_slice(&(why.len() as u32).to_le_bytes());
+                            msg.extend_from_slice(why.as_bytes());
+                            conn.write_all(&msg)?;
+                            break;
+                        }
                         if !target.parent().is_some_and(Path::is_dir) {
                             let why = format!("{path}: no such folder");
                             let mut msg = b"FAIL".to_vec();
@@ -552,11 +583,30 @@ pub fn files(fake: &Arc<State>, other: Option<Shell>) -> Shell {
                 }
                 Reply::out("")
             }
+            "test" if args.len() == 2 && args[0] == "-d" => {
+                Reply::new("", "", u8::from(!p(&args[1]).is_dir()))
+            }
             "cp" if args.first().map(String::as_str) == Some("-a") => {
                 match copy_tree(&p(&args[1]), &p(&args[2])) {
                     Ok(()) => Reply::out(""),
                     Err(e) => Reply::new("", format!("cp: {e}\n"), 1),
                 }
+            }
+            "cp" if args.len() == 2 => {
+                let missing = if p(&args[0]).is_file() {
+                    &args[1]
+                } else {
+                    &args[0]
+                };
+                match std::fs::copy(p(&args[0]), p(&args[1])) {
+                    Ok(_) => Reply::out(""),
+                    Err(_) => {
+                        Reply::new("", format!("cp: {missing}: No such file or directory\n"), 1)
+                    }
+                }
+            }
+            "date" if args.first().map(String::as_str) == Some("+%s") => {
+                Reply::out(format!("{}\n", now() as i64 + *st.clock.lock().unwrap()))
             }
             "rm" => {
                 for a in args.iter().filter(|a| !a.starts_with('-')) {
