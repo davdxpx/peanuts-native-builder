@@ -705,13 +705,19 @@ fn pc_cycle(serial: String, look: bool) {
         } else {
             String::new()
         };
-        let overall = if building.is_empty() {
-            0.0
-        } else {
-            s.builder.progress.overall
+        let list = devices::pclink::ListNow {
+            rows: &rows,
+            run: &q.run,
+            building: &building,
+            overall: if building.is_empty() {
+                0.0
+            } else {
+                s.builder.progress.overall
+            },
+            running: q.running,
+            asking: s.after_kits.is_some(),
         };
-        let bar = devices::pclink::bar(&rows, &serial, &q.run, &building, overall);
-        s.pclink.cycle(&serial, &package, bar, look)
+        s.pclink.cycle(&serial, &package, &list, look)
     })
     .flatten() else {
         return;
@@ -723,13 +729,16 @@ fn pc_cycle(serial: String, look: bool) {
     std::thread::spawn(move || {
         let got = devices::pclink::cycle(&adb, &base::data_dir(), &pc, &job);
         let _ = qt.queue(move |_| {
-            let Some((requests, again)) = with(|s| s.pclink.cycled(&job, got)) else {
+            let Some(c) = with(|s| s.pclink.cycled(&job, got)) else {
                 return;
             };
-            for request in requests {
+            if let Some(line) = c.trouble {
+                with(|s| s.builder.log.add(&line, ""));
+            }
+            for request in c.take {
                 pc_take(job.serial.clone(), request);
             }
-            if again {
+            if c.again {
                 pc_cycle(job.serial.clone(), true);
             }
         });
@@ -773,14 +782,15 @@ fn pc_offers(serial: String) {
     let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
         let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
-        let offers = devices::pclink::offers(&records, &device.games, device.free);
+        let offers = devices::pclink::offers(&records, &device.games, device.free, &repo);
         let _ = qt.queue(move |_| {
             with(|s| s.pclink.set_offers(&serial, offers));
         });
     });
 }
 
-/// A new request becomes tasks for the device, once; its id goes into handled whatever came of it, so the app drops it.
+/// A new request becomes tasks for the device, once. Its id goes into handled once its tasks run (or at once when the PC cannot bring
+/// it, with the bar saying why), so the app drops it.
 fn pc_take(serial: String, request: devices::pclink::Request) {
     let Some((device, library, watched, repo, peanuts)) = with(|s| {
         let device = pc_device(s, &serial)?;
@@ -822,16 +832,22 @@ fn pc_take(serial: String, request: devices::pclink::Request) {
                     .collect()
             })
             .unwrap_or_default();
+            use devices::pclink::Take;
             match devices::pclink::take_plan(&rows, &serial, &device.name, &request, &plan) {
-                Some(Ok(())) => {
-                    run_plan(&plan, &records);
+                Take::Run => {
+                    let ids = run_plan(&plan, &records);
+                    with(|s| s.pclink.started(&serial, &request, ids));
                 }
-                Some(Err(line)) => {
-                    with(|s| s.builder.log.add(&line, ""));
+                Take::Listed(ids) => {
+                    with(|s| s.pclink.started(&serial, &request, ids));
                 }
-                None => {} // already on the list
+                Take::Cannot { log, bar } => {
+                    with(|s| {
+                        s.builder.log.add(&log, "");
+                        s.pclink.refused(&serial, &request, &bar);
+                    });
+                }
             }
-            with(|s| s.pclink.taken(&serial, &request));
             pc_cycle(serial, false);
             show_pages();
         });
@@ -1187,9 +1203,10 @@ enum AfterKits {
 }
 
 /// The kit-download question when a build of these games needs kits that are not on this PC and the user has not allowed kit
-/// downloads; None when it can go on (with what is on the PC, or allowed to fetch).
+/// downloads; None when it can go on (with what is on the PC, or allowed to fetch). No builds need no kits: a list of copies alone
+/// never waits on the question.
 fn build_question(title_ids: &[String]) -> Option<String> {
-    if kits::allowed(&base::settings_file()) == Some(true) {
+    if title_ids.is_empty() || kits::allowed(&base::settings_file()) == Some(true) {
         return None;
     }
     let (packer, size, count) = kit_source().missing(title_ids)?;
@@ -2017,6 +2034,12 @@ pub fn show_pages() {
         with_updates(|u| u.builds_changed());
         // a build may have fetched the packer or a kit
         show_kits();
+        // and made a pack a device can be offered
+        let linked: Vec<String> =
+            with(|s| s.pclink.links.keys().cloned().collect()).unwrap_or_default();
+        for serial in linked {
+            pc_offers(serial);
+        }
     }
 }
 
@@ -2082,11 +2105,18 @@ pub fn inventory_read(
     look: devices::inventory::Look,
     got: devices::Result<(devices::inventory::Inventory, devices::inventory::Findings)>,
 ) {
-    with(|s| {
+    let serial = look.serial.clone();
+    let linked = with(|s| {
         let d = &mut s.devices;
         d.watch.read_done(&mut d.hub, &look, got);
-    });
+        s.pclink.links.contains_key(&serial)
+    })
+    .unwrap_or(false);
     after_hub();
+    // what the device has now: a copied game is offered no more, an update the PC has is offered
+    if linked {
+        pc_offers(serial);
+    }
 }
 
 pub fn app_opened(serial: String, got: devices::Result<Map<String, Value>>) {
@@ -4237,6 +4267,12 @@ impl Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_without_builds_asks_no_kit_question() {
+        // a copy the device asked for never waits on the question, whatever kits are on this PC (pc-link gap 3)
+        assert_eq!(build_question(&[]), None);
+    }
 
     #[test]
     fn settings_kits_say_each_kit_and_what_an_import_took() {
