@@ -977,6 +977,31 @@ fn an_unreadable_status_gets_no_writes() {
 }
 
 #[test]
+fn nothing_is_written_while_the_app_ignores_pcs() {
+    // status.json › pc_ignored (CONTROL.md): no pc.json and no request taken while it is true, as before once it is false
+    let mut l = Link::new("ignored");
+    l.status(json!({"pc_ignored": true, "pc_requests": [{"id": "r-1", "title_id": ZELDA, "want": "copy", "time": 1}]}));
+    l.plug(true);
+    l.look();
+    l.look();
+    assert!(l.written().is_none());
+    assert!(l.copies().is_empty(), "no request taken");
+    assert!(!l.fake.requests().iter().any(|r| r.starts_with("sync:SND2")
+        || r.starts_with("sync:SEND")
+        || r.starts_with("shell:cp")));
+    l.status(json!({"pc_ignored": false, "pc_requests": [{"id": "r-1", "title_id": ZELDA, "want": "copy", "time": 1}]}));
+    l.look();
+    assert_eq!(l.written().unwrap()["handled"], json!(["r-1"]));
+    assert_eq!(l.copies().len(), 1);
+    // an app without the field, or one that says something else, is written to as before
+    let mut l = Link::new("not-ignored");
+    l.status(json!({"pc_ignored": "yes"}));
+    l.plug(true);
+    l.look();
+    assert!(l.written().is_some());
+}
+
+#[test]
 fn nothing_is_written_while_a_game_runs() {
     let mut l = Link::new("game");
     l.app.set(|a| a.game = true);
