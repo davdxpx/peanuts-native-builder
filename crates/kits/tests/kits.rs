@@ -1,7 +1,7 @@
 // Developed by @davdxpx
 //! The kits against a local stand-in for GitHub, with a test key pair.
 
-use kits::{Error, Kits, Packer, PackerKit};
+use kits::{Error, Kits, Packer, PackerKit, Stage};
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use p256::pkcs8::{EncodePublicKey, LineEnding};
 use sha2::{Digest, Sha256};
@@ -223,6 +223,10 @@ fn go(_: u64, _: u64) -> bool {
     true
 }
 
+fn on(_: Stage, _: u64, _: u64) -> bool {
+    true
+}
+
 #[test]
 fn a_good_kit_is_fetched_checked_placed_listed_and_removed() {
     let w = World::new("good", true);
@@ -421,7 +425,7 @@ fn nothing_is_fetched_without_the_users_yes() {
         upstream: String::new(),
     };
     assert!(matches!(
-        p.ensure(&pk, "http://127.0.0.1:1/x", &mut go),
+        p.ensure(&pk, "http://127.0.0.1:1/x", &mut on),
         Err(Error::NotAllowed)
     ));
     kits::set_allowed(&w.kits.settings, false).unwrap();
@@ -576,7 +580,7 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
         ..kit.clone()
     };
     assert!(matches!(
-        p.ensure(&wrong, &url, &mut go),
+        p.ensure(&wrong, &url, &mut on),
         Err(Error::Refused(_))
     ));
     assert!(p.path(&kit).is_none());
@@ -584,7 +588,7 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
     // an old kit, and a part of this one's download
     fs::create_dir_all(p.dir.join("11111111/env")).unwrap();
     fs::write(p.dir.join(format!("{}.part", kn("663e598b"))), &zip[..10]).unwrap();
-    let dir = p.ensure(&kit, &url, &mut go).unwrap();
+    let dir = p.ensure(&kit, &url, &mut on).unwrap();
     assert!(w.requests().contains(&format!("{} 10", kn("663e598b"))));
     assert_eq!(fs::read(dir.join("env/python.exe")).unwrap(), b"py");
     assert!(
@@ -594,7 +598,7 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
 
     // on this PC: no network
     w.files.lock().unwrap().clear();
-    assert_eq!(p.ensure(&kit, &url, &mut go).unwrap(), dir);
+    assert_eq!(p.ensure(&kit, &url, &mut on).unwrap(), dir);
 
     assert_eq!(p.remove_old(&kit), 1);
     assert!(!p.dir.join("11111111").exists());
@@ -610,7 +614,7 @@ fn the_packer_kit_is_fetched_resumed_checked_unpacked_and_old_ones_removed() {
         name: "../x.zip".into(),
         ..kit
     };
-    assert!(p.ensure(&bad, &url, &mut go).is_err());
+    assert!(p.ensure(&bad, &url, &mut on).is_err());
 }
 
 fn entry(app: &str, commit: &str, zip: &[u8], format: u32) -> PackerKit {
@@ -631,6 +635,63 @@ fn packer(w: &World) -> Packer {
         base: w.kits.base.clone(),
         keys: vec![public(&update_key()), public(&next_key())],
     }
+}
+
+#[test]
+fn the_packer_kit_says_how_far_its_download_and_its_unpacking_are() {
+    let w = World::new("packer-progress", true);
+    // many files: the unpacking takes many reads, as the real kit's 7,500 files do
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for i in 0..200 {
+        z.start_file(format!("upstream/f{i}.py"), o).unwrap();
+        z.write_all(&[b'#'; 4096]).unwrap();
+    }
+    let zip = z.finish().unwrap().into_inner();
+    let len = zip.len() as u64;
+    w.put(&kn("663e598b"), &zip);
+    let url = format!("{}{}", w.kits.base, kn("663e598b"));
+    let p = packer(&w);
+    let kit = PackerKit {
+        name: kn("663e598b"),
+        sha256: sha(&zip),
+        size: len,
+        format: kits::PACKER_FORMAT,
+        peanuts: APP.into(),
+        upstream: "663e598b".into(),
+    };
+
+    // stopped while it unpacks: nothing is left half done
+    let mut stop_unpacking = |s: Stage, _: u64, _: u64| s == Stage::Download;
+    assert!(p.ensure(&kit, &url, &mut stop_unpacking).is_err());
+    assert!(p.path(&kit).is_none());
+    assert!(!p.dir.join("663e598b.new").exists());
+
+    let mut seen = Vec::new();
+    p.ensure(&kit, &url, &mut |s, done, total| {
+        seen.push((s, done, total));
+        true
+    })
+    .unwrap();
+    let unpack = seen.iter().position(|e| e.0 == Stage::Unpack).unwrap();
+    assert_eq!(seen[unpack - 1], (Stage::Download, len, len));
+    assert!(seen[..unpack].iter().all(|e| e.0 == Stage::Download));
+    assert!(
+        seen[unpack..]
+            .iter()
+            .all(|e| e.0 == Stage::Unpack && e.2 == len)
+    );
+    assert_eq!(
+        (seen[unpack], *seen.last().unwrap()),
+        ((Stage::Unpack, 0, len), (Stage::Unpack, len, len))
+    );
+    assert!(seen[unpack..].windows(2).all(|w| w[0].1 < w[1].1));
+    assert!(
+        seen.len() - unpack > 10,
+        "the unpacking is followed, not only its end: {:?}",
+        &seen[unpack..]
+    );
 }
 
 #[test]
@@ -676,10 +737,10 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
         ..f.kit.clone()
     };
     assert!(matches!(
-        p.ensure(&bad, &f.url, &mut go),
+        p.ensure(&bad, &f.url, &mut on),
         Err(Error::Refused(_))
     ));
-    p.ensure(&f.kit, &f.url, &mut go).unwrap();
+    p.ensure(&f.kit, &f.url, &mut on).unwrap();
 
     // offline, and with downloads turned off: what is on the PC
     w.files.lock().unwrap().clear();

@@ -84,7 +84,7 @@ pub trait Phone: Send + Sync {
 /// The kits a build needs (the packer kit and the game's build kit), as `app` gets them through `kits`.
 pub trait KitSource: Send + Sync {
     /// On a thread, before a build: makes sure the packer kit and this game's build kit are on the PC, the kit placed where the
-    /// packer reads it, and gives the packer to run. `progress(step, done, total)` for the steps "packer" and "kit"; `stop()` asks
+    /// packer reads it, and gives the packer to run. `progress(step, done, total)` for the steps of [`build::KIT_STEPS`]; `stop()` asks
     /// it to end. The error is what the Build page says: (what happened, what to do).
     fn prepare(
         &self,
@@ -759,17 +759,22 @@ impl Builder {
         self.steps = build::build_steps(self.game.kind == "files", o.no_shaders, o.push);
         if self.kits.is_some() {
             // the kits' steps stay on the list, done
-            self.steps.splice(0..0, ["packer", "kit"]);
+            self.steps.splice(0..0, build::KIT_STEPS);
         }
         self.importing.clear();
         self.log.clear();
         self.problems.clear();
         self.result = BuildResult::default();
         self.problem = Problem::default();
-        let first = self.steps[if self.kits.is_some() { 2 } else { 0 }];
+        let first = self.steps[if self.kits.is_some() {
+            build::KIT_STEPS.len()
+        } else {
+            0
+        }];
         self.show_step(first, 0, 0, "");
         self.set_state("building");
-        self.start(&cmd, Running::Build);
+        let repo = self.packer.repo.clone();
+        self.start(&cmd, &repo, Running::Build);
         true
     }
 
@@ -777,7 +782,7 @@ impl Builder {
     fn prepare(&mut self, kits: Arc<dyn KitSource>, entry: &str) {
         let o = &self.options;
         self.steps = build::build_steps(self.game.kind == "files", o.no_shaders, o.push);
-        self.steps.splice(0..0, ["packer", "kit"]);
+        self.steps.splice(0..0, build::KIT_STEPS);
         self.log.clear();
         self.problems.clear();
         self.result = BuildResult::default();
@@ -1058,15 +1063,15 @@ impl Builder {
         }
     }
 
-    /// Runs a tool; its lines and its end come back through `drain`, in order.
-    fn start(&mut self, cmd: &[String], running: Running) {
+    /// Runs a tool in `cwd`; its lines and its end come back through `drain`, in order.
+    fn start(&mut self, cmd: &[String], cwd: &Path, running: Running) {
         self.stopping.store(false, Ordering::SeqCst);
         self.started = Some(Instant::now());
         self.running = running;
         self.log.add(&format!("$ {}", command_line(cmd)), "");
         let base: Vec<(String, String)> = std::env::vars().collect();
         let env = build::tool_env(&self.packer, self.tools.as_deref(), base);
-        self.job = Some(Job::start(cmd, &self.packer.repo, &env));
+        self.job = Some(Job::start(cmd, cwd, &env));
     }
 
     /// Stop: the tool and everything it started end, or the copy stops at its next block.
@@ -1118,7 +1123,10 @@ impl Builder {
         };
         self.busy = "check";
         self.changed();
-        self.start(&cmd, Running::Check);
+        // the check needs only the importer: it runs in the data folder, which is there before the packer is
+        let _ = std::fs::create_dir_all(&self.data);
+        let data = self.data.clone();
+        self.start(&cmd, &data, Running::Check);
     }
 
     fn check_line(&mut self, line: &str) {
@@ -1137,6 +1145,12 @@ impl Builder {
     fn check_done(&mut self, code: i32) {
         self.started = None;
         self.busy = "";
+        if code == -1 && !self.stopping.load(Ordering::SeqCst) {
+            // the importer never ran: nothing is known about the files
+            self.toast("The file check could not start. The log says why");
+            self.changed();
+            return;
+        }
         self.game.checked = Some(if self.stopping.load(Ordering::SeqCst) {
             String::new()
         } else if code != 0 || self.log.lines.iter().any(|l| l.contains("DAMAGED")) {

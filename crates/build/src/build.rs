@@ -244,9 +244,10 @@ pub fn parse_progress_line(line: &str) -> Option<Hint> {
 
 /// The steps of a build in the app's own words (dev.peanuts.ui.BuildSteps), with the share of the whole each one takes.
 // shortcut: fixed shares, measured times per game would be truer once the builder keeps a history
-pub const STEPS: [(&str, &str, u32); 8] = [
+pub const STEPS: [(&str, &str, u32); 9] = [
     // with a KitSource: the packer kit and the game's build kit first; they pass at once when they are on the PC
     ("packer", "Fetching the packer", 3),
+    ("unpack", "Unpacking the packer", 3),
     ("kit", "Fetching the game's kit", 1),
     ("import", "Importing the game", 20),
     ("code", "Converting the game's code", 10),
@@ -255,6 +256,9 @@ pub const STEPS: [(&str, &str, u32); 8] = [
     ("finish", "Finishing up", 5),
     ("copy", "Copying to the phone", 15),
 ];
+
+/// The steps a build with a KitSource runs before the packer's own.
+pub const KIT_STEPS: [&str; 3] = ["packer", "unpack", "kit"];
 
 fn step_of(key: &str) -> Option<&'static (&'static str, &'static str, u32)> {
     STEPS.iter().find(|s| s.0 == key)
@@ -266,8 +270,7 @@ pub fn build_steps(needs_import: bool, no_shaders: bool, push: bool) -> Vec<&'st
         .iter()
         .map(|s| s.0)
         .filter(|k| {
-            !(*k == "packer"
-                || *k == "kit"
+            !(KIT_STEPS.contains(k)
                 || !needs_import && *k == "import"
                 || no_shaders && (*k == "find" || *k == "make")
                 || !push && *k == "copy")
@@ -756,6 +759,13 @@ fn run(
     stopping: &AtomicBool,
     tx: &Sender<JobEvent>,
 ) -> io::Result<i32> {
+    if !cwd.is_dir() {
+        // Windows' own words for it are "the directory name is invalid" (os error 267)
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("the folder it runs in is missing: {}", cwd.display()),
+        ));
+    }
     let (mut reader, writer) = io::pipe()?;
     let mut child = {
         let mut c = Command::new(cmd.first().ok_or_else(|| io::Error::other("no command"))?);

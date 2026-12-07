@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::builder::{Builder, Copied, CopyError, Copying, Event, Phone, Setup};
-use crate::game::{Packer, Title};
+use crate::game::{Importer, Packer, Title};
 use crate::queue::Options;
 use base::WatchedFile;
 use std::time::{Duration, Instant};
@@ -925,6 +925,8 @@ impl crate::builder::KitSource for Kits {
     ) -> Result<Packer, (String, String)> {
         self.asked.lock().unwrap().push(title_id.into());
         progress("packer", 50, 100);
+        progress("packer", 100, 100);
+        progress("unpack", 30, 100);
         while self.slow && !stop() {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -963,13 +965,14 @@ fn the_kits_come_first_and_the_build_runs_with_their_packer() {
         w.b.progress
             .rows
             .iter()
-            .take(2)
+            .take(3)
             .map(|r| (r.label.as_str(), r.state))
             .collect();
     assert_eq!(
         rows,
         vec![
             ("Fetching the packer", "done"),
+            ("Unpacking the packer", "done"),
             ("Fetching the game's kit", "done")
         ]
     );
@@ -1009,7 +1012,24 @@ fn stop_ends_the_fetching_of_the_kits() {
     w.drop(&[&nup]);
     w.b.kits = Some(kits(Ok(w.b.packer.clone()), true));
     assert!(w.b.build(""));
-    w.wait(|b| b.progress.step == "packer" && b.progress.fraction > 0.0);
+    w.wait(|b| b.progress.step == "unpack");
+    // the unpacking is a step of its own, counted: the download's 100 % is not what the page shows meanwhile
+    let p = &w.b.progress;
+    assert_eq!(
+        (p.label.as_str(), p.fraction, p.counted),
+        ("Unpacking the packer", 0.3, true)
+    );
+    assert_eq!(
+        p.rows
+            .iter()
+            .take(2)
+            .map(|r| (r.label.as_str(), r.state))
+            .collect::<Vec<_>>(),
+        [
+            ("Fetching the packer", "done"),
+            ("Unpacking the packer", "now")
+        ]
+    );
     assert!(w.b.building());
     w.b.stop();
     w.wait(|b| b.state != "building");
@@ -1017,4 +1037,71 @@ fn stop_ends_the_fetching_of_the_kits() {
         (w.b.state, w.b.problem.title.as_str(), w.b.problem.stopped),
         ("failed", "The build was stopped", true)
     );
+}
+
+/// The stand-in importer with a program for Check files.
+struct Runs(Arc<FakeImporter>, PathBuf);
+
+impl Importer for Runs {
+    fn probe(&self, keys: &str, files: &[String]) -> String {
+        self.0.probe(keys, files)
+    }
+
+    fn icon(&self, _keys: &str, _file: &str, _app: &str, _out: &Path) -> bool {
+        false
+    }
+
+    fn path(&self) -> Option<&Path> {
+        Some(&self.1)
+    }
+}
+
+#[test]
+fn check_files_runs_before_the_first_build_fetched_the_packer() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let base = w.file("games", "First Game.nsp");
+    let update = w.file("games", "First Game update.nsp");
+    w.drop(&[&base, &update]);
+    assert_eq!(w.b.state, "ready");
+    // a fresh setup: the packer comes with the first build, so its folder is not there yet
+    w.b.packer.repo = w.t.0.join("data/packer/663e598b/upstream");
+    // Python stands in for the importer: without keys it runs `check` from the folder the check runs in
+    w.b.importer = Some(Arc::new(Runs(w.imp.clone(), python())));
+    w.b.keys = String::new();
+    put(
+        &w.b.data.join("check"),
+        concat!(
+            "import sys\n",
+            "for n in (1, 2): print(f'  [  0.{n}s] 0123456789abcdef.nca  {n} / 2 MiB', flush=True)\n",
+            "print('checked', len(sys.argv) - 1, 'files')\n",
+        )
+        .as_bytes(),
+    );
+    w.b.check_files();
+    assert_eq!(w.b.busy, "check");
+    w.wait(|b| b.busy.is_empty());
+    assert_eq!(
+        (w.b.game.checked.as_deref(), w.b.progress.fraction),
+        (Some("good"), 1.0),
+        "{:?}",
+        w.b.log.lines
+    );
+    assert!(w.b.log.lines.contains(&"checked 2 files".to_string()));
+    assert!(!w.b.packer.repo.exists());
+}
+
+#[test]
+fn a_check_that_could_not_start_never_calls_the_files_damaged() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let base = w.file("games", "First Game.nsp");
+    w.drop(&[&base]);
+    let gone = w.t.0.join("tools").join("nximport_cli.exe");
+    w.b.importer = Some(Arc::new(Runs(w.imp.clone(), gone)));
+    w.b.check_files();
+    w.wait(|b| b.busy.is_empty());
+    assert_eq!(w.b.game.checked, None, "{:?}", w.b.log.lines);
+    assert!(w.b.log.lines.iter().any(|l| l.starts_with("[ERROR] ")));
+    assert!(w.events.contains(&Event::Toast(
+        "The file check could not start. The log says why".into()
+    )));
 }
