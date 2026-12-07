@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 //! The data folder, versions and the files the builder keeps, read and written exactly as the 1.2 Python builder does.
 
+pub mod desktop;
 mod json;
 mod records;
 pub mod signature;
@@ -10,25 +11,58 @@ pub use json::{read_json, set_aside, write_json};
 pub use records::*;
 
 use std::env;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+/// The Linux builder (docs/plan/linux.md): its folders follow XDG, and its downloads are the AppImage and a packer kit of its own.
+pub const LINUX: bool = cfg!(target_os = "linux");
+
+/// The process's environment, as the `*_from` functions read it.
+pub fn env_var(name: &str) -> Option<OsString> {
+    env::var_os(name)
+}
 
 /// Where the builder keeps what it records (library, queue, logs). `PEANUTS_BUILDER_DATA` moves it; tests use that.
 pub fn data_dir() -> PathBuf {
-    match env::var("PEANUTS_BUILDER_DATA") {
-        Ok(raw) if !raw.trim().is_empty() => PathBuf::from(raw.trim()),
-        _ => env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(home)
-            .join("PeanutsNativeBuilder")
-            .join("data"),
+    data_dir_from(&env_var, LINUX)
+}
+
+/// [`data_dir`] from the variables `var` gives: `PEANUTS_BUILDER_DATA`, else on Linux `$XDG_DATA_HOME/PeanutsNativeBuilder`, else
+/// on Windows `%LOCALAPPDATA%\PeanutsNativeBuilder\data`.
+pub fn data_dir_from(var: &dyn Fn(&str) -> Option<OsString>, linux: bool) -> PathBuf {
+    let moved = var("PEANUTS_BUILDER_DATA")
+        .map(|v| v.to_string_lossy().trim().to_string())
+        .filter(|v| !v.is_empty());
+    if let Some(moved) = moved {
+        return PathBuf::from(moved);
     }
+    if linux {
+        return xdg_dir(var, "XDG_DATA_HOME", ".local/share").join("PeanutsNativeBuilder");
+    }
+    var("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_from(var))
+        .join("PeanutsNativeBuilder")
+        .join("data")
+}
+
+/// An XDG base folder: the variable when it is an absolute path, else `fallback` in the home folder. An empty or relative value
+/// is ignored, as the XDG Base Directory specification says.
+pub fn xdg_dir(var: &dyn Fn(&str) -> Option<OsString>, name: &str, fallback: &str) -> PathBuf {
+    var(name)
+        .map(PathBuf::from)
+        .filter(|p| p.has_root())
+        .unwrap_or_else(|| home_from(var).join(fallback))
 }
 
 /// The user's home folder, as Python's `Path.home()` finds it.
 pub fn home() -> PathBuf {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    env::var_os(var)
+    home_from(&env_var)
+}
+
+pub(crate) fn home_from(var: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_default()

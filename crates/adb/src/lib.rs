@@ -118,11 +118,17 @@ pub fn parse_devices(text: &str) -> Vec<Connection> {
                 .find_map(|w| w.strip_prefix("model:"))
                 .map(|m| m.replace('_', " "))
                 .unwrap_or_else(|| f[0].to_string());
+            // Linux without a udev rule for the device: "no permissions (missing udev rules? ...)"
+            let state = if f[1] == "no" && f.get(2).is_some_and(|w| w.starts_with("permissions")) {
+                "noperm"
+            } else {
+                f[1]
+            };
             Some(Connection {
                 serial: f[0].into(),
                 name,
-                ready: f[1] == "device",
-                state: f[1].into(),
+                ready: state == "device",
+                state: state.into(),
             })
         })
         .collect()
@@ -568,7 +574,9 @@ mod tests {
     fn device_lines() {
         let found = parse_devices(
             "List of devices attached\n7f4b4626\tdevice product:kalama model:AYN_Thor device:kalama transport_id:1\n\
-             R5CT\tunauthorized transport_id:2\n* daemon started\n\n",
+             R5CT\tunauthorized transport_id:2\n\
+             0123456789ABCDEF\tno permissions (missing udev rules? user is in the plugdev group); see [http://developer.android.com/tools/device.html] usb:1-1 transport_id:3\n\
+             * daemon started\n\n",
         );
         let got: Vec<_> = found
             .iter()
@@ -585,7 +593,8 @@ mod tests {
             got,
             [
                 ("7f4b4626", "AYN Thor", true, "device"),
-                ("R5CT", "R5CT", false, "unauthorized")
+                ("R5CT", "R5CT", false, "unauthorized"),
+                ("0123456789ABCDEF", "0123456789ABCDEF", false, "noperm")
             ]
         );
     }

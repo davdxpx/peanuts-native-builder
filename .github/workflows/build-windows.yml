@@ -10,6 +10,10 @@ on:
         description: Build the files of a release (published from the owner's account with .github/scripts/publish_release.py)
         type: boolean
         default: false
+      windows_only:
+        description: Make the release files even if build-linux fails (a Windows hotfix); the release then has no Linux files and Linux builders see no update
+        type: boolean
+        default: false
   schedule:
     - cron: '0 3 * * *'
 
@@ -497,60 +501,270 @@ jobs:
           name: windows-gui-preview
           path: gui-preview.png
 
-      - name: Write release notes and release.json
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $files = Get-ChildItem dist\PeanutsBuilder-Windows-Portable-${{ needs.check-upstream.outputs.builder_version }}.zip, dist\PeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}.exe  # the version in the names: self-update takes them since 1.2.1
-          $hashes = [ordered]@{}
-          foreach ($f in $files) { $hashes[$f.Name] = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower() }
-          $sums = $hashes.Keys | ForEach-Object { "$($hashes[$_])  $_" }
-          # whether the files are signed; SignPath Foundation asks every download page to name the signing service and the certificate
-          $signing = 'The files are not signed. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.'
-          if ($env:SIGN -eq 'true') {
-            $signing = 'The program and the setup are signed: free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) ([code signing policy](https://github.com/${{ github.repository }}#code-signing-policy)). While the signature is new, Windows may still say "Windows protected your PC": choose **More info**, then **Run anyway**.'
-          }
-          (Get-Content .github\release-notes.md -Raw).
-            Replace('{builder}', '${{ needs.check-upstream.outputs.builder_version }}').
-            Replace('{version}', '${{ needs.check-upstream.outputs.app_version }}').
-            Replace('{sha}', '${{ needs.check-upstream.outputs.upstream_sha }}').
-            Replace('{signing}', $signing).
-            Replace('{sums}', ($sums -join "`n")) | Set-Content -Encoding utf8NoBOM dist\release-notes.md
-          # self-update reads this file; keep its shape (docs/specs/versioning.md)
-          $info = [ordered]@{
-            builder = "${{ needs.check-upstream.outputs.builder_version }}"
-            peanuts = "${{ needs.check-upstream.outputs.app_version }}"
-            upstream = "${{ needs.check-upstream.outputs.upstream_sha }}"
-            files = $hashes
-          }
-          # the packer kit the 1.3 builder fetches; 1.2's self-update reads only the keys above
-          $packer = Get-Item dist\packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip
-          $info.packer = [ordered]@{
-            name = $packer.Name
-            sha256 = (Get-FileHash $packer.FullName -Algorithm SHA256).Hash.ToLower()
-            size = $packer.Length
-          }
-          if ("${{ needs.check-upstream.outputs.apk_sha }}") {
-            $info.peanuts_apk = [ordered]@{
-              name = "${{ needs.check-upstream.outputs.apk_name }}"
-              tag = "${{ needs.check-upstream.outputs.apk_tag }}"
-              sha256 = "${{ needs.check-upstream.outputs.apk_sha }}"
-            }
-          }
-          $info | ConvertTo-Json | Set-Content -Encoding utf8NoBOM dist\release.json
-          Get-Content dist\release.json
+      - name: Upload the Windows files
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-files
+          path: |
+            dist/PeanutsBuilder-Windows-Portable-${{ needs.check-upstream.outputs.builder_version }}.zip
+            dist/PeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}.exe
+            dist/packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip
+          retention-days: 3
 
-      - name: What the release would be
-        shell: pwsh
+  build-linux:
+    # the AppImage and the Linux packer kit (docs/plan/linux.md), on the oldest system they run on: Ubuntu 22.04, glibc 2.35
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-22.04
+    # asked for a Windows-only release, a failed Linux build does not fail the run, so publish_release.py takes it
+    continue-on-error: ${{ inputs.windows_only == true }}
+    env:
+      IMAGE: PeanutsBuilder-Linux-x86_64-${{ needs.check-upstream.outputs.builder_version }}.AppImage
+      KIT: packer-${{ needs.check-upstream.outputs.upstream_sha }}-linux-x86_64.zip
+      APPIMAGE_EXTRACT_AND_RUN: '1'  # linuxdeploy and the AppImage run without FUSE here
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream peanuts-native at its latest release
+        # the same release as build-windows: both packer kits come from the Peanuts Native release players have
+        uses: actions/checkout@v4
+        with:
+          repository: igawa6/peanuts-native
+          ref: ${{ needs.check-upstream.outputs.app_tag }}
+          path: upstream
+
+      - name: What the build, Qt's xcb plugin and the smoke start need
         run: |
-          $ErrorActionPreference = 'Stop'
-          [ordered]@{
-            tag = "v${{ needs.check-upstream.outputs.builder_version }}"
-            title = "Peanuts Native Builder ${{ needs.check-upstream.outputs.builder_version }}"  # the Peanuts Native version is in the text
-            commit = "${{ github.sha }}"
-            release = "${{ needs.check-upstream.outputs.release }}" -eq "true"
-          } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM dist/release-meta.json
-          Get-Content dist/release-meta.json
+          sudo apt-get update
+          # lld: cxx-qt links its initializers in an order only lld takes; without it qt-build-utils falls back to gold
+          sudo apt-get install -y build-essential cmake patch lld zlib1g-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
+            libxkbcommon-x11-0 libfontconfig1-dev libfuse2 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
+            xvfb imagemagick fonts-dejavu-core
+
+      - name: The Linux packer kit (Python, .NET, the importer, _nxyaz0, _nxaes, the Oodle worker), checked
+        run: |
+          bash .github/scripts/linux_packer.sh upstream dist/packer "${{ needs.check-upstream.outputs.app_tag }}" "${{ needs.check-upstream.outputs.upstream_sha }}" "dist/$KIT"
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          cache: true
+
+      - name: Build the builder (Rust, release)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --release --locked -p app
+
+      - name: The AppDir
+        run: |
+          set -euo pipefail
+          BIN=AppDir/usr/bin
+          mkdir -p "$BIN/tools" build
+          cp target/release/PeanutsBuilder "$BIN/PeanutsBuilder"
+          # the version this build gets; base::builder_version() reads it beside the program
+          printf '%s' "${{ needs.check-upstream.outputs.builder_version }}" > "$BIN/VERSION"
+          cp dist/packer/tools/nximport_cli "$BIN/tools/nximport_cli"
+          # a fixed adb, checked: a new platform-tools cannot change a release by itself
+          curl -fsSL --retry 3 -o platform-tools.zip https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip
+          echo "214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1  platform-tools.zip" | sha256sum -c -
+          unzip -q platform-tools.zip -d platform-tools-tmp
+          install -m 755 platform-tools-tmp/platform-tools/adb "$BIN/tools/adb"
+          # beside the program: the Peanuts Native version and the Linux packer kit it starts from (crates/app window.rs)
+          python3 - "$BIN/release.json" "dist/$KIT" <<'EOF'
+          import hashlib, json, sys
+          from pathlib import Path
+          kit = Path(sys.argv[2])
+          info = {"builder": "${{ needs.check-upstream.outputs.builder_version }}", "peanuts": "${{ needs.check-upstream.outputs.app_version }}",
+                  "upstream": "${{ needs.check-upstream.outputs.upstream_sha }}",
+                  "packer": {"name": kit.name, "sha256": hashlib.sha256(kit.read_bytes()).hexdigest(), "size": kit.stat().st_size}}
+          Path(sys.argv[1]).write_bytes((json.dumps(info, indent=2) + "\n").encode())
+          EOF
+          cat "$BIN/release.json"
+          cp gui/qml/art/icon.svg build/io.github.davdxpx.PeanutsNativeBuilder.svg
+
+      - name: The AppImage (linuxdeploy and its Qt plugin)
+        run: |
+          set -euo pipefail
+          # fixed releases, checked: a new linuxdeploy or Qt plugin cannot change or break a release by itself
+          while read -r path sha; do
+            curl -fsSL --retry 3 -o "build/$(basename "$path")" "https://github.com/linuxdeploy/$path"
+            echo "$sha  build/$(basename "$path")" | sha256sum -c -
+            chmod +x "build/$(basename "$path")"
+          done <<'TOOLS'
+          linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+          linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage 15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724
+          TOOLS
+          export PATH="$PWD/build:$PATH"
+          export QMAKE="$QT_ROOT_DIR/bin/qmake" QML_SOURCES_PATHS="$PWD/gui/qml" LDAI_OUTPUT="$IMAGE" OUTPUT="$IMAGE"
+          # Wayland beside xcb: Qt takes the one of the session
+          EXTRA_PLATFORM_PLUGINS=$(cd "$QT_ROOT_DIR/plugins/platforms" && ls libqwayland*.so | paste -sd';')
+          echo "Wayland plugins: $EXTRA_PLATFORM_PLUGINS"
+          export EXTRA_PLATFORM_PLUGINS
+          # the Wayland plugin's own plugins (window decorations, shells, graphics), whatever the Qt plugin's version deploys:
+          # without the decorations a window on GNOME's Wayland has no title bar; linuxdeploy brings what they link
+          WAYLAND=()
+          for dir in wayland-decoration-client wayland-graphics-integration-client wayland-shell-integration; do
+            mkdir -p AppDir/usr/plugins
+            cp -R "$QT_ROOT_DIR/plugins/$dir" AppDir/usr/plugins/
+            WAYLAND+=(--deploy-deps-only "AppDir/usr/plugins/$dir")
+          done
+          linuxdeploy-x86_64.AppImage --appdir AppDir --executable AppDir/usr/bin/PeanutsBuilder "${WAYLAND[@]}" \
+            --desktop-file installer/linux/io.github.davdxpx.PeanutsNativeBuilder.desktop \
+            --icon-file build/io.github.davdxpx.PeanutsNativeBuilder.svg --plugin qt --output appimage
+          for dir in wayland-decoration-client wayland-shell-integration; do
+            ls "AppDir/usr/plugins/$dir"/*.so > /dev/null
+          done
+          mkdir -p dist
+          mv "$IMAGE" dist/
+          echo "=== AppDir"
+          find AppDir -maxdepth 3 -type d | sort
+          ls AppDir/usr/plugins/platforms
+          du -sh AppDir
+
+      - name: The download holds no Python, PySide6 or game tables
+        run: |
+          if find AppDir \( -name 'python3*' -o -name '*.py' -o -iname 'pyside6' -o -name 'games' \) | grep .; then
+            echo "the AppImage carries the packer's or 1.2's files" >&2
+            exit 1
+          fi
+
+      - name: Smoke-test the AppImage under Xvfb and capture a screenshot
+        run: |
+          set -euo pipefail
+          # a first start on a clean home: the folders follow XDG (docs/plan/linux.md)
+          export HOME="$RUNNER_TEMP/pnb-home"
+          unset XDG_DATA_HOME XDG_CONFIG_HOME
+          # the AppImage's own Qt, not the one install-qt-action put on the paths
+          unset LD_LIBRARY_PATH QT_PLUGIN_PATH QML2_IMPORT_PATH QT_ROOT_DIR
+          mkdir -p "$HOME"
+          Xvfb :99 -screen 0 1600x1000x24 > /dev/null 2>&1 &
+          export DISPLAY=:99
+          sleep 2
+          QT_FORCE_STDERR_LOGGING=1 "dist/$IMAGE" > start.log 2>&1 &
+          pid=$!
+          sleep 12
+          if ! kill -0 "$pid"; then
+            cat start.log
+            echo "the AppImage did not stay running" >&2
+            exit 1
+          fi
+          import -window root -display :99 linux-gui-preview.png
+          kill "$pid"
+          cat start.log
+          echo "=== the data folder"
+          find "$HOME" -maxdepth 4 | sort
+          test -d "$HOME/.local/share/PeanutsNativeBuilder"
+
+      - name: The AppImage starts on a bare Ubuntu 22.04 too
+        # what any desktop has and the AppImage leaves to the system, nothing of Qt: the AppImage brings the rest
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -e IMAGE ubuntu:22.04 bash -euc '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb xauth libgl1 libegl1               libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0 libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 fonts-dejavu-core > /dev/null
+            export HOME=/tmp/home APPIMAGE_EXTRACT_AND_RUN=1 QT_FORCE_STDERR_LOGGING=1
+            mkdir -p "$HOME"
+            Xvfb :99 -screen 0 1280x800x24 > /dev/null 2>&1 &
+            export DISPLAY=:99
+            sleep 2
+            "/dist/$IMAGE" > /tmp/start.log 2>&1 &
+            pid=$!
+            sleep 12
+            cat /tmp/start.log
+            kill -0 "$pid" || { echo "the AppImage did not stay running on a bare Ubuntu 22.04" >&2; exit 1; }
+            test -f "$HOME/.local/share/PeanutsNativeBuilder/library.json"
+            kill "$pid"
+            echo "ok: it runs on a bare Ubuntu 22.04"'
+
+      - name: Upload Linux GUI screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-gui-preview
+          path: linux-gui-preview.png
+
+      - name: Sizes
+        run: |
+          {
+            echo "| File | Size |"
+            echo "|---|---|"
+            for f in "dist/$IMAGE" "dist/$KIT" AppDir/usr/bin/PeanutsBuilder; do
+              echo "| \`$(basename "$f")\` | $(du -m "$f" | cut -f1) MB |"
+            done
+            echo "| AppDir | $(du -sm AppDir | cut -f1) MB |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the Linux files
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-files
+          path: |
+            dist/${{ env.IMAGE }}
+            dist/${{ env.KIT }}
+          retention-days: 3
+
+  release-files:
+    # release.json, the notes and the artifact publish_release.py takes, from both builds: Windows and Linux together. Only a run
+    # asked for it (the input windows_only) makes them from the Windows files alone when the Linux build failed, a hotfix that
+    # never waits on Linux CI; the run's summary says so, and Linux builders see no update (packer kits, by contrast, are
+    # published per system: publish_packer.py)
+    needs: [check-upstream, build-windows, build-linux]
+    if: >-
+      always() && needs.check-upstream.outputs.should_build == 'true' && needs.build-windows.result == 'success'
+      && (needs.build-linux.result == 'success' || inputs.windows_only == true)
+    runs-on: ubuntu-latest
+    env:
+      # the switch build-windows signs by (docs/specs/signing.md): the release text says whether the files are signed
+      SIGN: ${{ vars.CODE_SIGNING == 'on' && github.ref == 'refs/heads/main' && needs.check-upstream.outputs.release == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-files
+          path: dist
+
+      - name: The Linux files
+        id: linux
+        uses: actions/download-artifact@v4
+        # missing only when the Linux build failed in a run asked for a Windows-only release
+        continue-on-error: ${{ inputs.windows_only == true }}
+        with:
+          name: linux-files
+          path: dist
+
+      - name: Write release.json, the release notes and what the release would be
+        env:
+          APK_NAME: ${{ needs.check-upstream.outputs.apk_name }}
+          APK_TAG: ${{ needs.check-upstream.outputs.apk_tag }}
+          APK_SHA: ${{ needs.check-upstream.outputs.apk_sha }}
+        run: |
+          set -euo pipefail
+          args=(dist --builder "${{ needs.check-upstream.outputs.builder_version }}" --peanuts "${{ needs.check-upstream.outputs.app_version }}"
+                --upstream "${{ needs.check-upstream.outputs.upstream_sha }}" --commit "${{ github.sha }}")
+          if [ "${{ needs.check-upstream.outputs.release }}" = "true" ]; then args+=(--release); fi
+          if [ "$SIGN" = "true" ]; then args+=(--signed --repo "${{ github.repository }}"); fi
+          if [ -n "$APK_SHA" ]; then args+=(--apk "$APK_NAME" "$APK_TAG" "$APK_SHA"); fi
+          if [ "${{ steps.linux.outcome }}" != "success" ]; then
+            args+=(--windows-only)
+            echo "::warning::The Linux build failed: these release files are for Windows only, as this run's input windows_only asked. Linux builders see no update."
+            echo "**Windows only:** the Linux build failed, so these release files carry no Linux files (input windows_only). Linux builders see no update until a release with them." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 .github/scripts/release_files.py "${args[@]}"
+          cat dist/release-meta.json
+          # what publish_release.py checks before it publishes
+          python3 - <<'EOF'
+          import importlib.util
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location("publish", ".github/scripts/publish_release.py")
+          publish = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(publish)
+          meta, info = publish.check_files(Path("dist"))
+          print("gh " + " ".join(publish.create_command(Path("dist"), meta, info)))
+          EOF
 
       - name: Upload the release files
         uses: actions/upload-artifact@v4
@@ -560,6 +774,8 @@ jobs:
             dist/PeanutsBuilder-Windows-Portable-${{ needs.check-upstream.outputs.builder_version }}.zip
             dist/PeanutsBuilder-Setup-${{ needs.check-upstream.outputs.builder_version }}.exe
             dist/packer-${{ needs.check-upstream.outputs.upstream_sha }}.zip
+            dist/PeanutsBuilder-Linux-x86_64-${{ needs.check-upstream.outputs.builder_version }}.AppImage
+            dist/packer-${{ needs.check-upstream.outputs.upstream_sha }}-linux-x86_64.zip
             dist/release.json
             dist/release-notes.md
             dist/release-meta.json
@@ -567,9 +783,8 @@ jobs:
 
       - name: Ready to publish
         if: needs.check-upstream.outputs.release == 'true'
-        shell: pwsh
         run: |
-          "Release files for v${{ needs.check-upstream.outputs.builder_version }} are ready. Publish them from the owner's account: ``python .github/scripts/publish_release.py ${{ github.run_id }}``" | Add-Content $env:GITHUB_STEP_SUMMARY
+          echo "Release files for v${{ needs.check-upstream.outputs.builder_version }} are ready. Publish them from the owner's account: \`python .github/scripts/publish_release.py ${{ github.run_id }}\`" >> "$GITHUB_STEP_SUMMARY"
 
   code-signing-check:
     # the code signing path of a release run, with a throwaway certificate made here standing in for SignPath, so it is tested

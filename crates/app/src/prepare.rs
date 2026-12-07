@@ -1,5 +1,5 @@
 // Developed by @davdxpx
-//! The kits a build needs, from `kits` (docs/plan/rust.md): the packer kit (the newest of packers.json that this builder drives,
+//! The kits a build needs, from `kits` (docs/plan/rust.md): the packer kit (the newest of this system's packers listing it drives,
 //! else the floor its release.json names) and the game's build kit, placed under the packer's `dm/games/<title ID>/`. Nothing is
 //! fetched without the user's yes; with what is on the PC, a build needs no network.
 
@@ -192,7 +192,10 @@ mod tests {
         Tmp(p)
     }
 
-    const FLOOR: &str = "packer-abcdef0123.zip";
+    /// This system's packer kit (docs/plan/linux.md).
+    fn floor_name() -> String {
+        format!("packer-abcdef0123{}", kits::packer_suffix())
+    }
 
     /// No server answers here: every fetch is offline.
     const NOWHERE: &str = "http://127.0.0.1:9/";
@@ -205,14 +208,14 @@ mod tests {
         let (dir, s2) = (t.0.join("kits"), settings.clone());
         KitsPrep {
             floor: Some(PackerKit {
-                name: FLOOR.into(),
+                name: floor_name(),
                 sha256: "0".repeat(64),
                 size: 108 << 20,
                 format: 1,
                 peanuts: "0.1.12".into(),
                 upstream: String::new(),
             }),
-            floor_url: format!("{NOWHERE}{FLOOR}"),
+            floor_url: format!("{NOWHERE}{}", floor_name()),
             peanuts: "0.1.12".into(),
             packers: kits::Packer {
                 dir: t.0.join("packer"),
@@ -262,7 +265,11 @@ mod tests {
         let t = tmp("floor");
         let p = prep(&t, Some(true));
         let follow = p.packer_kit().unwrap();
-        assert_eq!(follow.kit.name, FLOOR, "offline: the release's floor");
+        assert_eq!(
+            follow.kit.name,
+            floor_name(),
+            "offline: the release's floor"
+        );
         // the packer kit unpacked on this PC: ensure takes it without asking anyone
         std::fs::create_dir_all(t.0.join("packer").join("abcdef0123")).unwrap();
         let root = p

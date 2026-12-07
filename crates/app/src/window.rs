@@ -437,7 +437,10 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             pclink: Default::default(),
             pc_name: std::env::var("COMPUTERNAME")
                 .or_else(|_| std::env::var("HOSTNAME"))
+                // Linux: the shell keeps HOSTNAME to itself
+                .or_else(|_| std::fs::read_to_string("/proc/sys/kernel/hostname"))
                 .ok()
+                .map(|n| n.trim().to_string())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "PC".into()),
             pc_looked: None,
@@ -468,6 +471,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     b.as_mut()
         .set_progress(obj(serde_json::json!({ "elapsed": "0:00" })));
     start_updates();
+    show_app_menu(b.as_mut(), true);
     show_watched();
     show_prefs(b.as_mut());
     if let Some(s) = object!(saves) {
@@ -2598,6 +2602,7 @@ pub struct BackendRust {
     pub(crate) keys_file: QString,
     pub(crate) version: QString,
     pub(crate) kits_question: QString,
+    pub(crate) app_menu: QString,
     pub(crate) log: *mut QObject,
     pub(crate) up_next: *mut QObject,
     pub(crate) library: *mut QObject,
@@ -2798,6 +2803,19 @@ impl qobject::Backend {
         if let Some(then) = then {
             go_on(then);
         }
+    }
+    pub fn choose_app_menu(self: Pin<&mut Self>, on: bool) {
+        let Some(menu) = base::desktop::Menu::for_builder() else {
+            return;
+        };
+        if base::desktop::set(&menu, &base::settings_file(), on).is_err() {
+            toast(if on {
+                "The app menu entry could not be written"
+            } else {
+                "The app menu entry could not be removed"
+            });
+        }
+        show_app_menu(self, false);
     }
     /// Tools: the importer, the adb server, and the packer's own check of its Python, .NET and scripts (builder_app.checkTools).
     pub fn check_tools(mut self: Pin<&mut Self>) {
@@ -3557,6 +3575,17 @@ impl Updates {
     pub fn cancel(self: Pin<&mut Self>) {
         with_updates(|u| u.cancel());
     }
+}
+
+/// The app menu entry of the Linux AppImage: the question, the Settings row, and at the start the entry kept at the AppImage's
+/// place while the answer is yes.
+fn show_app_menu(b: Pin<&mut Backend>, start: bool) {
+    let menu = base::desktop::Menu::for_builder();
+    let settings = base::settings_file();
+    if start && let Some(m) = &menu {
+        let _ = base::desktop::follow(m, &settings);
+    }
+    b.set_app_menu(qs(base::desktop::state(menu.as_ref(), &settings)));
 }
 
 /// The self-update (base::update), as rust-switch.md binds it: its hooks queue onto the Qt thread.

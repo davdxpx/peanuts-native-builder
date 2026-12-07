@@ -719,6 +719,33 @@ pub const PACKERS: &str =
 /// The packer kit's form this builder drives (`FORMAT` in `packer_kit.py`): raised only when the builder must change to drive the
 /// packer (its command line, its folder layout).
 pub const PACKER_FORMAT: u32 = 1;
+/// This system's listing of packer kits on the `packer` release: Windows' kits stay in `packers.json`, which 1.3.0 reads; Linux's
+/// are in `packers-linux-<arch>.json`, so a Windows builder never takes a Linux kit (docs/plan/linux.md).
+pub fn packers_list() -> String {
+    packers_list_for(base::LINUX)
+}
+
+pub fn packers_list_for(linux: bool) -> String {
+    if linux {
+        format!("packers-linux-{}.json", std::env::consts::ARCH)
+    } else {
+        "packers.json".into()
+    }
+}
+
+/// What follows `packer-<upstream commit>` in this system's kit names: `.zip` on Windows, `-linux-<arch>.zip` on Linux.
+pub fn packer_suffix() -> String {
+    packer_suffix_for(base::LINUX)
+}
+
+pub fn packer_suffix_for(linux: bool) -> String {
+    if linux {
+        format!("-linux-{}.zip", std::env::consts::ARCH)
+    } else {
+        ".zip".into()
+    }
+}
+
 /// What Settings › Kits says while newer packer kits need a newer builder.
 pub const UPDATE_NEEDED: &str = "A builder update is needed for newer games";
 /// Why `packers.json` was not taken (docs/specs/signing.md), as Settings › Kits says it.
@@ -759,9 +786,17 @@ pub struct Follow {
 }
 
 impl PackerKit {
-    /// The upstream commit it is built from: `packer-<commit>.zip`; None for any other name.
+    /// The upstream commit it is built from: `packer-<commit>` and this system's [`packer_suffix`]; None for any other name, so a
+    /// kit of the other system is never taken.
     pub fn commit(&self) -> Option<&str> {
-        let c = self.name.strip_prefix("packer-")?.strip_suffix(".zip")?;
+        self.commit_for(base::LINUX)
+    }
+
+    pub fn commit_for(&self, linux: bool) -> Option<&str> {
+        let c = self
+            .name
+            .strip_prefix("packer-")?
+            .strip_suffix(packer_suffix_for(linux).as_str())?;
         ((7..=40).contains(&c.len())
             && c.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
@@ -872,15 +907,17 @@ impl Packer {
         Ok((None, update_needed))
     }
 
-    /// `packers.json` as published, taken only when one of the builder's update keys signed its exact bytes.
+    /// This system's `packers.json` as published, taken only when one of the builder's update keys signed its exact bytes.
     fn signed_list(&self) -> Result<Vec<u8>, Error> {
         let unreadable = |e| match e {
             Error::Refused(_) => refused(LIST_UNREADABLE),
             e => e,
         };
-        let raw = get(&format!("{}packers.json", self.base), 1 << 20).map_err(unreadable)?;
+        // this system's listing (packers_list): a Linux builder reads packers-linux-<arch>.json and its own signature
+        let list = packers_list();
+        let raw = get(&format!("{}{list}", self.base), 1 << 20).map_err(unreadable)?;
         let sig = fetch(
-            &format!("{}packers.json.sig", self.base),
+            &format!("{}{list}.sig", self.base),
             signature::MAX_SIGNATURE,
         )
         .map_err(unreadable)?

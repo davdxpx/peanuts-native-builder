@@ -19,14 +19,14 @@ AppPage {
                 live: false
                 pic: "sun"
                 title: "Theme"
-                value: backend.prefs.theme === "System" ? "Follows Windows." : "Always " + backend.prefs.theme.toLowerCase() + "."
+                value: backend.prefs.theme === "System" ? (Qt.platform.os === "windows" ? "Follows Windows." : "Follows the desktop.") : "Always " + backend.prefs.theme.toLowerCase() + "."
                 trailing: Segmented { width: 270; choices: ["System", "Light", "Dark"]; picked: backend.prefs.theme; onPick: choice => backend.setPref("theme", choice) }
             }
             Setting {
                 live: false
                 pic: "play"
                 title: "Motion"
-                value: backend.prefs.motion === "System" ? "Follows the animation setting of Windows." : "Fades and progress only. The peanuts stand still."
+                value: backend.prefs.motion === "System" ? "Follows the animation setting of " + (Qt.platform.os === "windows" ? "Windows." : "the desktop.") : "Fades and progress only. The peanuts stand still."
                 trailing: Segmented { width: 270; choices: ["System", "Reduced"]; picked: backend.prefs.motion; onPick: choice => backend.setPref("motion", choice) }
             }
         }
@@ -141,6 +141,21 @@ AppPage {
         side: [
             Section { text: "Updates"; first: true },
             UpdateSettings { width: parent.width },
+            // the Linux AppImage's app menu entry (docs/plan/linux.md)
+            Section { text: "App"; visible: backend.appMenu !== "" },
+            Card {
+                width: parent.width
+                visible: backend.appMenu !== ""
+                pad: 6
+                Toggle {
+                    pic: "layers"
+                    title: "In the app menu"
+                    on: backend.appMenu === "on"
+                    onText: "Starts from the app menu, also after you move the AppImage."
+                    offText: "Not in the app menu. Start the AppImage from its folder."
+                    onFlipped: to => backend.chooseAppMenu(to)
+                }
+            },
             Section { text: "About" },
             Card {
                 width: parent.width
