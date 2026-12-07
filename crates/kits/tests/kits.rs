@@ -686,7 +686,8 @@ fn the_packer_kit_says_how_far_its_download_and_its_unpacking_are() {
         (seen[unpack], *seen.last().unwrap()),
         ((Stage::Unpack, 0, len), (Stage::Unpack, len, len))
     );
-    assert!(seen[unpack..].windows(2).all(|w| w[0].1 < w[1].1));
+    // only ever forward; the end comes once more when the reading itself got there
+    assert!(seen[unpack..].windows(2).all(|w| w[0].1 <= w[1].1));
     assert!(
         seen.len() - unpack > 10,
         "the unpacking is followed, not only its end: {:?}",

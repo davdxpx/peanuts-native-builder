@@ -367,11 +367,14 @@ fn unzip(path: &Path, dir: &Path, progress: &mut dyn FnMut(u64, u64) -> bool) ->
         read: 0,
         len,
         shown: 0,
-        progress,
+        progress: &mut *progress,
     };
     zip::ZipArchive::new(read)
         .and_then(|mut z| z.extract(dir))
-        .map_err(|e| refused(e.to_string()))
+        .map_err(|e| refused(e.to_string()))?;
+    // a few bytes are never read (headers the archive's table already gave), so the end is said here
+    progress(len, len);
+    Ok(())
 }
 
 /// Writes a file whole or not at all.
