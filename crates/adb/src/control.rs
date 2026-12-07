@@ -64,7 +64,8 @@ pub fn game_in_front(adb: &Adb, serial: &str) -> Result<bool> {
     Ok(r.out.contains("dev.nxnative.android") && r.out.contains("GameActivity"))
 }
 
-fn status_path(package: &str) -> String {
+/// The app's ctl/status.json, quoted for the shell.
+pub fn status_path(package: &str) -> String {
     words::quote(&format!("{}/ctl/status.json", app_dir(package)))
 }
 

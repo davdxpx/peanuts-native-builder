@@ -230,8 +230,11 @@ pub fn plan(devices: &[PlanDevice], records: &[Map<String, Value>]) -> Plan {
                 None => {
                     line.ticked = false;
                     line.can = false;
-                    line.why =
-                        "The PC has no files of this game. Build it once on the Build page".into();
+                    line.why = if state == "update_pc" && best(records, &tid, None).is_some() {
+                        "The PC has no newer version than the device's".into()
+                    } else {
+                        "The PC has no files of this game. Build it once on the Build page".into()
+                    };
                 }
                 Some(r) => {
                     line.build = s(r, "state") != "ready";
