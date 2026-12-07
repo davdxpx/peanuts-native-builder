@@ -5,7 +5,7 @@
 
 use build::builder::KitSource;
 use build::game::Packer;
-use kits::{Error, Kits, PackerKit};
+use kits::{Error, Kits, PackerKit, Stage};
 use std::path::{Path, PathBuf};
 
 /// Where the kits come from: the builder release's floor and the folders `kits` keeps them in.
@@ -149,12 +149,16 @@ impl KitSource for KitsPrep {
         };
         let root = self
             .packers
-            .ensure(&follow.kit, &follow.url, &mut |done, total| {
-                progress("packer", done, total);
+            .ensure(&follow.kit, &follow.url, &mut |stage, done, total| {
+                let step = match stage {
+                    Stage::Download => "packer",
+                    Stage::Unpack => "unpack",
+                };
+                progress(step, done, total);
                 !stop()
             })
             .map_err(|e| kit_words(&e))?;
-        progress("packer", 1, 1);
+        progress("unpack", 1, 1);
         let app = if follow.kit.peanuts.is_empty() {
             self.peanuts.clone()
         } else {
@@ -274,7 +278,7 @@ mod tests {
         std::fs::create_dir_all(t.0.join("packer").join("abcdef0123")).unwrap();
         let root = p
             .packers
-            .ensure(&follow.kit, &follow.url, &mut |_, _| true)
+            .ensure(&follow.kit, &follow.url, &mut |_, _, _| true)
             .unwrap();
         assert_eq!(root, t.0.join("packer").join("abcdef0123"));
         let (packer, _, _) = p.missing(&["0100000000010000".into()]).unwrap();

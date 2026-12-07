@@ -153,10 +153,10 @@ fn parse_progress_lines() {
 #[test]
 fn overall_progress_only_goes_up() {
     let steps = build_steps(true, false, true);
-    // the packer's own steps; a build with kits puts their two steps in front (builder.rs)
+    // the packer's own steps; a build with kits puts theirs in front (builder.rs)
     assert_eq!(steps, ["import", "code", "find", "make", "finish", "copy"]);
     let mut with_kits = steps.clone();
-    with_kits.splice(0..0, ["packer", "kit"]);
+    with_kits.splice(0..0, KIT_STEPS);
     assert_eq!(with_kits, STEPS.iter().map(|s| s.0).collect::<Vec<_>>());
     let seen: Vec<f64> = with_kits
         .iter()
@@ -633,4 +633,22 @@ fn the_command_line_is_quoted_as_windows_reads_it() {
         r#"python "C:\a b\x.py" "say \"hi\"" """#
     );
     assert_eq!(thousands(1234567), "1,234,567");
+}
+
+#[test]
+fn a_tool_never_starts_in_a_folder_that_is_not_there() {
+    let t = Temp::new();
+    let gone = t.0.join("packer").join("upstream");
+    let cmd = [s(&python()), "-c".into(), "print(1)".into()];
+    let job = Job::start(&cmd, &gone, &BTreeMap::new());
+    assert_eq!(
+        job.events.iter().collect::<Vec<_>>(),
+        [
+            JobEvent::Line(format!(
+                "[ERROR] the folder it runs in is missing: {}",
+                gone.display()
+            )),
+            JobEvent::Done(-1)
+        ]
+    );
 }

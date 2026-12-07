@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -312,6 +312,68 @@ pub fn download(
         )));
     }
     fs::rename(&part, dest)?;
+    Ok(())
+}
+
+/// What [`Packer::ensure`] says how far it is with: both count bytes of the kit's zip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Downloaded so far.
+    Download,
+    /// Read so far while unpacking: the files come out as their bytes are read.
+    Unpack,
+}
+
+/// A file read through by the unzipping, saying how far: `progress(read, length)` at each new thousandth; false stops it.
+struct Counted<'a> {
+    file: File,
+    read: u64,
+    len: u64,
+    shown: u64,
+    progress: &'a mut dyn FnMut(u64, u64) -> bool,
+}
+
+impl Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        // the bytes read, not the place: the archive's table at its end is read first
+        self.read = (self.read + n as u64).min(self.len);
+        let now = self.read * 1000 / self.len.max(1);
+        if now > self.shown {
+            self.shown = now;
+            if !(self.progress)(self.read, self.len) {
+                return Err(io::Error::other("stopped"));
+            }
+        }
+        Ok(n)
+    }
+}
+
+impl Seek for Counted<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+/// Unpacks the zip at `path` into `dir`; `progress(read, length)` follows the zip's bytes, false stops it.
+fn unzip(path: &Path, dir: &Path, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<(), Error> {
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if !progress(0, len) {
+        return Err(Error::Network("stopped".into()));
+    }
+    let read = Counted {
+        file,
+        read: 0,
+        len,
+        shown: 0,
+        progress: &mut *progress,
+    };
+    zip::ZipArchive::new(read)
+        .and_then(|mut z| z.extract(dir))
+        .map_err(|e| refused(e.to_string()))?;
+    // a few bytes are never read (headers the archive's table already gave), so the end is said here
+    progress(len, len);
     Ok(())
 }
 
@@ -941,11 +1003,12 @@ impl Packer {
     }
 
     /// The packer kit, unpacked: the one on this PC, else downloaded from `url` (with the user's yes), checked and unpacked.
+    /// `progress(stage, done, total)` follows the download, then the unpacking; false stops either.
     pub fn ensure(
         &self,
         kit: &PackerKit,
         url: &str,
-        progress: &mut dyn FnMut(u64, u64) -> bool,
+        progress: &mut dyn FnMut(Stage, u64, u64) -> bool,
     ) -> Result<PathBuf, Error> {
         let dest = self.folder(kit)?;
         if dest.is_dir() {
@@ -953,18 +1016,18 @@ impl Packer {
         }
         consent(&self.settings)?;
         let zip_path = self.dir.join(&kit.name);
-        download(url, &zip_path, kit.size, &kit.sha256, progress)?;
+        download(url, &zip_path, kit.size, &kit.sha256, &mut |done, total| {
+            progress(Stage::Download, done, total)
+        })?;
         let new = dest.with_extension("new");
         let _ = fs::remove_dir_all(&new);
-        let unpacked = File::open(&zip_path)
-            .map_err(Error::from)
-            .and_then(|f| {
-                zip::ZipArchive::new(f).map_err(|e| refused(format!("{}: {e}", kit.name)))
-            })
-            .and_then(|mut z| {
-                z.extract(&new)
-                    .map_err(|e| refused(format!("{}: {e}", kit.name)))
-            });
+        let unpacked = unzip(&zip_path, &new, &mut |done, total| {
+            progress(Stage::Unpack, done, total)
+        })
+        .map_err(|e| match e {
+            Error::Refused(m) => refused(format!("{}: {m}", kit.name)),
+            e => e,
+        });
         let _ = fs::remove_file(&zip_path);
         if let Err(e) = unpacked {
             let _ = fs::remove_dir_all(&new);
