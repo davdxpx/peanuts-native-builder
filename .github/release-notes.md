@@ -6,11 +6,16 @@
 
 ### The builder on Linux
 
-- **One AppImage.** `PeanutsBuilder-Linux-x86_64-{builder}.AppImage` runs on a Linux PC with nothing to install and no root: the same window, devices, save backups, tasks, kits and updates as on Windows.
-- **No compiler needed.** Its packer kit is made for Linux. It brings the importer and the parts Peanuts Native's own Linux builder would compile, so the PC needs no gcc, Python or .NET of its own. It is fetched once, like the Windows one, after you allowed it.
+- **One AppImage.** `PeanutsBuilder-Linux-x86_64-{builder}.AppImage`, a 51 MB download, runs on a Linux PC with nothing to install and no root: the same window, devices, save backups, tasks, kits and updates as on Windows.
+- **No compiler needed.** Its packer kit is made for Linux. It brings the importer and the parts Peanuts Native's own Linux builder would compile, so the PC needs no gcc, Python or .NET of its own. It is fetched once (132 MB), like the Windows one, after you allowed it.
+- **It updates itself where it is.** A new release replaces the AppImage file in place and starts it again. As on Windows, an update and the Linux packer kit list are taken only when signed with the builder's own key.
 - **Your folders, the Linux way.** The data lives in `~/.local/share/PeanutsNativeBuilder`, the settings in `~/.config/PeanutsNativeBuilder`.
 - **Asked once about the app menu.** At the first start the builder asks whether to go into the app menu; **Settings › App** changes the answer.
 - **USB needs Android's udev rules.** Without them a plugged-in device's card says so and names the package to install.
+
+### On Windows
+
+- **Nothing changes.** The builder works as in 1.3.1, and the update keeps your settings, data and kits.
 
 ## Download
 
