@@ -12,8 +12,9 @@
 //! - status.json › pc_requests, read with cat every [`LOOK_EVERY`] s: each new request becomes tasks for that device (copy, or
 //!   update: build if needed, then copy), and is listed as handled once its tasks run. Nothing is ever deleted for a request.
 //!
-//! Nothing is written while a game runs, nor once the device left: the file goes stale and the app stops showing it. The ctl folder
-//! is the app's own; the PC never makes it (one made by adb lacks the setgid bit and locks adb out of status.json).
+//! Nothing is written while a game runs, while the app ignores PCs (status.json › pc_ignored), nor once the device left: the file
+//! goes stale and the app stops showing it; no request is taken then either. The ctl folder is the app's own; the PC never makes it
+//! (one made by adb lacks the setgid bit and locks adb out of status.json).
 
 use crate::tasks::{self, Plan, PlanDevice};
 use crate::transfers::{self, device_path};
@@ -493,6 +494,8 @@ pub struct Seen {
     pub missing: bool,
     /// A game runs.
     pub game: bool,
+    /// Settings › Library › Ignore PCs is on (status.json › pc_ignored): no pc.json, no request taken.
+    pub ignored: bool,
     pub requests: Vec<Request>,
     /// On the first look: the handled ids of the pc.json there, so a restarted builder does not take a request twice.
     pub handled: Option<Vec<String>>,
@@ -528,6 +531,11 @@ pub fn read(adb: &Adb, transport: &str, package: &str, first: bool) -> Result<Se
         status: status.is_some(),
         missing,
         game,
+        ignored: status
+            .as_ref()
+            .and_then(|st| st.get("pc_ignored"))
+            .and_then(Value::as_bool)
+            == Some(true),
         requests: requests(status.as_ref()),
         handled: None,
         skew: None,
@@ -689,10 +697,10 @@ pub struct Looked {
     pub wrote: bool,
 }
 
-/// On a thread: the look, and pc.json written when it is due and no game runs.
+/// On a thread: the look, and pc.json written when it is due, no game runs and the app does not ignore PCs.
 pub fn cycle(adb: &Adb, data: &Path, pc: &str, job: &Cycle) -> Result<Looked> {
     let seen = read(adb, &job.transport, &job.package, job.first)?;
-    if !(seen.status || seen.missing) || seen.game {
+    if !(seen.status || seen.missing) || seen.game || seen.ignored {
         return Ok(Looked {
             seen,
             kept: None,
