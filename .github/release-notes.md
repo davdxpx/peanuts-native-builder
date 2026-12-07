@@ -2,20 +2,20 @@
 <!-- The text of every release. "What's new" is written fresh for each release; earlier releases keep their own text on GitHub. The workflow fills in the builder version, the Peanuts Native version, the upstream commit, whether the files are signed and the checksums. -->
 **Peanuts Native Builder {builder}** builds Peanuts Native packs on a Windows or Linux PC and looks after the phones and handhelds that play them. It is based on **Peanuts Native {version}**. You bring your own `prod.keys` and your own game files.
 
-## What's new in 1.4
+## What's new in 1.4.1
 
-### The builder on Linux
+### The PC link on the device
 
-- **One AppImage.** `PeanutsBuilder-Linux-x86_64-{builder}.AppImage`, a 51 MB download, runs on a Linux PC with nothing to install and no root: the same window, devices, save backups, tasks, kits and updates as on Windows.
-- **No compiler needed.** Its packer kit is made for Linux. It brings the importer and the parts Peanuts Native's own Linux builder would compile, so the PC needs no gcc, Python or .NET of its own. It is fetched once (132 MB), like the Windows one, after you allowed it.
-- **It updates itself where it is.** A new release replaces the AppImage file in place and starts it again. As on Windows, an update and the Linux packer kit list are taken only when signed with the builder's own key.
-- **Your folders, the Linux way.** The data lives in `~/.local/share/PeanutsNativeBuilder`, the settings in `~/.config/PeanutsNativeBuilder`.
-- **Asked once about the app menu.** At the first start the builder asks whether to go into the app menu; **Settings › App** changes the answer.
-- **USB needs Android's udev rules.** Without them a plugged-in device's card says so and names the package to install.
+With the device plugged in, a Peanuts Native app that has the PC bar and the "On your PC" shelf now sees everything the builder does for it. An app without them works as before.
 
-### On Windows
+- **Progress.** The PC bar shows how far a copy is, and so do the game's card on the shelf and **Get the update from the PC**.
+- **When it is done.** The bar says "1 game updated" for a few seconds, and a copied game leaves the shelf at once.
+- **What failed.** When the PC cannot bring a game, or a copy fails, the bar says why for half a minute.
+- **A request waits for the PC.** A copy asked for on the device starts without the kit question. While the PC still waits for Start or for an answer, the app keeps saying that the PC is getting it ready, and the bar says what the PC waits for.
+- **It reaches more devices.** The builder's note gets into the app's folder where adb could not write before, and also before the app has had its first command. Its time follows the device's clock, so a PC clock that is off does not hide the bar.
+- **Versions players know.** An offer names the version as players know it (1.2.0), or none when the PC has no name for it.
 
-- **Nothing changes.** The builder works as in 1.3.1, and the update keeps your settings, data and kits.
+Since 1.4 the builder also runs on Linux as one AppImage, `PeanutsBuilder-Linux-x86_64-{builder}.AppImage`, with nothing to install, and it updates itself like the Windows builder.
 
 ## Download
 
@@ -39,7 +39,7 @@ Windows 10 or 11, 64-bit, or Linux on 64-bit x86 with glibc 2.35 or newer (Ubunt
 2. Check what it says about the game, then **Build**. The builder asks once before it fetches the kits.
 3. Copy the pack to your device, or export it. Later, find it again in **Library**.
 
-What came before 1.4 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
+What came before 1.4.1 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
 
 Built from [igawa6/peanuts-native@{sha}](https://github.com/igawa6/peanuts-native/commit/{sha}), the Peanuts Native {version} release.
 
