@@ -20,13 +20,13 @@ CI writes the result into the bundle's own `VERSION` (`dist/PeanutsBuilder/VERSI
 
 ## When CI builds, and how a release is published
 
-CI never publishes. Every build uploads the artifact `release-<version>`, which holds the zip, Setup.exe, the packer kit `packer-<upstream commit>.zip`, `release.json`, the filled-in `release-notes.md` and `release-meta.json` (tag, title, commit). A release is published from the owner's account with `python .github/scripts/publish_release.py <run id>`. The script checks that the run succeeded, that every file matches its SHA-256 (and the packer kit its size) in `release.json`, that the commit is the run's, that the tag is new and that `packers.json` is signed. It then signs `release.json` with the builder's update key, which lives only on the owner's PC ([signing.md](signing.md)), and runs `gh release create` with `release.json.sig` among the files. `--dry-run` checks, signs and shows the command.
+CI never publishes. Every build uploads the artifact `release-<version>`, which holds the zip, Setup.exe, the packer kit `packer-<upstream commit>.zip`, from 1.4 on the Linux AppImage and its packer kit `packer-<upstream commit>-linux-x86_64.zip` ([../plan/linux.md](../plan/linux.md)), `release.json`, the filled-in `release-notes.md` and `release-meta.json` (tag, title, commit). A release is published from the owner's account with `python .github/scripts/publish_release.py <run id>`. The script checks that the run succeeded, that every file matches its SHA-256 (and the packer kit its size) in `release.json`, that the commit is the run's, that the tag is new and that each packers list (`packers.json`, `packers-linux-x86_64.json`) is signed. It then signs `release.json` with the builder's update key, which lives only on the owner's PC ([signing.md](signing.md)), and runs `gh release create` with `release.json.sig` among the files. `--dry-run` checks, signs and shows the command.
 
 | Event | Builds and tests | Release files |
 |---|---|---|
 | Pull request | yes | kept 7 days |
 | Push to `main` | yes | kept 7 days |
-| Run by hand (`workflow_dispatch`, input `release`, default off) | yes | kept 30 days with `release` on, and the run's summary names the publish command |
+| Run by hand (`workflow_dispatch`, input `release`, default off; input `windows_only`, default off, makes them without the Linux files when the Linux build fails) | yes | kept 30 days with `release` on, and the run's summary names the publish command |
 | Nightly | only when Peanuts Native's latest release is a different version than the one the latest builder release is based on | kept 30 days, summary as above |
 
 The nightly run reads the base of the latest builder release from its `release.json` (below).
@@ -34,7 +34,7 @@ The nightly run reads the base of the latest builder release from its `release.j
 ## What a release carries
 
 - Title: `Peanuts Native Builder <builder>`. The Peanuts Native version it is based on is the text's first line.
-- Files: `PeanutsBuilder-Setup-<builder>.exe`, `PeanutsBuilder-Windows-Portable-<builder>.zip` (up to 1.2.1 without the version), from 1.3 on the packer kit `packer-<upstream commit>.zip` ([../plan/rust.md](../plan/rust.md)), and a small `release.json`:
+- Files: `PeanutsBuilder-Setup-<builder>.exe`, `PeanutsBuilder-Windows-Portable-<builder>.zip` (up to 1.2.1 without the version), from 1.3 on the packer kit `packer-<upstream commit>.zip` ([../plan/rust.md](../plan/rust.md)), from 1.4 on `PeanutsBuilder-Linux-x86_64-<builder>.AppImage` and `packer-<upstream commit>-linux-x86_64.zip` ([../plan/linux.md](../plan/linux.md)), and a small `release.json`:
 
 ```json
 {
@@ -54,13 +54,17 @@ The nightly run reads the base of the latest builder release from its `release.j
     "name": "PeanutsNative-0.1.12.apk",
     "tag": "v0.1.12-1",
     "sha256": "<sha256, lower-case hex>"
+  },
+  "linux": {
+    "files": { "PeanutsBuilder-Linux-x86_64-<builder>.AppImage": "<sha256, lower-case hex>" },
+    "packer": { "name": "packer-abd711af-linux-x86_64.zip", "sha256": "<sha256, lower-case hex>", "size": 162178847 }
   }
 }
 ```
 
   `peanuts_apk` is the app of that Peanuts Native release in `igawa6/peanuts-native` (its tag and file name). Setup installs it on a device after checking it against this SHA-256 ([../plan/setup.md](../plan/setup.md)). A Peanuts Native release without that APK gives a `release.json` without the entry.
 
-  `files` names only the setup and the zip; the packer kit has its own entry `packer`, which the builder reads before the first build and 1.2's self-update leaves alone.
+  `files` names only the setup and the zip; the packer kit has its own entry `packer`, which the builder reads before the first build and 1.2's self-update leaves alone. `linux` holds the Linux builder's files: only the Linux builder reads it, and the Windows builders (1.2's Python one too) leave it alone.
 
   Self-update reads this file from `https://github.com/davdxpx/peanuts-native-builder/releases/latest/download/release.json`; keep its shape. From the first release after 1.3.0, `release.json.sig` beside it signs its exact bytes ([signing.md](signing.md)).
 - The text from `.github/release-notes.md`, with a new `{builder}` placeholder next to `{version}` (the Peanuts Native version), `{sha}`, `{signing}` (whether the files carry a code signature, and whose) and `{sums}`. The text says the builder version and the base in its first line.

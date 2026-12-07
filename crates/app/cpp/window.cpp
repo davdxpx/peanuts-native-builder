@@ -45,6 +45,9 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <shobjidl.h>
+#else
+#include <QtCore/QProcess>
+#include <QtGui/QFontDatabase>
 #endif
 
 namespace {
@@ -275,9 +278,20 @@ bool open(Window& w)
 void makeApp(QGuiApplication& app)
 {
     QGuiApplication::setApplicationDisplayName(QStringLiteral("Peanuts Native Builder"));
+#ifdef _WIN32
     QFont::insertSubstitution(QStringLiteral("Segoe UI Variable Display"), QStringLiteral("Segoe UI"));  // Windows 10
     QFont::insertSubstitution(QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI"));
     QFont::insertSubstitution(QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas"));
+#else
+    // Segoe UI and Cascadia Mono are Windows fonts: the desktop's own sans-serif and monospace fonts stand in (docs/plan/linux.md)
+    const QString sans = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
+    const QString mono = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    QFont::insertSubstitution(QStringLiteral("Segoe UI Variable Display"), sans);
+    QFont::insertSubstitution(QStringLiteral("Segoe UI Variable Text"), sans);
+    QFont::insertSubstitution(QStringLiteral("Cascadia Mono"), mono);
+    // the menu entry's name: Wayland desktops find the window's icon by it
+    QGuiApplication::setDesktopFileName(QStringLiteral("io.github.davdxpx.PeanutsNativeBuilder"));
+#endif
     QIcon icon;
     for (int side : { 16, 20, 24, 32, 40, 48, 64, 256 }) {
         const QString art = side <= 24 ? QStringLiteral("icon-small") : QStringLiteral("icon");  // the badge is not readable below 32
@@ -307,7 +321,10 @@ bool system_animations()
     SystemParametersInfoW(0x1042, 0, &on, 0);  // SPI_GETCLIENTAREAANIMATION
     return on != FALSE;
 #else
-    return true;
+    // GNOME's enable-animations where the desktop keeps it; elsewhere the peanuts move
+    QProcess gsettings;
+    gsettings.start(QStringLiteral("gsettings"), { QStringLiteral("get"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("enable-animations") });
+    return !(gsettings.waitForFinished(1000) && gsettings.readAllStandardOutput().trimmed() == "false");
 #endif
 }
 

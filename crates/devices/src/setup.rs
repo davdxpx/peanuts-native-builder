@@ -137,8 +137,9 @@ pub fn fetch_entry(builder: &str, get: Get<'_>, keys: &[Key]) -> Result<ApkEntry
         if !signature::check(keys, &raw, &sig) {
             return Err(setup(NOT_OURS));
         }
+        // read as the Windows builder reads it: every release carries the Windows files, a Linux builder's too
         if let Some(want) = version
-            && base::update::parse_release(&raw).is_none_or(|r| r.builder != want)
+            && base::update::parse_release_for(&raw, false).is_none_or(|r| r.builder != want)
         {
             return Err(setup(OTHER_RELEASE));
         }

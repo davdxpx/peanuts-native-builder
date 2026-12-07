@@ -1,0 +1,11 @@
+# Developed by @davdxpx
+# The entry the AppImage carries (docs/plan/linux.md); the menu entry the builder writes is this one with the AppImage's path.
+[Desktop Entry]
+Type=Application
+Name=Peanuts Native Builder
+Comment=Builds Peanuts Native packs and looks after the devices that play them
+Exec=PeanutsBuilder
+Icon=io.github.davdxpx.PeanutsNativeBuilder
+Terminal=false
+Categories=Game;
+StartupWMClass=PeanutsBuilder

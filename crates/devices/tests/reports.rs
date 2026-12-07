@@ -364,6 +364,7 @@ fn the_report_hides_the_users_folders_and_the_serial() {
             format!("[nxlaunch] save: {}/saves/{TID}", app()),
             format!("ro.serialno={} adb {SERIAL}", SERIAL.to_uppercase()),
             "keys from C:\\Users\\Someone\\Downloads\\prod.keys".into(),
+            "linux keys from /home/pealinux/.switch/prod.keys".into(),
             "a card at /storage/1A2B-3C4D/Switch/Game.nsp".into(),
         ]),
         true,
@@ -386,6 +387,7 @@ fn the_report_hides_the_users_folders_and_the_serial() {
             "My Games",
             "Some Game",
             "Someone",
+            "pealinux",
             "1A2B-3C4D",
             SERIAL,
             &SERIAL.to_uppercase(),
@@ -526,4 +528,24 @@ fn the_live_log_follows_logcat() {
     stop.store(true, Ordering::SeqCst);
     done.store(true, Ordering::SeqCst);
     follower.join().unwrap();
+}
+
+#[test]
+fn a_windows_folder_called_home_keeps_its_names() {
+    let text = reports::private(
+        "game D:/Games/home/Zelda/game.nsp, also D:\\Games\\home\\Mario\\game.nsp\n\
+         keys /home/peauser/.switch/prod.keys\n\
+         /home/qname/at/the/start and \"/home/rname/quoted\"",
+        &[],
+        "",
+    );
+    assert!(text.contains("D:/Games/home/Zelda/game.nsp"), "{text}");
+    assert!(text.contains(r"D:\Games\home\Mario\game.nsp"), "{text}");
+    for name in ["peauser", "qname", "rname"] {
+        assert!(!text.contains(name), "{name} in {text}");
+    }
+    assert!(
+        text.contains("keys <your folder>/.switch/prod.keys"),
+        "{text}"
+    );
 }

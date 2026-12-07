@@ -2,14 +2,14 @@
 <h1 align="center">Peanuts Native Builder</h1>
 
 <p align="center">
-  Builds <a href="https://github.com/igawa6/peanuts-native">Peanuts Native</a> packs on a Windows PC and looks after the Android devices that play them.
+  Builds <a href="https://github.com/igawa6/peanuts-native">Peanuts Native</a> packs on a Windows or Linux PC and looks after the Android devices that play them.
 </p>
 
 <p align="center">
   <a href="https://github.com/davdxpx/peanuts-native-builder/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/davdxpx/peanuts-native-builder?label=release&color=brightgreen"></a>
   <a href="https://github.com/davdxpx/peanuts-native-builder/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/davdxpx/peanuts-native-builder/total"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/github/license/davdxpx/peanuts-native-builder?color=blue"></a>
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D6">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64%20%7C%20Linux%20x86__64-0078D6">
 </p>
 
 <p align="center">
@@ -22,17 +22,22 @@ every device that should have it, keeps their saves backed up and tells you when
 ## Download
 
 Get the newest version from the **[latest release](https://github.com/davdxpx/peanuts-native-builder/releases/latest)**.
-It has two files; take one:
+Take the file for your PC:
 
 | File | Take it if |
 |---|---|
-| **Setup** (`.exe`) | You want it installed. It installs for your user only, no admin rights needed, with a Start menu entry and a desktop icon, and keeps itself up to date. |
-| **Portable** (`.zip`) | You want nothing installed. Unpack it into a folder anywhere, also on a USB stick, and start `PeanutsBuilder.exe`. It updates itself in that folder. |
+| **Setup** (`.exe`) | You want it installed on Windows. It installs for your user only, no admin rights needed, with a Start menu entry and a desktop icon, and keeps itself up to date. |
+| **Portable** (`.zip`) | You want nothing installed on Windows. Unpack it into a folder anywhere, also on a USB stick, and start `PeanutsBuilder.exe`. It updates itself in that folder. |
+| **AppImage** (`.AppImage`) | You use Linux. Make the file executable (its Properties, or `chmod +x`) and start it: nothing to install, no root. It updates itself where it is, and asks once whether to go into the app menu. |
 
-- **Windows 10 or 11, 64-bit.** The download is small: the builder, its window and adb. Before the first build it
+- **Windows 10 or 11, 64-bit, or Linux on 64-bit x86** with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and
+  newer), X11 or Wayland. The download is small: the builder, its window and adb. Before the first build it
   asks to fetch the packer kit (the packer, the shader translator, Python and .NET) once, and each game's build kit
   when you build that game. **Settings › Kits** shows them and removes the ones you no longer need.
 - **The files are not signed.** If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.
+- **USB on Linux** needs the udev rules for Android: `android-sdk-platform-tools-common` on Debian and Ubuntu,
+  `android-udev` on Arch. Without them the device's card says so. On Linux the builder keeps its data in
+  `~/.local/share/PeanutsNativeBuilder` and its settings in `~/.config/PeanutsNativeBuilder`.
 - **Bring your own `prod.keys` and game dumps.** The builder contains no keys, firmware or game files and never
   downloads any. It only builds games you dumped from your own console.
 
@@ -117,10 +122,12 @@ at the repository root, one crate per job in `crates/`:
 | `crates/app` | The program: it drives the window in `gui/qml` through cxx-qt. |
 | `gui/qml/` | What the window draws. `Look.qml` has the colours, type and motion. |
 | `tests/` | The tests of the release scripts in `.github/scripts`. |
+| `installer/` | The Windows setup (Inno Setup) and the Linux AppImage's menu entry. |
 
-With Rust stable ([rustup](https://rustup.rs)) and Qt 6 (with `qmake` on the PATH) installed:
+With Rust stable ([rustup](https://rustup.rs)) and Qt 6 (with `qmake` on the PATH) installed, on Windows or Linux (there
+also `libgl1-mesa-dev`, `libxkbcommon-dev` and `libfontconfig1-dev` on Debian and Ubuntu):
 
-```bat
+```sh
 cargo build
 cargo test
 cargo fmt --all --check

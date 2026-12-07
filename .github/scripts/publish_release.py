@@ -5,11 +5,12 @@
     python .github/scripts/publish_release.py <run id> --dry-run # check and sign, show what would be published
 
 The run must have succeeded and carry the artifact release-<version> (zip, Setup.exe, release.json, release-notes.md,
-release-meta.json, and the packer kit packer-<upstream commit>.zip when release.json names one). Every file is checked
-against release.json's SHA-256 before anything is published, the tag must not exist yet, the release points at the
-commit the run built, and packers.json on the packer release must be signed (a signed builder refuses an unsigned one).
-release.json is then signed with the builder's update key (docs/specs/signing.md) and published with release.json.sig.
-Needs the GitHub CLI (gh), signed in, and openssl.
+release-meta.json, the packer kit packer-<upstream commit>.zip when release.json names one, and from 1.4 on the Linux AppImage
+and its packer kit, which release.json names under `linux`). Every file is checked against release.json's SHA-256 before
+anything is published, the tag must not exist yet, the release points at the commit the run built, and each packers listing
+on the packer release (packers.json, packers-linux-x86_64.json) must be signed (a signed builder refuses an unsigned one).
+release.json is then signed with the builder's update key (docs/specs/signing.md) and published with release.json.sig; the
+signature covers the Linux files too. Needs the GitHub CLI (gh), signed in, and openssl.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import packer_kit  # noqa: E402
 import publish_packer  # noqa: E402
 import signing  # noqa: E402
 from signing import Refused  # noqa: E402
@@ -31,11 +33,26 @@ def files(version: str) -> tuple[str, str]:
     return f"PeanutsBuilder-Windows-Portable-{version}.zip", f"PeanutsBuilder-Setup-{version}.exe"
 
 
+def linux_files(info: dict) -> tuple[str, str]:
+    """The Linux AppImage and its packer kit (docs/plan/linux.md), as release.json's `linux` must name them."""
+    return f"PeanutsBuilder-Linux-x86_64-{info.get('builder')}.AppImage", f"packer-{info.get('upstream')}-linux-x86_64.zip"
+
+
 def gh(*args: str, capture: bool = True) -> str:
     r = subprocess.run(["gh", *args], capture_output=capture, text=True, encoding="utf-8")
     if r.returncode != 0:
         raise Refused(f"gh {' '.join(args[:3])} failed: {(r.stderr or r.stdout or '').strip()}")
     return r.stdout if capture else ""
+
+
+def check_kit(folder: Path, kit, name: str, where: str) -> None:
+    """A packer kit release.json names: its name, and its size and SHA-256 against the file."""
+    if not isinstance(kit, dict) or kit.get("name") != name:
+        raise Refused(f"release.json's {where} is not {name}")
+    if not (folder / name).is_file():
+        raise Refused(f"{name} is not in the artifact")
+    if (folder / name).stat().st_size != kit.get("size") or sha256(folder / name) != kit.get("sha256"):
+        raise Refused(f"{name} does not match its size and SHA-256 in release.json")
 
 
 def sha256(path: Path) -> str:
@@ -62,13 +79,17 @@ def check_files(folder: Path) -> tuple[dict, dict]:
             raise Refused(f"{name} does not match its SHA-256 in release.json")
     packer = info.get("packer")
     if packer is not None:
-        name = f"packer-{info.get('upstream')}.zip"
-        if not isinstance(packer, dict) or packer.get("name") != name:
-            raise Refused(f"release.json's packer is not {name}")
-        if not (folder / name).is_file():
-            raise Refused(f"{name} is not in the artifact")
-        if (folder / name).stat().st_size != packer.get("size") or sha256(folder / name) != packer.get("sha256"):
-            raise Refused(f"{name} does not match its size and SHA-256 in release.json")
+        check_kit(folder, packer, f"packer-{info.get('upstream')}.zip", "packer")
+    linux = info.get("linux")
+    if linux is not None:
+        image, kit = linux_files(info)
+        if not isinstance(linux, dict) or set((linux.get("files") or {})) != {image}:
+            raise Refused(f"release.json's linux files are not {image} alone")
+        if not (folder / image).is_file():
+            raise Refused(f"{image} is not in the artifact")
+        if sha256(folder / image) != linux["files"][image]:
+            raise Refused(f"{image} does not match its SHA-256 in release.json")
+        check_kit(folder, linux.get("packer"), kit, "linux packer")
     if not (folder / "release-notes.md").is_file() or "{" in (folder / "release-notes.md").read_text(encoding="utf-8-sig").split("```")[0]:
         raise Refused("release-notes.md is missing or still has a {placeholder}")
     return meta, info
@@ -84,7 +105,8 @@ def sign_release(folder: Path, key: Path) -> Path:
 def create_command(folder: Path, meta: dict, info: dict) -> list[str]:
     """gh's command: it uploads every file to a draft and publishes the release only then, so release.json never stands
     without its signature."""
-    names = (*files(info["builder"]), *([info["packer"]["name"]] if info.get("packer") else []), "release.json", "release.json.sig")
+    names = (*files(info["builder"]), *([info["packer"]["name"]] if info.get("packer") else []),
+             *(linux_files(info) if info.get("linux") else ()), "release.json", "release.json.sig")
     return ["release", "create", meta["tag"], "--target", meta["commit"], "--title", meta["title"],
             "--notes-file", str(folder / "release-notes.md"), *(str(folder / n) for n in names)]
 
@@ -114,9 +136,12 @@ def main(argv: list[str] | None = None) -> int:
             tags = gh("release", "list", "--limit", "1000", "--json", "tagName", "--jq", ".[].tagName").split()
             if meta["tag"] in tags:
                 raise Refused(f"{meta['tag']} is released already")
-            (folder / "published").mkdir()
-            listing, list_sig, _ = publish_packer.published_list(repo, folder / "published")
-            list_key = publish_packer.check_signed(listing, list_sig)
+            # each system's list of packer kits: a signed builder refuses an unsigned one
+            list_keys = {}
+            for listing_name in packer_kit.LISTS:
+                (folder / "published" / listing_name).mkdir(parents=True)
+                listing, list_sig, _ = publish_packer.published_list(repo, folder / "published" / listing_name, listing_name)
+                list_keys[listing_name] = publish_packer.check_signed(listing, list_sig, name=listing_name)
             pub = sign_release(folder, key)
             latest = signing.latest_release(repo)
             installed = signing.require_installed((folder / "release.json").read_bytes(), (folder / "release.json.sig").read_bytes(),
@@ -126,7 +151,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  release.json signed, checks out with keys/{pub.name}")
             for line in installed:
                 print(f"  {line}")
-            print(f"  packers.json on the packer release: {f'signed (keys/{list_key.name})' if list_key else 'none published yet'}")
+            for listing_name, list_key in list_keys.items():
+                print(f"  {listing_name} on the packer release: {f'signed (keys/{list_key.name})' if list_key else 'none published yet'}")
             if a.dry_run:
                 print("dry run, would run: gh " + " ".join(cmd))
                 return 0

@@ -429,6 +429,32 @@ fn tool_env_isolates_dotnet_and_unbuffers() {
 }
 
 #[test]
+fn tool_env_finds_the_linux_kits_dotnet() {
+    // the Linux packer kit: env/bin/python3, .NET in env/lib/dotnet (docs/plan/linux.md)
+    let t = Temp::new();
+    let dotnet = t.0.join("env").join("lib").join("dotnet");
+    std::fs::create_dir_all(&dotnet).unwrap();
+    let py = put(&t.0.join("env").join("bin").join("python3"), b"");
+    let env = tool_env(
+        &Packer {
+            python: py,
+            repo: t.0.join("upstream"),
+            ..Packer::default()
+        },
+        None,
+        [("PATH".to_string(), "/usr/bin".to_string())],
+    );
+    assert_eq!(env["DOTNET_ROOT"], s(&dotnet));
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    assert!(env["PATH"].split(sep).any(|p| p == s(&dotnet)));
+    assert!(
+        env["PATH"]
+            .split(sep)
+            .any(|p| p == s(&t.0.join("env").join("bin")))
+    );
+}
+
+#[test]
 fn tool_env_ignores_latest_placeholder_sha() {
     let t = Temp::new();
     put(

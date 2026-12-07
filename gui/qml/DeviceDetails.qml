@@ -9,7 +9,7 @@ Column {
     property bool back: false   // its own view at the smallest size: a way back to the list
     readonly property var c: card || ({})
     readonly property var hub: backend.hub
-    readonly property bool trouble: ["unauthorized", "offline", "broken", "noapp", "lostapp", "oldapp", "game"].indexOf(c.state) >= 0
+    readonly property bool trouble: ["unauthorized", "noperm", "offline", "broken", "noapp", "lostapp", "oldapp", "game"].indexOf(c.state) >= 0
 
     signal backWanted()
     signal renameWanted()
@@ -48,6 +48,7 @@ Column {
                   : details.c.state === "lostapp" ? "Choose the app the PC looks after in App below. Nothing goes to another app before you choose."
                   : details.c.state === "game" ? "The PC only looks while a game runs. It sends nothing to the device."
                   : details.c.state === "unauthorized" ? "The device asks whether to allow this PC. Tick Always allow from this computer."
+                  : details.c.state === "noperm" ? "Linux lets adb open a USB device only with a udev rule. Your distribution has them: android-sdk-platform-tools-common on Debian and Ubuntu, android-udev on Arch."
                   : ""
         }
     }
