@@ -261,7 +261,7 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
     let peanuts = Some(peanuts)
         .filter(|v| !v.is_empty())
         .or_else(|| {
-            std::fs::read_to_string(repo.join("peanuts").join("VERSION"))
+            std::fs::read_to_string(base::upstream_file(&repo, "VERSION", "peanuts/VERSION"))
                 .ok()
                 .map(|v| v.trim().to_string())
         })
@@ -1572,7 +1572,7 @@ fn followed_app() -> Option<String> {
 /// is no fault; a copy without release.json (run from source) is missing its packer.
 fn missing_packer(kit_size: Option<u64>) -> Value {
     let Some(size) = kit_size else {
-        return serde_json::json!({ "name": "Packer", "ok": false, "detail": "scripts/bananative_env.py is missing" });
+        return serde_json::json!({ "name": "Packer", "ok": false, "detail": "scripts/packer_env.py is missing" });
     };
     let detail = format!(
         "Not on this PC yet. It is fetched before the first build ({})",
@@ -2884,7 +2884,11 @@ impl qobject::Backend {
                     "No adb server answers. The builder starts its own when it looks for devices".to_string()
                 } }),
             ];
-            let script = packer.repo.join("scripts").join("bananative_env.py");
+            let script = base::upstream_file(
+                &packer.repo,
+                "scripts/packer_env.py",
+                "scripts/bananative_env.py",
+            );
             if !script.is_file() {
                 rows.push(missing_packer(kit_size));
             } else {

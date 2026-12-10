@@ -1,5 +1,5 @@
 // Developed by @davdxpx
-//! The Peanuts Native app's control interface over adb (peanuts/docs/CONTROL.md upstream): its status.json and its commands.
+//! The Peanuts Native app's control interface over adb (peanuts-docs/development/CONTROL.md upstream): its status.json and its commands.
 //!
 //! Commands go as `am start -n <package>/dev.peanuts.ctl.Command -e cmd ... -e id <token>`; the answer is status.json's
 //! last_result with that id and pending false. No command is sent while a game runs on the device: even an activity that draws
