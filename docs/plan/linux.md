@@ -64,8 +64,8 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
 - **The same packer, built for Linux:** `packer-<upstream commit>-linux-x86_64.zip` holds
   - Python 3.14 with the packages of upstream's `android/environment.yml` for linux-64, and .NET 10 in `env/lib/dotnet`, where upstream's builder looks for it;
   - the importer built for Linux, in `tools/`;
-  - `_nxyaz0` and `_nxaes` compiled for the kit's Python, in `upstream/peanuts/.build/pymod`;
-  - the Oodle worker `unoodle` in `upstream/peanuts/.build/ooz`, with its GPL source in `upstream/dm/third_party/ooz`;
+  - `_nxyaz0` and `_nxaes` compiled for the kit's Python, in `upstream/.build/pymod` (`upstream/peanuts/.build/pymod` for a Peanuts Native from before the restructure day of 0.2.1);
+  - the Oodle worker `unoodle` in `upstream/.build/ooz` (`peanuts/.build/ooz` before it), with its GPL source in `upstream/dm/third_party/ooz`;
   - upstream's tools and scripts without `dm/games`, as in the Windows kit.
 
   What the packer never runs stays out: the environment's headers, pip, the terminal database and the shared `libpython`, which the statically linked `python3.14` does not load. The kit's checks run on what remains.

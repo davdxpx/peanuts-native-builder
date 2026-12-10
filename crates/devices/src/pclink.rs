@@ -1,5 +1,5 @@
 // Developed by @davdxpx
-//! The PC link (docs/plan/on-the-device.md, format in docs/plan/app-additions.md and the app's peanuts/docs/CONTROL.md): what the PC
+//! The PC link (docs/plan/on-the-device.md, format in docs/plan/app-additions.md and the app's peanuts-docs/development/CONTROL.md): what the PC
 //! tells the app, and what the app asks of it.
 //!
 //! - ctl/pc.json, written whole while a device is connected and no game runs on it: at least every [`WRITE_EVERY`] s, and at once when

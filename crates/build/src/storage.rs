@@ -5,7 +5,7 @@
 //!   imports    `<name> [<title ID>][v<n>].nup` and its .png icon, in the save folder or beside the game files of a library record
 //!   work       in `<title ID>-work`: android-shaders/pkg, work, ue_shaders, and android-nro, android-nro.key, nro_collect.log
 //!   packs      `<title ID>-work/android-pack`: shown, never deleted here (the library removes packs)
-//!   caches     `<title ID>-work/android-shaders/lib` and the packer's peanuts/.build/pc-translator
+//!   caches     `<title ID>-work/android-shaders/lib` and the packer's .build/pc-translator (peanuts/.build/ before the restructure day)
 //!   leftovers  a stopped import's `<nup>.tmp` and `.<nup>.tmp.unpack`, an icon's `<png>.tmp`, peanuts_cover_* and peanuts_upd_* in
 //!              the temporary folder, peanuts_keep_* beside the packer's dm/gfx/tools
 //!   logs       logs/ in the data folder; saves: saves/ in the data folder, shown, never deleted here
@@ -293,16 +293,12 @@ pub fn scan(places: &Places) -> Scan {
             add("work", &work.join(n), &app, true);
         }
     }
-    add(
-        "translator",
-        &places
-            .builder
-            .join("peanuts")
-            .join(".build")
-            .join("pc-translator"),
-        "",
-        true,
-    );
+    for build in [
+        places.builder.join(".build"),
+        places.builder.join("peanuts").join(".build"),
+    ] {
+        add("translator", &build.join("pc-translator"), "", true); // the layout after the restructure day, and before it
+    }
     let keep: HashSet<String> = places.keep.iter().map(|k| same_file(k)).collect();
     for (folder, prefixes) in [
         (places.temp.clone(), &TEMP_PREFIXES[..]),

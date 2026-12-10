@@ -334,10 +334,11 @@ pub fn oodle_blocks(decode: bool, windows: bool, ooz: &str) -> bool {
 
 impl Packer {
     pub fn script(&self) -> PathBuf {
-        self.repo
-            .join("peanuts")
-            .join("scripts")
-            .join("peanuts_build.py")
+        base::upstream_file(
+            &self.repo,
+            "scripts/peanuts_build.py",
+            "peanuts/scripts/peanuts_build.py",
+        )
     }
 
     /// Why the packer's build script refuses this game on this computer ("" = it builds here), in its own words.
@@ -426,23 +427,26 @@ impl Packer {
             list.sort_by_key(|g| g.name.to_lowercase());
             return list;
         }
-        let names: BTreeMap<String, String> =
-            std::fs::read_to_string(self.repo.join("peanuts").join("games.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .and_then(|v| v.get("games").and_then(Value::as_array).cloned())
-                .map(|games| {
-                    games
-                        .iter()
-                        .filter_map(|g| {
-                            Some((
-                                g.get("title_id")?.as_str()?.to_string(),
-                                g.get("name")?.as_str()?.to_string(),
-                            ))
-                        })
-                        .collect()
+        let names: BTreeMap<String, String> = std::fs::read_to_string(base::upstream_file(
+            &self.repo,
+            "release/games.json",
+            "peanuts/games.json",
+        ))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("games").and_then(Value::as_array).cloned())
+        .map(|games| {
+            games
+                .iter()
+                .filter_map(|g| {
+                    Some((
+                        g.get("title_id")?.as_str()?.to_string(),
+                        g.get("name")?.as_str()?.to_string(),
+                    ))
                 })
-                .unwrap_or_default();
+                .collect()
+        })
+        .unwrap_or_default();
         let name_line = Regex::new(r"(?m)^name\t(.+)$").expect("a pattern");
         let mut games = Vec::new();
         let Ok(dirs) = std::fs::read_dir(self.repo.join("dm").join("games")) else {
@@ -1314,7 +1318,7 @@ pub struct ToolRow {
     pub detail: String,
 }
 
-/// The rows of scripts/bananative_env.py's check.
+/// The rows of the packer environment's check (scripts/packer_env.py; scripts/bananative_env.py before the restructure day).
 pub fn parse_tool_check(text: &str) -> Vec<ToolRow> {
     text.lines()
         .filter_map(|line| RE_TOOL.captures(line))

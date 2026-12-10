@@ -939,3 +939,35 @@ fn counts_and_frees_in_the_sections_rows() {
         ("0 KB".into(), "2 KB".into(), "3 MB".into())
     );
 }
+
+#[test]
+fn the_translator_cache_is_found_in_either_layout() {
+    // peanuts/.build/ before the restructure day of Peanuts Native 0.2.1, .build/ after it
+    for (layout, rel) in [
+        ("old", "peanuts/.build/pc-translator"),
+        ("new", ".build/pc-translator"),
+    ] {
+        let t = Temp::new();
+        let repo = t.0.join("repo");
+        sized(&repo.join(rel).join("abc/ready-1/dmsh_xlate.dll"), 120);
+        let places = Places {
+            data: t.0.join("data"),
+            builder: repo.clone(),
+            temp: t.0.join("temp"),
+            ..Places::default()
+        };
+        let got: Vec<(String, String)> = storage::scan(&places)
+            .lines
+            .into_iter()
+            .map(|l| (l.kind, l.path))
+            .collect();
+        assert_eq!(
+            got,
+            [(
+                "translator".to_string(),
+                s(&rel.split('/').fold(repo.clone(), |p, part| p.join(part)))
+            )],
+            "{layout}"
+        );
+    }
+}
