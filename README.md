@@ -173,6 +173,8 @@ free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - The window is made with [Qt](https://www.qt.io) 6, licensed under the LGPL-3.0, and driven from Rust with
   [CXX-Qt](https://github.com/KDAB/cxx-qt).
 - The icons and the peanut come from [Peanuts Native](https://github.com/igawa6/peanuts-native).
-- The builder is released under the [MIT License](LICENSE), copyright 2026 Alliance-Sky.
+- Copyright (C) 2026 davdxpx. The builder is released under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only).
+  Releases up to 1.4.3 were published under the MIT License. The parts first written by Alliance-Sky keep their MIT
+  notice ([NOTICE](NOTICE)).
 
 Not affiliated with Nintendo.

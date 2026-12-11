@@ -10,7 +10,8 @@ packer-<commit>.zip, which 1.3.0 reads; packers-linux-x86_64.json the Linux kits
 
 Left out: gui/, the window's Qt for Python (PySide6, shiboken6), and the games' tables in upstream/dm/games, which come
 as build kits. Of each game the kit keeps game.tsv and patches.py, as Peanuts Native's own tools.zip does for build
-kits: a kit never brings code, so the packer's patches.py come from here. The files beside the game folders
+kits: a kit never brings code, so the packer's patches.py come from here. It also keeps pc_build.tsv (since Peanuts Native
+0.2.0: what a PC does with the game's Oodle or Unreal shaders), which no build kit carries. The files beside the game folders
 (dm/games/game.py, settings.py and the like) are the packer's own and stay. Python, .NET, the importer and the tools stay.
 """
 from __future__ import annotations
@@ -41,7 +42,7 @@ def wanted(rel: str) -> bool:
     if rel.startswith("upstream/dm/games/"):
         # the packer's own modules beside the game folders (game.py, settings.py, ...), and of each game what no kit brings
         depth = rel.count("/")
-        return depth == 3 or (depth == 4 and rel.rsplit("/", 1)[1] in ("game.tsv", "patches.py"))
+        return depth == 3 or (depth == 4 and rel.rsplit("/", 1)[1] in ("game.tsv", "patches.py", "pc_build.tsv"))
     return True
 
 

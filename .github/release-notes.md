@@ -4,9 +4,20 @@
 
 ## What's new in 1.4.4
 
+### Peanuts Native 0.2.0 "Peanut Butter"
+
+The builder now builds with Peanuts Native 0.2.0 and sets up new devices with its app.
+
+- **Build kits from the 0.2 line.** From 0.2.0 on, each line of Peanuts Native has its own kits release (`kits-0.2` for every 0.2.x). The builder takes the kits of the version it builds with, so new games and kit fixes for 0.2 reach it without a builder release.
+- **Oodle games on the PC.** 0.2.0 keeps what a PC does with a game's Oodle or Unreal shaders beside each game. The builder reads it there, so such games are still built on the PC where they can be, and refused with the reason where they cannot.
+
 ### Ready for Peanuts Native's tidied-up folders
 
 Peanuts Native 0.2.1 gives its files a tidier place: the packer's scripts and its build data move out of the old `peanuts/` folder. The builder now finds them in both places, so it keeps building with the packer of 0.2.0 and with every release after the move. Nothing changes for your games, packs or settings.
+
+### Licence
+
+From 1.4.4 the builder is released under the GNU General Public License v3.0 (GPL-3.0-only), copyright davdxpx. Releases up to 1.4.3 stay under the MIT License.
 
 Since 1.4 the builder also runs on Linux as one AppImage, `PeanutsBuilder-Linux-x86_64-{builder}.AppImage`, with nothing to install, and it updates itself like the Windows builder.
 
