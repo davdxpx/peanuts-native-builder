@@ -42,6 +42,10 @@ PY="$KIT/env/bin/python3"
 test -x "$KIT/env/lib/dotnet/dotnet" || { echo ".NET is not in env/lib/dotnet, where the builder and upstream look" >&2; exit 1; }
 
 echo "=== upstream's files"
+# Both layouts: since the restructure day of Peanuts Native 0.2.1 the packer's scripts are in scripts/ and its build output in .build/;
+# before it they were in peanuts/scripts/ and peanuts/.build/, with the environment check named bananative_env.py
+if [ -f "$UP/scripts/peanuts_build.py" ]; then PB=scripts; BUILD=.build; ENVCHECK=packer_env.py
+else PB=peanuts/scripts; BUILD=peanuts/.build; ENVCHECK=bananative_env.py; fi
 mkdir -p "$KIT/upstream"
 for dir in dm/games dm/gfx/nvn dm/gfx/tools dm/host dm/peanuts/profile dm/peanuts/reuse \
            dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader dm/third_party/ooz dm/tools peanuts/scripts scripts; do
@@ -50,7 +54,8 @@ for dir in dm/games dm/gfx/nvn dm/gfx/tools dm/host dm/peanuts/profile dm/peanut
     cp -R "$UP/$dir" "$KIT/upstream/$dir"
   fi
 done
-for f in dm/ios/tools/ios_metal.py peanuts/VERSION peanuts/games.tsv peanuts/games.json peanuts/release-titles.txt; do
+for f in dm/ios/tools/ios_metal.py VERSION release/games.tsv release/games.json release/release-titles.txt \
+         peanuts/VERSION peanuts/games.tsv peanuts/games.json peanuts/release-titles.txt; do
   if [ -f "$UP/$f" ]; then
     mkdir -p "$KIT/upstream/$(dirname "$f")"
     cp "$UP/$f" "$KIT/upstream/$f"
@@ -60,18 +65,18 @@ printf '{\n  "repo": "igawa6/peanuts-native",\n  "branch": "%s",\n  "sha": "%s"\
 
 # Built after the sources are in place and stored after them in the kit, so upstream's builder finds each newer than its source and
 # uses it as it is: no compiler needed on the PC.
-echo "=== _nxyaz0 and _nxaes for the kit's Python (peanuts/.build/pymod, as upstream's build_pymod makes them)"
+echo "=== _nxyaz0 and _nxaes for the kit's Python ($BUILD/pymod, as upstream's build_pymod makes them)"
 INC=$("$PY" -c "import sysconfig; print(sysconfig.get_paths()['include'])")
 EXT=$("$PY" -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
-PYMOD="$KIT/upstream/peanuts/.build/pymod"
+PYMOD="$KIT/upstream/$BUILD/pymod"
 mkdir -p "$PYMOD"
 for mod in nxyaz0 nxaes; do
   gcc -O2 -Wall -fPIC -shared "-ffile-prefix-map=$UP/dm/peanuts/pack_worker=dm/peanuts/pack_worker" -I "$INC" \
     -o "$PYMOD/_${mod}${EXT}" "$UP/dm/peanuts/pack_worker/${mod}.c"
 done
 
-echo "=== the Oodle worker (peanuts/.build/ooz/unoodle; its GPL source is in upstream/dm/third_party/ooz)"
-sh "$UP/dm/third_party/ooz/build.sh" "$KIT/upstream/peanuts/.build/ooz/unoodle" g++ -static-libstdc++ -static-libgcc
+echo "=== the Oodle worker ($BUILD/ooz/unoodle; its GPL source is in upstream/dm/third_party/ooz)"
+sh "$UP/dm/third_party/ooz/build.sh" "$KIT/upstream/$BUILD/ooz/unoodle" g++ -static-libstdc++ -static-libgcc
 
 echo "=== what the packer never runs leaves the environment (the checks below run without it)"
 # headers (the two modules are built above), pip, the terminal database with its link in lib, and libpython's shared copy when python3.14 carries it
@@ -81,13 +86,13 @@ if ! ldd "$KIT/env/bin/python3.14" | grep -q libpython; then
 fi
 
 echo "=== checks"
-"$PY" "$KIT/upstream/scripts/bananative_env.py"
-"$PY" "$KIT/upstream/peanuts/scripts/prepare_pc_translator.py"
+"$PY" "$KIT/upstream/scripts/$ENVCHECK"
+"$PY" "$KIT/upstream/$PB/prepare_pc_translator.py"
 "$PY" "$KIT/upstream/dm/gfx/tools/dmsh_chain.py"
 "$PY" "$KIT/upstream/dm/gfx/tools/vk_android_build.py" --version
 PYTHONPATH="$PYMOD" "$PY" -c "import _nxyaz0, _nxaes; assert _nxyaz0.decode(b'Yaz0\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\xf0abcd') == b'abcd'; assert len(_nxaes.ecb_decrypt(bytes(16), bytes(16))) == 16; print('ok _nxyaz0 + _nxaes')"
 # upstream's builder takes what the kit brings: no compiler is asked for (CC and CXX that cannot compile)
-CC=/bin/false CXX=/bin/false "$PY" - "$KIT/upstream/peanuts/scripts" <<'EOF'
+CC=/bin/false CXX=/bin/false "$PY" - "$KIT/upstream/$PB" <<'EOF'
 import sys
 sys.path.insert(0, sys.argv[1])
 import peanuts_build as b
@@ -97,7 +102,7 @@ for name, (got, why) in (("unoodle", b.build_unoodle()), ("_nxyaz0", b.build_nxy
 EOF
 set +e
 "$KIT/tools/nximport_cli" > /dev/null 2>&1; IMPORTER=$?
-"$KIT/upstream/peanuts/.build/ooz/unoodle" < /dev/null > /dev/null 2>&1; OOZ=$?
+"$KIT/upstream/$BUILD/ooz/unoodle" < /dev/null > /dev/null 2>&1; OOZ=$?
 set -e
 for pair in "nximport_cli:$IMPORTER" "unoodle:$OOZ"; do
   case ${pair#*:} in 126|127) echo "${pair%%:*} does not start (exit ${pair#*:})" >&2; exit 1;; esac
@@ -112,7 +117,7 @@ python3 "$(dirname "$0")/packer_kit.py" "$KIT" "$ZIP"
 mkdir -p "$WORK/unpacked"
 unzip -q "$ZIP" -d "$WORK/unpacked"
 # as build-windows checks the Windows kit: every module the packer imports at its start must be in the kit
-for script in peanuts/scripts/peanuts_build.py scripts/pack_android.py; do
+for script in $PB/peanuts_build.py scripts/pack_android.py; do
   "$WORK/unpacked/env/bin/python3" "$WORK/unpacked/upstream/$script" --help > /dev/null
   echo "ok $script starts from the zipped kit"
 done

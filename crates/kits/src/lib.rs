@@ -1,7 +1,7 @@
 // Developed by @davdxpx
 //! The packer kit and the build kits: fetch, check, place, remove.
 //!
-//! Build kits are Peanuts Native's own (`peanuts/docs/BUILD-KITS.md` upstream): a kit is used only when its SHA-256 is the one a manifest names
+//! Build kits are Peanuts Native's own (`peanuts-docs/development/BUILD-KITS.md` upstream): a kit is used only when its SHA-256 is the one a manifest names
 //! whose signature checks out with the releases' key, and it never brings code. The packer kit comes from this repository's release, checked
 //! against `release.json` › `packer` or against `packers.json`, which is signed with the builder's own update keys (docs/specs/signing.md). Nothing is fetched before the user allowed it; kits already on the PC and kit files the user picked need
 //! neither the network nor the yes.
@@ -18,7 +18,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The releases' public key, `peanuts/kits/signing-key.pub` upstream, as the app carries it.
+/// The releases' public key, `kits/signing-key.pub` upstream (`peanuts/kits/` before the restructure day), as the app carries it.
 pub const KEY: &str = "-----BEGIN PUBLIC KEY-----
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqiFdh7Ic5uuyMd0tgHXulOuZ6wxe
 m+5QKSmoWn/CqFn4naBB2gByWWcYMVR2Ot5JiLeIFB4pKC32Puf2FTp31g==

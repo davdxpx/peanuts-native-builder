@@ -83,6 +83,22 @@ pub fn builder_version(root: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// A file of the upstream repository in either layout: `new` (since the restructure day of Peanuts Native 0.2.1, e.g.
+/// `scripts/peanuts_build.py`) when it is there or the old one is not, else `old` (`peanuts/scripts/peanuts_build.py`). Both are
+/// relative to `repo`, with `/` between their parts.
+pub fn upstream_file(repo: &Path, new: &str, old: &str) -> PathBuf {
+    let at = |rel: &str| {
+        rel.split('/')
+            .fold(repo.to_path_buf(), |p, part| p.join(part))
+    };
+    let (new, old) = (at(new), at(old));
+    if new.exists() || !old.exists() {
+        new
+    } else {
+        old
+    }
+}
+
 /// `MAJOR.MINOR.PATCH` as numbers; None for anything else (a leading zero, a fourth part, a suffix).
 pub fn version_key(text: &str) -> Option<(u32, u32, u32)> {
     let part = |p: &str| -> Option<u32> {
@@ -138,5 +154,35 @@ mod tests {
         std::fs::write(dir.join("VERSION"), "1.3.0\r\n").unwrap();
         assert_eq!(builder_version(&dir), "1.3.0");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn upstream_file_takes_either_layout() {
+        let repo = env::temp_dir().join(format!("base-layout-{}", std::process::id()));
+        let (new, old) = (
+            "scripts/peanuts_build.py",
+            "peanuts/scripts/peanuts_build.py",
+        );
+        let path = |rel: &str| repo.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        assert_eq!(
+            upstream_file(&repo, new, old),
+            path(new),
+            "neither: the new name"
+        );
+        std::fs::create_dir_all(path("peanuts/scripts")).unwrap();
+        std::fs::write(path(old), "").unwrap();
+        assert_eq!(
+            upstream_file(&repo, new, old),
+            path(old),
+            "the layout before the restructure day"
+        );
+        std::fs::create_dir_all(path("scripts")).unwrap();
+        std::fs::write(path(new), "").unwrap();
+        assert_eq!(
+            upstream_file(&repo, new, old),
+            path(new),
+            "the layout after it"
+        );
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 }
