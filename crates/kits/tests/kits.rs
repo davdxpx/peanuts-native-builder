@@ -238,9 +238,14 @@ fn a_good_kit_is_fetched_checked_placed_listed_and_removed() {
     let game = repo.join("dm/games").join(ID);
     fs::create_dir_all(&game).unwrap();
     fs::write(game.join("patches.py"), "code").unwrap();
+    fs::write(game.join("pc_build.tsv"), "decode\toodle\n").unwrap();
     fs::write(game.join("old.tsv"), "old").unwrap();
     w.kits.place(&k, &repo).unwrap();
     assert_eq!(fs::read_to_string(game.join("patches.py")).unwrap(), "code");
+    assert_eq!(
+        fs::read_to_string(game.join("pc_build.tsv")).unwrap(),
+        "decode\toodle\n"
+    );
     assert!(game.join("game.tsv").is_file() && game.join("shader_map.tsv").is_file());
     assert!(!game.join("old.tsv").exists());
     assert!(
@@ -858,4 +863,19 @@ fn the_list_of_packers_is_taken_only_signed_with_an_update_key() {
     // and with the current one
     w.put_list(std::slice::from_ref(&newer));
     assert_eq!(follow().kit, newer);
+}
+
+#[test]
+fn each_line_of_app_versions_reads_its_own_kits_release() {
+    assert_eq!(kits::tag("0.1.11"), "kits");
+    assert_eq!(kits::tag("0.1.12-test"), "kits");
+    assert_eq!(kits::tag("0.2.0"), "kits-0.2");
+    assert_eq!(kits::tag("0.2.3-test"), "kits-0.2");
+    assert_eq!(kits::tag("1.0.0"), "kits-1.0");
+    assert_eq!(kits::tag(""), "kits");
+    assert!(
+        Kits::new("0.2.0")
+            .base
+            .ends_with("/releases/download/kits-0.2/")
+    );
 }

@@ -106,7 +106,7 @@ Start it like any program: make it executable (the file's Properties, or `chmod 
 ## What stays the same
 
 - Every spec in [../specs](../specs) and this folder, and the rules in [README.md](README.md#rules-for-every-change): the look, the words, every window size, work off the window's thread, never losing the user's data, asking before deleting anything on a device.
-- Kits as in [rust.md](rust.md): nothing is fetched before the user allows it, build kits come from upstream's signed `kits` release, Settings › Kits shows and removes them, Import kits works offline.
+- Kits as in [rust.md](rust.md): nothing is fetched before the user allows it, build kits come from upstream's signed kits release of the app's line, Settings › Kits shows and removes them, Import kits works offline.
 - Problem reports leave out the PC's folder names: on Linux the home folder `/home/<name>` too.
 
 ## How it is built and released

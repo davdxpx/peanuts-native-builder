@@ -317,7 +317,11 @@ try:
     rules = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rules)
     rules.check_device_steps(sys.argv[2])
-    decode = bool(rules.PC_DECODE.get(sys.argv[2]))
+    # Peanuts Native 0.2.0 on: the game's pc_build.tsv; before it the PC_DECODE table (True: Oodle, False: Unreal with LZ4)
+    if hasattr(rules, "pc_build"):
+        decode = rules.pc_build(sys.argv[2])[0] == "oodle"
+    else:
+        decode = bool(rules.PC_DECODE.get(sys.argv[2]))
 except SystemExit as stop:
     sys.stdout.write("STOP " + str(stop))
     sys.exit(0)

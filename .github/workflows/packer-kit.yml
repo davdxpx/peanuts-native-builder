@@ -58,8 +58,10 @@ jobs:
               WANT="$WANT $LIST"
             fi
           done
-          if [ -n "$WANT" ] && ! gh release download kits --repo igawa6/peanuts-native --pattern "kits-${VER}.tsv" --pattern "kits-${VER}.tsv.sig" 2>/dev/null; then
-            echo "The kits release has no kits-${VER}.tsv yet: a builder could not use the packer kit."
+          # each line of versions has its own kits release, as the app's Kits.tag reads it: kits for 0.1.x, kits-0.2 for every 0.2.x
+          KITS=$(echo "$VER" | awk -F. '{ print ($1 == 0 && $2 <= 1) ? "kits" : "kits-" $1 "." $2 }')
+          if [ -n "$WANT" ] && ! gh release download "$KITS" --repo igawa6/peanuts-native --pattern "kits-${VER}.tsv" --pattern "kits-${VER}.tsv.sig" 2>/dev/null; then
+            echo "The ${KITS} release has no kits-${VER}.tsv yet: a builder could not use the packer kit."
             WANT=""
           elif [ -n "$WANT" ]; then
             # kits/ since the restructure day of Peanuts Native 0.2.1, peanuts/kits/ before it

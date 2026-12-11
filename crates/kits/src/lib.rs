@@ -24,8 +24,8 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqiFdh7Ic5uuyMd0tgHXulOuZ6wxe
 m+5QKSmoWn/CqFn4naBB2gByWWcYMVR2Ot5JiLeIFB4pKC32Puf2FTp31g==
 -----END PUBLIC KEY-----
 ";
-/// Where the build kits are published: the `kits` pre-release of Peanuts Native.
-pub const BASE: &str = "https://github.com/igawa6/peanuts-native/releases/download/kits/";
+/// Where Peanuts Native's releases are downloaded; the build kits are on the pre-release `tag(app)` names.
+pub const RELEASES: &str = "https://github.com/igawa6/peanuts-native/releases/download/";
 /// A manifest naming a larger kit is not taken: a row never points at a download without end.
 pub const MAX_KIT: u64 = 64 << 20;
 /// A kit unpacks to at most this much (the largest unpacks to 26 MB today).
@@ -386,6 +386,16 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 // ---- build kits ----
 
+/// The kits release of a Peanuts Native version's line, as the app's `Kits.tag` reads it: `kits` for 0.1.x (and a version that does
+/// not read), `kits-<major>.<minor>` from 0.2.0 on (`kits-0.2` for every 0.2.x).
+pub fn tag(app: &str) -> String {
+    let mut parts = app.split(['.', '-']).map(|p| p.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) if major > 0 || minor > 1 => format!("kits-{major}.{minor}"),
+        _ => "kits".into(),
+    }
+}
+
 /// The build kits of one Peanuts Native version, kept in `<data dir>/kits`.
 pub struct Kits {
     pub dir: PathBuf,
@@ -416,12 +426,12 @@ pub struct Listed {
 }
 
 impl Kits {
-    /// The kits of this Peanuts Native version, in the data folder, from the `kits` release, checked with the releases' key.
+    /// The kits of this Peanuts Native version, in the data folder, from its line's kits release, checked with the releases' key.
     pub fn new(app: &str) -> Self {
         Self::with(
             base::data_dir().join("kits"),
             base::settings_file(),
-            BASE,
+            &format!("{RELEASES}{}/", tag(app)),
             app,
             KEY,
         )
@@ -602,7 +612,7 @@ impl Kits {
     }
 
     /// Puts the game's kit where the packer reads it: `<repo>/dm/games/<title ID>/` is replaced by the kit's, keeping the packer's own
-    /// `patches.py`. `repo` is the packer kit's `upstream` folder.
+    /// `patches.py` and `pc_build.tsv` (no kit carries either). `repo` is the packer kit's `upstream` folder.
     pub fn place(&self, kit: &Kit, repo: &Path) -> Result<(), Error> {
         let id = &kit.row.title_id;
         check_kit(&kit.path, id)?;
@@ -610,7 +620,7 @@ impl Kits {
         if dest.is_dir() {
             for e in fs::read_dir(&dest)? {
                 let e = e?;
-                if e.file_name() == "patches.py" {
+                if e.file_name() == "patches.py" || e.file_name() == "pc_build.tsv" {
                     continue;
                 }
                 if e.file_type()?.is_dir() {

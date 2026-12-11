@@ -391,6 +391,21 @@ fn an_own_oodle_worker_builds_on_the_pc() {
 }
 
 #[test]
+fn the_game_s_pc_build_tsv_says_whether_its_shaders_need_the_oodle_worker() {
+    // Peanuts Native 0.2.0 on: pc_build() reads dm/games/<title ID>/pc_build.tsv (oodle, unreal or refuse)
+    let t = Temp::new();
+    let p = packer(&t.0);
+    put(
+        &p.script(),
+        b"def pc_build(app): return ({'0100A00000000000': 'oodle', '0100B00000000000': 'unreal'}.get(app), '')\ndef check_device_steps(app): pass\n",
+    );
+    let here = std::env::var("DM_OODLE_OOZ").unwrap_or_default().is_empty() && cfg!(windows);
+    assert_eq!(!p.phone_only_reason("0100A00000000000").is_empty(), here);
+    assert_eq!(p.phone_only_reason("0100B00000000000"), "");
+    assert_eq!(p.phone_only_reason("0100C00000000000"), "");
+}
+
+#[test]
 fn tool_check() {
     let rows = parse_tool_check(
         "ok Python 3.14: 3.14.10 (C:\\x)\n[RED] spirv-val: not found\nok lz4\n[RED] Tk (the window): missing\n",

@@ -80,7 +80,7 @@ BEGIN
             VALUE "FileDescription", "Peanuts Native Builder"
             VALUE "FileVersion", "{version}"
             VALUE "InternalName", "PeanutsBuilder"
-            VALUE "LegalCopyright", "MIT License"
+            VALUE "LegalCopyright", "Copyright (C) 2026 davdxpx, GPL-3.0-only"
             VALUE "OriginalFilename", "PeanutsBuilder.exe"
             VALUE "ProductName", "Peanuts Native Builder"
             VALUE "ProductVersion", "{version}"
