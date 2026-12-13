@@ -37,6 +37,26 @@ class PackerKitTests(unittest.TestCase):
                                                     "upstream/dm/games/0100000011D90000/pc_build.tsv", "upstream/dm/games/game.py", "upstream/dm/games/settings.tsv",
                                                     "upstream/scripts/peanuts_build.py"])
 
+    def test_the_kit_keeps_the_same_game_files_in_the_new_layout(self) -> None:
+        bundle = Path(tempfile.mkdtemp())
+        for rel in ("env/python.exe", "tools/nximport_cli.exe", "upstream/scripts/peanuts_build.py",
+                    "upstream/packer/dmsh_chain.py", "upstream/engine/gfx/nvn/dmsh_chain_vk.h",
+                    "upstream/games/game.py", "upstream/games/profile_guess.py",
+                    "upstream/games/0100000011D90000/game.tsv", "upstream/games/0100000011D90000/patches.py",
+                    "upstream/games/0100000011D90000/shader_map.tsv", "upstream/games/0100000011D90000/sub/game.tsv",
+                    "upstream/games/0100000011D90000/pc_build.tsv"):
+            (bundle / rel).parent.mkdir(parents=True, exist_ok=True)
+            (bundle / rel).write_bytes(b"x")
+        out = bundle.parent / (bundle.name + ".zip")
+        packer_kit.make(bundle, out)
+        with zipfile.ZipFile(out) as z:
+            self.assertEqual(sorted(z.namelist()), ["env/python.exe", "tools/nximport_cli.exe",
+                                                    "upstream/engine/gfx/nvn/dmsh_chain_vk.h",
+                                                    "upstream/games/0100000011D90000/game.tsv", "upstream/games/0100000011D90000/patches.py",
+                                                    "upstream/games/0100000011D90000/pc_build.tsv", "upstream/games/game.py",
+                                                    "upstream/games/profile_guess.py", "upstream/packer/dmsh_chain.py",
+                                                    "upstream/scripts/peanuts_build.py"])
+
     def test_an_entry_is_added_and_none_removed(self) -> None:
         kit = Path(tempfile.mkdtemp()) / "packer-663e598b.zip"
         kit.write_bytes(b"kit")

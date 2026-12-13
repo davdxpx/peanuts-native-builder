@@ -18,8 +18,15 @@ ZIP=$5
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+# Both layouts: stage 1 moved scripts/ and .build/ out of peanuts/; the B layout moves dm/ -> engine/, games/, packer/, third_party/
+# and android/environment.yml -> packer/environment.yml
+if [ -f "$UP/scripts/peanuts_build.py" ]; then PB=scripts; BUILD=.build; ENVCHECK=packer_env.py
+else PB=peanuts/scripts; BUILD=peanuts/.build; ENVCHECK=bananative_env.py; fi
+if [ -d "$UP/packer" ]; then ENGINE=engine; PACKER=packer; TP=third_party; ENV_YML=packer/environment.yml
+else ENGINE=dm; PACKER=dm/gfx/tools; TP=dm/third_party; ENV_YML=android/environment.yml; fi
+
 echo "=== the importer"
-cmake -S "$UP/dm/peanuts/import" -B "$WORK/import" -DCMAKE_BUILD_TYPE=Release -DZLIB_USE_STATIC_LIBS=ON > /dev/null
+cmake -S "$UP/$ENGINE/peanuts/import" -B "$WORK/import" -DCMAKE_BUILD_TYPE=Release -DZLIB_USE_STATIC_LIBS=ON > /dev/null
 cmake --build "$WORK/import" --target nximport_cli -j"$(nproc)" > /dev/null
 mkdir -p "$KIT/tools"
 cp "$WORK/import/nximport_cli" "$KIT/tools/nximport_cli"
@@ -29,26 +36,25 @@ if ldd "$KIT/tools/nximport_cli" | grep -q "libz\."; then
   exit 1
 fi
 
-echo "=== Python 3.14 and .NET (upstream's android/environment.yml)"
+echo "=== Python 3.14 and .NET (upstream's $ENV_YML)"
 # a fixed micromamba, checked: a new one cannot change or break a kit by itself
 MICROMAMBA=2.10.0-0
 MICROMAMBA_SHA256=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd
 curl -fsSL --retry 3 -o "$WORK/micromamba" "https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA/micromamba-linux-64"
 echo "$MICROMAMBA_SHA256  $WORK/micromamba" | sha256sum -c -
 chmod +x "$WORK/micromamba"
-MAMBA_ROOT_PREFIX="$WORK/mamba" "$WORK/micromamba" create -y -q -p "$KIT/env" -f "$UP/android/environment.yml"
+MAMBA_ROOT_PREFIX="$WORK/mamba" "$WORK/micromamba" create -y -q -p "$KIT/env" -f "$UP/$ENV_YML"
 PY="$KIT/env/bin/python3"
 "$PY" --version
 test -x "$KIT/env/lib/dotnet/dotnet" || { echo ".NET is not in env/lib/dotnet, where the builder and upstream look" >&2; exit 1; }
 
 echo "=== upstream's files"
-# Both layouts: since the restructure day of Peanuts Native 0.2.1 the packer's scripts are in scripts/ and its build output in .build/;
-# before it they were in peanuts/scripts/ and peanuts/.build/, with the environment check named bananative_env.py
-if [ -f "$UP/scripts/peanuts_build.py" ]; then PB=scripts; BUILD=.build; ENVCHECK=packer_env.py
-else PB=peanuts/scripts; BUILD=peanuts/.build; ENVCHECK=bananative_env.py; fi
 mkdir -p "$KIT/upstream"
-for dir in dm/games dm/gfx/nvn dm/gfx/tools dm/host dm/peanuts/profile dm/peanuts/reuse \
-           dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader dm/third_party/ooz dm/tools peanuts/scripts scripts; do
+for dir in games engine/gfx/nvn engine/host engine/peanuts/profile engine/peanuts/reuse \
+           packer third_party/ryujinx/src/Ryujinx.Graphics.Shader third_party/ooz \
+           dm/games dm/gfx/nvn dm/gfx/tools dm/host dm/peanuts/profile dm/peanuts/reuse \
+           dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader dm/third_party/ooz dm/tools \
+           peanuts/scripts scripts; do
   if [ -d "$UP/$dir" ]; then
     mkdir -p "$KIT/upstream/$(dirname "$dir")"
     cp -R "$UP/$dir" "$KIT/upstream/$dir"
@@ -71,12 +77,12 @@ EXT=$("$PY" -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))"
 PYMOD="$KIT/upstream/$BUILD/pymod"
 mkdir -p "$PYMOD"
 for mod in nxyaz0 nxaes; do
-  gcc -O2 -Wall -fPIC -shared "-ffile-prefix-map=$UP/dm/peanuts/pack_worker=dm/peanuts/pack_worker" -I "$INC" \
-    -o "$PYMOD/_${mod}${EXT}" "$UP/dm/peanuts/pack_worker/${mod}.c"
+  gcc -O2 -Wall -fPIC -shared "-ffile-prefix-map=$UP/$ENGINE/peanuts/pack_worker=$ENGINE/peanuts/pack_worker" -I "$INC" \
+    -o "$PYMOD/_${mod}${EXT}" "$UP/$ENGINE/peanuts/pack_worker/${mod}.c"
 done
 
-echo "=== the Oodle worker ($BUILD/ooz/unoodle; its GPL source is in upstream/dm/third_party/ooz)"
-sh "$UP/dm/third_party/ooz/build.sh" "$KIT/upstream/$BUILD/ooz/unoodle" g++ -static-libstdc++ -static-libgcc
+echo "=== the Oodle worker ($BUILD/ooz/unoodle; its GPL source is in upstream/$TP/ooz)"
+sh "$UP/$TP/ooz/build.sh" "$KIT/upstream/$BUILD/ooz/unoodle" g++ -static-libstdc++ -static-libgcc
 
 echo "=== what the packer never runs leaves the environment (the checks below run without it)"
 # headers (the two modules are built above), pip, the terminal database with its link in lib, and libpython's shared copy when python3.14 carries it
@@ -88,8 +94,8 @@ fi
 echo "=== checks"
 "$PY" "$KIT/upstream/scripts/$ENVCHECK"
 "$PY" "$KIT/upstream/$PB/prepare_pc_translator.py"
-"$PY" "$KIT/upstream/dm/gfx/tools/dmsh_chain.py"
-"$PY" "$KIT/upstream/dm/gfx/tools/vk_android_build.py" --version
+"$PY" "$KIT/upstream/$PACKER/dmsh_chain.py"
+"$PY" "$KIT/upstream/$PACKER/vk_android_build.py" --version
 PYTHONPATH="$PYMOD" "$PY" -c "import _nxyaz0, _nxaes; assert _nxyaz0.decode(b'Yaz0\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\xf0abcd') == b'abcd'; assert len(_nxaes.ecb_decrypt(bytes(16), bytes(16))) == 16; print('ok _nxyaz0 + _nxaes')"
 # upstream's builder takes what the kit brings: no compiler is asked for (CC and CXX that cannot compile)
 CC=/bin/false CXX=/bin/false "$PY" - "$KIT/upstream/$PB" <<'EOF'

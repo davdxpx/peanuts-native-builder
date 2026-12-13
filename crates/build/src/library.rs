@@ -45,9 +45,9 @@ fn files_under(folder: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// One hash of every file of the game's profile (dm/games/<app>/); "" without a profile.
+/// One hash of every file of the game's profile (`games/<app>/`, or `dm/games/<app>/` before the B layout); "" without a profile.
 pub fn profile_hash(repo: &Path, app: &str) -> String {
-    let folder = repo.join("dm").join("games").join(app);
+    let folder = base::upstream_games(repo).join(app);
     if app.is_empty() || !folder.is_dir() {
         return String::new();
     }
