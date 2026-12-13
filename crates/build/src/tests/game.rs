@@ -667,3 +667,41 @@ fn a_tool_never_starts_in_a_folder_that_is_not_there() {
         ]
     );
 }
+
+#[test]
+fn profiles_and_games_are_read_in_either_layout() {
+    let titles = parse_probe(PROBE);
+    let tsv = b"name\tSAMPLE\nbuild\tv393216\t1.4.1\tmain=00\nbuild\tv65536\t?\tmain=01\n";
+    let mut hashes = Vec::new();
+    for (layout, games_dir) in [("0.2.x", "dm/games"), ("B", "games")] {
+        let t = Temp::new();
+        let repo = t.0.join(layout);
+        put(&repo.join(games_dir).join(ONE).join("game.tsv"), tsv);
+        put(
+            &repo.join(games_dir).join(ONE).join("shader_map.tsv"),
+            b"a\tb\n",
+        );
+        let p = packer(&repo);
+        assert_eq!(
+            p.describe_game(&titles).support.support,
+            "ready",
+            "{layout}"
+        );
+        assert_eq!(
+            p.list_games(),
+            [ProfileGame {
+                app: ONE.into(),
+                name: "SAMPLE".into(),
+                versions: "1.4.1, v65536".into()
+            }],
+            "{layout}"
+        );
+        let h = crate::library::profile_hash(&repo, ONE);
+        assert!(!h.is_empty(), "{layout}");
+        hashes.push(h);
+    }
+    assert_eq!(
+        hashes[0], hashes[1],
+        "same profile files give the same hash in both layouts"
+    );
+}

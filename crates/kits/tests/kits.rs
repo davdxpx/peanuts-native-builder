@@ -274,6 +274,101 @@ fn a_good_kit_is_fetched_checked_placed_listed_and_removed() {
 }
 
 #[test]
+fn a_kit_places_into_either_layout_and_keeps_local_files() {
+    let w = World::new("dual-layout", true);
+    let k = w.kits.get(ID, &mut go).unwrap();
+
+    // B layout: <repo>/games exists, published kit has dm/games/<id>/ entries
+    let repo_b = w.tmp.0.join("b-layout/upstream");
+    let game_b = repo_b.join("games").join(ID);
+    fs::create_dir_all(&game_b).unwrap();
+    fs::write(game_b.join("patches.py"), "code-b").unwrap();
+    fs::write(game_b.join("pc_build.tsv"), "decode\toodle\n").unwrap();
+    fs::write(game_b.join("old.tsv"), "old").unwrap();
+    w.kits.place(&k, &repo_b).unwrap();
+    assert_eq!(
+        fs::read_to_string(game_b.join("patches.py")).unwrap(),
+        "code-b"
+    );
+    assert_eq!(
+        fs::read_to_string(game_b.join("pc_build.tsv")).unwrap(),
+        "decode\toodle\n"
+    );
+    assert!(game_b.join("game.tsv").is_file() && game_b.join("shader_map.tsv").is_file());
+    assert!(!game_b.join("old.tsv").exists());
+    assert!(!repo_b.join("dm").exists(), "never creates dm/ in B layout");
+
+    // B layout with a game not yet present in <repo>/games/: still unpacks into <repo>/games/<id>/
+    let repo_b_new = w.tmp.0.join("b-layout-new/upstream");
+    fs::create_dir_all(repo_b_new.join("games")).unwrap();
+    w.kits.place(&k, &repo_b_new).unwrap();
+    assert!(repo_b_new.join("games").join(ID).join("game.tsv").is_file());
+    assert!(!repo_b_new.join("dm").exists());
+
+    // A kit with games/<id>/ entries works in both layouts too
+    let b_zip = {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in [
+            (
+                "kit.tsv".to_string(),
+                format!("format\t1\ntitle_id\t{ID}\n").into_bytes(),
+            ),
+            (
+                format!("games/{ID}/game.tsv"),
+                b"name\tB game\nbuild\tv0\t1.0.0\n".to_vec(),
+            ),
+            (format!("games/{ID}/shader_map.tsv"), b"x\ty\n".to_vec()),
+        ] {
+            z.start_file(name, o).unwrap();
+            z.write_all(&bytes).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    };
+    let b_kit_path = w.tmp.0.join("b-entries.zip");
+    fs::write(&b_kit_path, &b_zip).unwrap();
+    let b_kit = kits::Kit {
+        row: k.row.clone(),
+        path: b_kit_path,
+    };
+    for (label, repo, expected) in [
+        ("0.2.x", w.tmp.0.join("b-zip-to-old"), "dm/games"),
+        ("B", w.tmp.0.join("b-zip-to-new"), "games"),
+    ] {
+        fs::create_dir_all(repo.join(expected)).unwrap();
+        w.kits.place(&b_kit, &repo).unwrap();
+        assert_eq!(
+            fs::read_to_string(repo.join(expected).join(ID).join("shader_map.tsv")).unwrap(),
+            "x\ty\n",
+            "{label}"
+        );
+    }
+
+    // Code or another game's path under games/ is still refused
+    let bad_py = w.tmp.0.join("bad-py.zip");
+    fs::write(
+        &bad_py,
+        kit(ID, &[(&format!("games/{ID}/patches.py"), b"import os")]),
+    )
+    .unwrap();
+    assert!(matches!(
+        kits::check_kit(&bad_py, ID),
+        Err(Error::Refused(m)) if m.contains("code")
+    ));
+    let bad_other = w.tmp.0.join("bad-other.zip");
+    fs::write(
+        &bad_other,
+        kit(ID, &[("games/0100000000010000/game.tsv", b"x")]),
+    )
+    .unwrap();
+    assert!(matches!(
+        kits::check_kit(&bad_other, ID),
+        Err(Error::Refused(_))
+    ));
+}
+
+#[test]
 fn the_game_index_is_read_only_while_its_signature_checks_out() {
     let w = World::new("index", true);
     assert_eq!(w.kits.index(), None, "nothing fetched yet");

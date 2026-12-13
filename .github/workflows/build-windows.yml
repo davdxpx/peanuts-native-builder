@@ -193,7 +193,9 @@ jobs:
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          cmake -G "MinGW Makefiles" -S upstream/dm/peanuts/import -B build-import -DZLIB_USE_STATIC_LIBS=ON -DZLIB_LIBRARY="$(cygpath -m /ucrt64/lib/libz.a)"
+          IMPORT_SRC=upstream/dm/peanuts/import
+          if [ -d upstream/engine/peanuts/import ]; then IMPORT_SRC=upstream/engine/peanuts/import; fi
+          cmake -G "MinGW Makefiles" -S "$IMPORT_SRC" -B build-import -DZLIB_USE_STATIC_LIBS=ON -DZLIB_LIBRARY="$(cygpath -m /ucrt64/lib/libz.a)"
           cmake --build build-import --target nximport_cli -j"$(nproc)"
           # the builder reads game files with it, the packer gets it as --importer
           mkdir -p dist/PeanutsBuilder/tools dist/packer/tools
@@ -270,7 +272,8 @@ jobs:
           # a fixed micromamba, checked: a new one cannot change or break a packer kit by itself
           Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
           if ((Get-FileHash micromamba.exe -Algorithm SHA256).Hash.ToLower() -ne "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a") { throw "micromamba.exe is not the pinned 2.10.0-0" }
-          .\micromamba.exe create -y -p dist\packer\env -f upstream\android\environment.yml
+          $envYml = if (Test-Path upstream\packer\environment.yml) { "upstream\packer\environment.yml" } else { "upstream\android\environment.yml" }
+          .\micromamba.exe create -y -p dist\packer\env -f $envYml
 
       - name: Pre-compile _nxyaz0 and _nxaes Python C extensions
         shell: msys2 {0}
@@ -279,8 +282,10 @@ jobs:
           PY_INC="dist/packer/env/include"
           PY_DLL_DIR="dist/packer/env"
           OUT_DIR="dist/packer/env/Lib/site-packages"
+          PACK_WORKER=upstream/dm/peanuts/pack_worker
+          if [ -d upstream/engine/peanuts/pack_worker ]; then PACK_WORKER=upstream/engine/peanuts/pack_worker; fi
           for mod in nxyaz0 nxaes; do
-            gcc -O2 -Wall -shared -static-libgcc -I"$PY_INC" "upstream/dm/peanuts/pack_worker/${mod}.c" -L"$PY_DLL_DIR" -lpython314 -o "$OUT_DIR/_${mod}.pyd"
+            gcc -O2 -Wall -shared -static-libgcc -I"$PY_INC" "$PACK_WORKER/${mod}.c" -L"$PY_DLL_DIR" -lpython314 -o "$OUT_DIR/_${mod}.pyd"
             echo "=== _${mod}.pyd DLL imports ==="
             objdump -p "$OUT_DIR/_${mod}.pyd" | grep "DLL Name:"
             if objdump -p "$OUT_DIR/_${mod}.pyd" | grep -qiE "libgcc|libwinpthread"; then
@@ -294,7 +299,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force dist\packer\upstream | Out-Null
-          foreach ($dir in @("dm\games", "dm\gfx\nvn", "dm\gfx\tools", "dm\host", "dm\peanuts\profile", "dm\peanuts\reuse", "dm\third_party\ryujinx\src\Ryujinx.Graphics.Shader", "dm\tools", "peanuts\scripts", "scripts")) {
+          # both layouts: games\, engine\, packer\, third_party\ in the B layout; dm\ before it
+          foreach ($dir in @("games", "engine\gfx\nvn", "engine\host", "engine\peanuts\profile", "engine\peanuts\reuse", "packer", "third_party\ryujinx\src\Ryujinx.Graphics.Shader",
+                             "dm\games", "dm\gfx\nvn", "dm\gfx\tools", "dm\host", "dm\peanuts\profile", "dm\peanuts\reuse", "dm\third_party\ryujinx\src\Ryujinx.Graphics.Shader", "dm\tools",
+                             "peanuts\scripts", "scripts")) {
             if (Test-Path "upstream\$dir") {
               $dest = "dist\packer\upstream\$dir"
               New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
@@ -320,12 +328,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # both layouts: scripts\ and packer_env.py since the restructure day, peanuts\scripts\ and bananative_env.py before it
+          # both layouts: scripts\, packer_env.py and packer\ in the B layout; peanuts\scripts\, bananative_env.py and dm\gfx\tools\ before it
           $new = Test-Path dist\packer\upstream\scripts\peanuts_build.py
+          $packer = if (Test-Path dist\packer\upstream\packer) { "packer" } else { "dm\gfx\tools" }
           .\dist\packer\env\python.exe "dist\packer\upstream\scripts\$(if ($new) { 'packer_env.py' } else { 'bananative_env.py' })"
           .\dist\packer\env\python.exe "dist\packer\upstream\$(if ($new) { 'scripts' } else { 'peanuts\scripts' })\prepare_pc_translator.py"
-          .\dist\packer\env\python.exe dist\packer\upstream\dm\gfx\tools\dmsh_chain.py
-          .\dist\packer\env\python.exe dist\packer\upstream\dm\gfx\tools\vk_android_build.py --version
+          .\dist\packer\env\python.exe "dist\packer\upstream\$packer\dmsh_chain.py"
+          .\dist\packer\env\python.exe "dist\packer\upstream\$packer\vk_android_build.py" --version
           .\dist\packer\env\python.exe -c "import _nxyaz0, _nxaes; assert _nxyaz0.decode(b'Yaz0\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\xf0abcd') == b'abcd'; assert len(_nxaes.ecb_decrypt(bytes(16), bytes(16))) == 16; print('ok _nxyaz0 + _nxaes')"
           $p = Start-Process -FilePath ".\dist\PeanutsBuilder\tools\nximport_cli.exe" -NoNewWindow -Wait -PassThru
           if ($p.ExitCode -eq -1073741515 -or $p.ExitCode -eq 3221225781) { throw "nximport_cli.exe failed with STATUS_DLL_NOT_FOUND" }
