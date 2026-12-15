@@ -7,7 +7,7 @@ use adb::fake::{self, FakeAdb, FolderShell, THOR};
 use common::*;
 use devices::inventory::{self, FileStat, Game, Inventory, Judge, Leftover, PackInfo};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -483,6 +483,31 @@ fn a_pc_update_from_the_library() {
         inventory::pc_versions(&records, &repo),
         HashMap::from([(C.to_string(), 131072)])
     );
+}
+
+#[test]
+fn chain_and_profile_builds_work_in_either_layout() {
+    for (layout, header, games) in [
+        ("0.2.x", "dm/gfx/nvn/dmsh_chain_vk.h", "dm/games"),
+        ("B", "engine/gfx/nvn/dmsh_chain_vk.h", "games"),
+    ] {
+        let st = Storage::new();
+        let repo = st.tmp.join(layout);
+        write(
+            &repo.join(header),
+            "// header\n#define DMSH_VK_CHAIN \"cbe3ef255d8a\"\n",
+        );
+        write(
+            &repo.join(games).join(C).join("game.tsv"),
+            "build\tv131072\t1.2.0\tmain=x\n",
+        );
+        assert_eq!(inventory::chain(&repo), "cbe3ef255d8a", "{layout}");
+        assert_eq!(
+            inventory::profile_builds(&repo, C),
+            BTreeMap::from([(131072, "1.2.0".to_string())]),
+            "{layout}"
+        );
+    }
 }
 
 // -- describe --

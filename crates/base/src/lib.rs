@@ -99,6 +99,17 @@ pub fn upstream_file(repo: &Path, new: &str, old: &str) -> PathBuf {
     }
 }
 
+/// The games folder of the upstream repository in either layout: `games` when that folder exists (the B layout), else
+/// `dm/games` (0.2.x and earlier).
+pub fn upstream_games(repo: &Path) -> PathBuf {
+    let new = repo.join("games");
+    if new.is_dir() {
+        new
+    } else {
+        repo.join("dm").join("games")
+    }
+}
+
 /// `MAJOR.MINOR.PATCH` as numbers; None for anything else (a leading zero, a fourth part, a suffix).
 pub fn version_key(text: &str) -> Option<(u32, u32, u32)> {
     let part = |p: &str| -> Option<u32> {
@@ -183,6 +194,22 @@ mod tests {
             path(new),
             "the layout after it"
         );
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn upstream_games_takes_either_layout() {
+        let repo = env::temp_dir().join(format!("base-games-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        let old = repo.join("dm").join("games");
+        let new = repo.join("games");
+        assert_eq!(upstream_games(&repo), old, "neither: the 0.2.x folder");
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(upstream_games(&repo), old, "0.2.x layout");
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(upstream_games(&repo), new, "B layout wins when present");
+        std::fs::remove_dir_all(&old).unwrap();
+        assert_eq!(upstream_games(&repo), new, "B layout alone");
         std::fs::remove_dir_all(&repo).unwrap();
     }
 }

@@ -7,7 +7,7 @@
 //!   packs      `<title ID>-work/android-pack`: shown, never deleted here (the library removes packs)
 //!   caches     `<title ID>-work/android-shaders/lib` and the packer's .build/pc-translator (peanuts/.build/ before the restructure day)
 //!   leftovers  a stopped import's `<nup>.tmp` and `.<nup>.tmp.unpack`, an icon's `<png>.tmp`, peanuts_cover_* and peanuts_upd_* in
-//!              the temporary folder, peanuts_keep_* beside the packer's dm/gfx/tools
+//!              the temporary folder, peanuts_keep_* beside the packer's packer/ or dm/gfx/tools
 //!   logs       logs/ in the data folder; saves: saves/ in the data folder, shown, never deleted here
 //! Links and junctions are never followed, game files and keys are never touched, and a delete checks every path again against
 //! a fresh count.
@@ -302,6 +302,7 @@ pub fn scan(places: &Places) -> Scan {
     let keep: HashSet<String> = places.keep.iter().map(|k| same_file(k)).collect();
     for (folder, prefixes) in [
         (places.temp.clone(), &TEMP_PREFIXES[..]),
+        (places.builder.clone(), &["peanuts_keep_"][..]),
         (
             places.builder.join("dm").join("gfx"),
             &["peanuts_keep_"][..],

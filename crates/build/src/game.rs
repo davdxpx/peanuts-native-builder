@@ -208,10 +208,10 @@ pub fn probe(
 /// The game versions a profile supports, in the profile's order: {update number: the version players see}.
 pub type Builds = IndexMap<u64, String>;
 
-/// The versions `dm/games/<app>/game.tsv` builds; empty without a profile.
+/// The versions `<games>/<app>/game.tsv` builds (`games/` or `dm/games/`); empty without a profile.
 pub fn profile_builds(repo: &Path, app: &str) -> Builds {
     let mut builds = Builds::new();
-    let Ok(bytes) = std::fs::read(repo.join("dm").join("games").join(app).join("game.tsv")) else {
+    let Ok(bytes) = std::fs::read(base::upstream_games(repo).join(app).join("game.tsv")) else {
         return builds;
     };
     for line in String::from_utf8_lossy(&bytes).lines() {
@@ -243,7 +243,7 @@ pub struct Indexed {
 /// Where the game tables come from.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Tables {
-    /// The packer folder's own `dm/games` (a copy run from source, a 1.2 bundle).
+    /// The packer folder's own games folder (`games` or `dm/games`, a copy run from source, a 1.2 bundle).
     #[default]
     Packer,
     /// A release: the games of the signed kit index (`kits-index-<version>.tsv`) by title ID; None while no index is on this PC.
@@ -372,7 +372,7 @@ impl Packer {
         }
     }
 
-    /// The versions a game builds: in a release the signed kit index's, else its `dm/games/<app>/game.tsv`'s; empty without either.
+    /// The versions a game builds: in a release the signed kit index's, else its `game.tsv`'s; empty without either.
     pub fn builds(&self, app: &str) -> Builds {
         match &self.tables {
             Tables::Packer => profile_builds(&self.repo, app),
@@ -453,7 +453,7 @@ impl Packer {
         .unwrap_or_default();
         let name_line = Regex::new(r"(?m)^name\t(.+)$").expect("a pattern");
         let mut games = Vec::new();
-        let Ok(dirs) = std::fs::read_dir(self.repo.join("dm").join("games")) else {
+        let Ok(dirs) = std::fs::read_dir(base::upstream_games(&self.repo)) else {
             return games;
         };
         for d in dirs.flatten() {
