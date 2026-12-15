@@ -320,6 +320,21 @@ fn the_release_entry() {
     let good =
         json!({"name": "PeanutsNative-0.1.11.apk", "tag": "v0.1.11-1", "sha256": "a".repeat(64)});
     assert!(setup::apk_entry(&json!({"peanuts_apk": good})).is_some());
+    let hotfix =
+        json!({"name": "PeanutsNative-0.2.2.1.apk", "tag": "v0.2.2.1-1", "sha256": "a".repeat(64)});
+    assert_eq!(
+        setup::apk_entry(&json!({"peanuts_apk": hotfix}))
+            .unwrap()
+            .version,
+        "0.2.2.1"
+    );
+    use ::devices::devices::version_of;
+    assert!(
+        version_of("0.2.2") < version_of("0.2.2.1") && version_of("0.2.2.1") < version_of("0.2.3")
+    );
+    assert_eq!(version_of("0.2.2"), version_of("0.2.2.0"));
+    assert_eq!(version_of("0.1-bringup"), [0, 1, 0, 0]);
+    assert!(version_of("none").is_empty());
     for (k, v) in [
         ("name", "Other.apk".to_string()),
         ("tag", "../x".into()),

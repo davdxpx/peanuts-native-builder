@@ -29,7 +29,7 @@ pub const UPSTREAM_REPO: &str = "igawa6/peanuts-native";
 pub const LATEST: &str =
     "https://github.com/davdxpx/peanuts-native-builder/releases/latest/download/release.json";
 static RE_APK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^PeanutsNative-(\d+\.\d+\.\d+)\.apk$").unwrap());
+    LazyLock::new(|| Regex::new(r"^PeanutsNative-(\d+\.\d+\.\d+(?:\.\d+)?)\.apk$").unwrap());
 static RE_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v[0-9A-Za-z.-]{1,40}$").unwrap());
 static RE_SHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{64}$").unwrap());
 
@@ -230,7 +230,10 @@ pub fn app_step(
     if !have.is_empty() {
         wait_free(adb, transport, pkg)?;
     }
-    say(&format!("Getting Peanuts Native {}", entry.version));
+    say(&format!(
+        "Getting Peanuts Native {}",
+        base::shown(&entry.version)
+    ));
     let path = apk(entry)?;
     if sha256_file(&path, None).ok().as_deref() != Some(entry.sha256.as_str()) {
         let _ = std::fs::remove_file(&path);
@@ -246,7 +249,7 @@ pub fn app_step(
         } else {
             "Updating"
         },
-        entry.version
+        base::shown(&entry.version)
     ));
     match adb.install(transport, &path, Duration::from_secs(300)) {
         Ok(_) => {}
@@ -710,9 +713,14 @@ impl Sheet {
             }
             Ok(got) => {
                 let words = match got.done.as_str() {
-                    "installed" => format!("Peanuts Native {} is installed", got.version),
-                    "updated" => format!("Updated to Peanuts Native {}", got.version),
-                    _ => format!("Peanuts Native {} is on it already", got.version),
+                    "installed" => {
+                        format!("Peanuts Native {} is installed", base::shown(&got.version))
+                    }
+                    "updated" => format!("Updated to Peanuts Native {}", base::shown(&got.version)),
+                    _ => format!(
+                        "Peanuts Native {} is on it already",
+                        base::shown(&got.version)
+                    ),
                 };
                 self.words.insert(2, words);
                 self.step = 3;
@@ -1029,7 +1037,10 @@ impl Updates {
                 self.words.remove(serial);
                 let name = hub.record(serial).map_or("device", |r| s(r, "name"));
                 (
-                    Some(format!("Peanuts Native {} is on the {name}", got.version)),
+                    Some(format!(
+                        "Peanuts Native {} is on the {name}",
+                        base::shown(&got.version)
+                    )),
                     got.done != "already",
                 )
             }

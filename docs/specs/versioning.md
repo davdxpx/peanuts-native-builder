@@ -62,6 +62,8 @@ The nightly run reads the base of the latest builder release from its `release.j
 }
 ```
 
+  `peanuts` is always `MAJOR.MINOR.PATCH`, which builders up to 1.4.5 require. A Peanuts Native fix release numbers itself with a hotfix number behind that (`0.2.2.1`: above 0.2.2, below 0.2.3); its full version goes into `peanuts_full` (`"peanuts": "0.2.2", "peanuts_full": "0.2.2.1"`), which builders from 1.4.6 read in place of `peanuts`. The window shows `MAJOR.MINOR.PATCH` only; logs and files keep the full version.
+
   `peanuts_apk` is the app of that Peanuts Native release in `igawa6/peanuts-native` (its tag and file name). Setup installs it on a device after checking it against this SHA-256 ([../plan/setup.md](../plan/setup.md)). A Peanuts Native release without that APK gives a `release.json` without the entry.
 
   `files` names only the setup and the zip; the packer kit has its own entry `packer`, which the builder reads before the first build and 1.2's self-update leaves alone. `linux` holds the Linux builder's files: only the Linux builder reads it, and the Windows builders (1.2's Python one too) leave it alone.

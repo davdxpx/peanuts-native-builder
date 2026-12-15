@@ -2,15 +2,13 @@
 <!-- The text of every release. "What's new" is written fresh for each release; earlier releases keep their own text on GitHub. The workflow fills in the builder version, the Peanuts Native version, the upstream commit, whether the files are signed and the checksums. -->
 **Peanuts Native Builder {builder}** builds Peanuts Native packs on a Windows or Linux PC and looks after the phones and handhelds that play them. It is based on **Peanuts Native {version}**. You bring your own `prod.keys` and your own game files.
 
-## What's new in 1.4.5
+## What's new in 1.4.6
 
-### Peanuts Native 0.2.1
+### Builds work again with Peanuts Native 0.2.2
 
-The builder now builds with Peanuts Native 0.2.1 and sets up new devices with its app. Build kits continue to come from the `kits-0.2` release line, so new games and kit fixes for 0.2.x reach the builder without another builder release.
+With Peanuts Native 0.2.2, every build stopped at "Making shaders for this phone": its shader tools made the wrong library version. Peanuts Native's fix release keeps the version 0.2.2 and adds a hotfix number behind it. Builder 1.4.6 reads that number, so it takes the fixed packer kit and sets up devices with the fixed app. Builders up to 1.4.5 cannot read it and keep the broken packer kit: update to 1.4.6.
 
-### Ready for Peanuts Native's full folder restructure
-
-Peanuts Native's upcoming layout moves `dm/` into `engine/`, `games/`, `packer/` and `third_party/`, and moves `android/environment.yml` into `packer/environment.yml`. Builder 1.4.5 handles both the 0.2.x layout and the new layout end to end, including unpacking published build kits into whichever games folder the packer uses while keeping each game's `patches.py` and `pc_build.tsv`. Nothing changes for your games, packs or settings.
+The builder shows Peanuts Native versions as before, without the hotfix number. Its logs keep the full one.
 
 Builder 1.5.0 will follow alongside Peanuts Native 0.3.0.
 
@@ -38,7 +36,7 @@ Windows 10 or 11, 64-bit, or Linux on 64-bit x86 with glibc 2.35 or newer (Ubunt
 2. Check what it says about the game, then **Build**. The builder asks once before it fetches the kits.
 3. Copy the pack to your device, or export it. Later, find it again in **Library**.
 
-What came before 1.4.5 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
+What came before 1.4.6 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
 
 Built from [igawa6/peanuts-native@{sha}](https://github.com/igawa6/peanuts-native/commit/{sha}), the Peanuts Native {version} release.
 

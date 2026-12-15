@@ -560,7 +560,7 @@ impl Kits {
         let row = manifest.get(title_id).ok_or_else(|| {
             refused(format!(
                 "Peanuts Native {} has no build kit for {title_id}",
-                self.app
+                base::shown(&self.app)
             ))
         })?;
         self.fetch(row, progress)

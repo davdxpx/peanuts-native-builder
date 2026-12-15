@@ -170,7 +170,7 @@ pub fn judge(record: &Pack, repo: &Path, peanuts: &str) -> (String, String) {
     if !built_for.is_empty() && !peanuts.is_empty() && built_for != peanuts {
         return (
             "old".into(),
-            format!("Built for Peanuts Native {built_for}"),
+            format!("Built for Peanuts Native {}", base::shown(built_for)),
         );
     }
     ("ready".into(), String::new())

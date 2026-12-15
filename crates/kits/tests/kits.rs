@@ -857,6 +857,36 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
 }
 
 #[test]
+fn a_hotfix_of_peanuts_native_is_followed_between_its_neighbours() {
+    let w = World::new("hotfix", true);
+    let zip = packer_zip();
+    // 0.2.3 has no signed manifest: 0.2.2.1 is the newest kit that works, above 0.2.2 and 0.2.1
+    for v in ["0.2.1", "0.2.2", "0.2.2.1"] {
+        w.publish_for(v, &kit(ID, &[]));
+    }
+    let all = [
+        entry("0.2.1", "22222222", &zip, kits::PACKER_FORMAT),
+        entry("0.2.2.1", "44444444", &zip, kits::PACKER_FORMAT),
+        entry("0.2.2", "33333333", &zip, kits::PACKER_FORMAT),
+        entry("0.2.3", "55555555", &zip, kits::PACKER_FORMAT),
+    ];
+    w.put_list(&all);
+    let make = |v: &str| {
+        Kits::with(
+            w.kits.dir.clone(),
+            w.kits.settings.clone(),
+            &w.kits.base,
+            v,
+            &w.pem,
+        )
+        .unwrap()
+    };
+    let floor = entry("0.2.2", "11111111", &zip, kits::PACKER_FORMAT);
+    let f = packer(&w).follow(floor, "http://floor/", &make);
+    assert_eq!((f.kit, f.update_needed), (all[1].clone(), false));
+}
+
+#[test]
 fn a_newer_floor_wins_over_older_published_kits() {
     let w = World::new("floor", true);
     let zip = packer_zip();

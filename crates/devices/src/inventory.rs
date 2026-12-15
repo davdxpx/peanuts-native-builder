@@ -852,12 +852,14 @@ pub fn state(game: &Game, inv: &Inventory, judge: &Judge, copying: bool) -> Game
         return say("copying", "");
     }
     if !judge.peanuts.is_empty() && !version.is_empty() && version != judge.peanuts {
+        // the hotfix number only where the versions differ in nothing else
+        let (have, want) = match (base::shown(version), base::shown(&judge.peanuts)) {
+            (a, b) if a == b => (version, judge.peanuts.as_str()),
+            short => short,
+        };
         return say(
             "update_app",
-            &format!(
-                "The device has Peanuts Native {version}, the PC builds for {}",
-                judge.peanuts
-            ),
+            &format!("The device has Peanuts Native {have}, the PC builds for {want}"),
         );
     }
     if !phone_only.is_empty() && game.app_state != "ready" {
