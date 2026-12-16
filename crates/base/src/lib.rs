@@ -99,8 +99,20 @@ pub fn upstream_file(repo: &Path, new: &str, old: &str) -> PathBuf {
     }
 }
 
-/// `MAJOR.MINOR.PATCH` as numbers; None for anything else (a leading zero, a fourth part, a suffix).
-pub fn version_key(text: &str) -> Option<(u32, u32, u32)> {
+/// The games folder of the upstream repository in either layout: `games` when that folder exists (the B layout), else
+/// `dm/games` (0.2.x and earlier).
+pub fn upstream_games(repo: &Path) -> PathBuf {
+    let new = repo.join("games");
+    if new.is_dir() {
+        new
+    } else {
+        repo.join("dm").join("games")
+    }
+}
+
+/// `MAJOR.MINOR.PATCH`, or `MAJOR.MINOR.PATCH.HOTFIX` as Peanuts Native numbers its hotfixes (0.2.2.1: above 0.2.2, below
+/// 0.2.3), as numbers, a missing HOTFIX 0; None for anything else (a leading zero, a fifth part, a suffix).
+pub fn version_key(text: &str) -> Option<(u32, u32, u32, u32)> {
     let part = |p: &str| -> Option<u32> {
         let ok = !p.is_empty()
             && p.len() <= 6
@@ -109,8 +121,21 @@ pub fn version_key(text: &str) -> Option<(u32, u32, u32)> {
         ok.then(|| p.parse().ok()).flatten()
     };
     let mut it = text.split('.');
-    let key = (part(it.next()?)?, part(it.next()?)?, part(it.next()?)?);
+    let key = (
+        part(it.next()?)?,
+        part(it.next()?)?,
+        part(it.next()?)?,
+        it.next().map_or(Some(0), part)?,
+    );
     it.next().is_none().then_some(key)
+}
+
+/// A Peanuts Native version as the window shows it: `MAJOR.MINOR.PATCH`, without a hotfix number (logs and files keep it).
+pub fn shown(version: &str) -> &str {
+    version
+        .match_indices('.')
+        .nth(2)
+        .map_or(version, |(i, _)| &version[..i])
 }
 
 /// A higher builder version. Nothing counts as newer than a version that cannot be read (a copy run from source).
@@ -124,7 +149,16 @@ mod tests {
 
     #[test]
     fn versions_order_as_numbers() {
-        assert_eq!(version_key("1.2.10"), Some((1, 2, 10)));
+        assert_eq!(version_key("1.2.10"), Some((1, 2, 10, 0)));
+        assert_eq!(version_key("0.2.2.1"), Some((0, 2, 2, 1)));
+        assert!(
+            newer("0.2.2.1", "0.2.2") && newer("0.2.3", "0.2.2.1") && newer("0.2.2.2", "0.2.2.1")
+        );
+        assert!(!newer("0.2.2.0", "0.2.2"));
+        assert_eq!(
+            (shown("0.2.2.1"), shown("0.2.2"), shown("")),
+            ("0.2.2", "0.2.2", "")
+        );
         assert!(newer("1.2.10", "1.2.9"));
         assert!(newer("1.10.0", "1.9.9"));
         assert!(newer("2.0.0", "1.99.99"));
@@ -133,7 +167,9 @@ mod tests {
         for bad in [
             "",
             "1.2",
-            "1.2.3.4",
+            "1.2.3.4.5",
+            "1.2.3.",
+            "1.2.3.01",
             "01.2.3",
             "1.2.3-rc1",
             "v1.2.3",
@@ -183,6 +219,22 @@ mod tests {
             path(new),
             "the layout after it"
         );
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn upstream_games_takes_either_layout() {
+        let repo = env::temp_dir().join(format!("base-games-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        let old = repo.join("dm").join("games");
+        let new = repo.join("games");
+        assert_eq!(upstream_games(&repo), old, "neither: the 0.2.x folder");
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(upstream_games(&repo), old, "0.2.x layout");
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(upstream_games(&repo), new, "B layout wins when present");
+        std::fs::remove_dir_all(&old).unwrap();
+        assert_eq!(upstream_games(&repo), new, "B layout alone");
         std::fs::remove_dir_all(&repo).unwrap();
     }
 }

@@ -560,7 +560,7 @@ impl Kits {
         let row = manifest.get(title_id).ok_or_else(|| {
             refused(format!(
                 "Peanuts Native {} has no build kit for {title_id}",
-                self.app
+                base::shown(&self.app)
             ))
         })?;
         self.fetch(row, progress)
@@ -611,12 +611,13 @@ impl Kits {
         Ok(fetched)
     }
 
-    /// Puts the game's kit where the packer reads it: `<repo>/dm/games/<title ID>/` is replaced by the kit's, keeping the packer's own
-    /// `patches.py` and `pc_build.tsv` (no kit carries either). `repo` is the packer kit's `upstream` folder.
+    /// Puts the game's kit where the packer reads it: `<repo>/games/<title ID>/` when `<repo>/games` exists (the B layout), else
+    /// `<repo>/dm/games/<title ID>/` (0.2.x and earlier), keeping the packer's own `patches.py` and `pc_build.tsv` (no kit carries
+    /// either). `repo` is the packer kit's `upstream` folder.
     pub fn place(&self, kit: &Kit, repo: &Path) -> Result<(), Error> {
         let id = &kit.row.title_id;
         check_kit(&kit.path, id)?;
-        let dest = repo.join("dm").join("games").join(id);
+        let dest = base::upstream_games(repo).join(id);
         if dest.is_dir() {
             for e in fs::read_dir(&dest)? {
                 let e = e?;
@@ -630,7 +631,7 @@ impl Kits {
                 }
             }
         }
-        let prefix = format!("dm/games/{id}/");
+        let prefixes = [format!("dm/games/{id}/"), format!("games/{id}/")];
         let mut z = zip::ZipArchive::new(File::open(&kit.path)?)
             .map_err(|e| refused(format!("{}: {e}", kit.row.file)))?;
         for i in 0..z.len() {
@@ -641,7 +642,11 @@ impl Kits {
                 .name()
                 .map_err(|e| refused(format!("{}: {e}", kit.row.file)))?
                 .into_owned();
-            let Some(rel) = name.strip_prefix(&prefix).map(str::to_string) else {
+            let Some(rel) = prefixes
+                .iter()
+                .find_map(|p| name.strip_prefix(p.as_str()))
+                .map(str::to_string)
+            else {
                 continue;
             };
             if f.is_dir() || rel.is_empty() {
@@ -737,8 +742,9 @@ pub fn check_kit(path: &Path, title_id: &str) -> Result<(), Error> {
         .unwrap_or_default();
     let mut z = zip::ZipArchive::new(File::open(path)?)
         .map_err(|e| refused(format!("{name} is not a zip: {e}")))?;
-    let (tables, play) = (
+    let (old_tables, new_tables, play) = (
         format!("dm/games/{title_id}/"),
+        format!("games/{title_id}/"),
         format!("profiles/{title_id}."),
     );
     let mut total = 0u64;
@@ -754,7 +760,8 @@ pub fn check_kit(path: &Path, title_id: &str) -> Result<(), Error> {
             )));
         }
         let ours = n == "kit.tsv"
-            || n.starts_with(&tables)
+            || n.starts_with(&old_tables)
+            || n.starts_with(&new_tables)
             || n.starts_with(&play) && !n[play.len()..].contains('/');
         if f.enclosed_name().is_none() || n.contains('\\') || !ours {
             return Err(refused(format!(
@@ -777,7 +784,9 @@ pub fn check_kit(path: &Path, title_id: &str) -> Result<(), Error> {
     if !tsv.lines().any(|l| l == format!("title_id\t{title_id}")) {
         return Err(refused(format!("{name} is not the kit of {title_id}")));
     }
-    if z.by_name(&format!("{tables}game.tsv")).is_err() {
+    if z.by_name(&format!("{old_tables}game.tsv")).is_err()
+        && z.by_name(&format!("{new_tables}game.tsv")).is_err()
+    {
         return Err(refused(format!("{name} has no game.tsv")));
     }
     Ok(())

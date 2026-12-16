@@ -1,6 +1,6 @@
 // Developed by @davdxpx
 //! The kits a build needs, from `kits` (docs/plan/rust.md): the packer kit (the newest of this system's packers listing it drives,
-//! else the floor its release.json names) and the game's build kit, placed under the packer's `dm/games/<title ID>/`. Nothing is
+//! else the floor its release.json names) and the game's build kit, placed under the packer's `games/<title ID>/` (or `dm/games/<title ID>/` before the B layout). Nothing is
 //! fetched without the user's yes; with what is on the PC, a build needs no network.
 
 use build::builder::KitSource;

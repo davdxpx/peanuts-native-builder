@@ -64,13 +64,20 @@ pub fn props(text: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// The first three numbers of a version, compared as Python compares tuples.
+/// The numbers of a version up to a hotfix number (0.2.2.1), a missing one 0, compared as Python compares tuples; empty when
+/// it has no number.
 pub fn version_of(name: &str) -> Vec<u64> {
-    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
-    RE.find_iter(name)
-        .take(3)
-        .filter_map(|m| m.as_str().parse().ok())
-        .collect()
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(\.\d+){0,3}").unwrap());
+    let mut v: Vec<u64> = RE.find(name).map_or(Vec::new(), |m| {
+        m.as_str()
+            .split('.')
+            .filter_map(|p| p.parse().ok())
+            .collect()
+    });
+    if !v.is_empty() {
+        v.resize(4, 0);
+    }
+    v
 }
 
 pub fn app_version(adb: &Adb, transport: &str, package: &str) -> Result<String> {

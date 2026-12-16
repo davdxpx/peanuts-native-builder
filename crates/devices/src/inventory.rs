@@ -745,13 +745,11 @@ pub fn state_words(key: &str) -> (&'static str, &'static str) {
 pub fn chain(repo_dir: &Path) -> String {
     static RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"#define DMSH_VK_CHAIN "([0-9a-f]+)""#).unwrap());
-    std::fs::read_to_string(
-        repo_dir
-            .join("dm")
-            .join("gfx")
-            .join("nvn")
-            .join("dmsh_chain_vk.h"),
-    )
+    std::fs::read_to_string(base::upstream_file(
+        repo_dir,
+        "engine/gfx/nvn/dmsh_chain_vk.h",
+        "dm/gfx/nvn/dmsh_chain_vk.h",
+    ))
     .ok()
     .and_then(|t| RE.captures(&t).map(|c| c[1].to_string()))
     .unwrap_or_default()
@@ -759,8 +757,7 @@ pub fn chain(repo_dir: &Path) -> String {
 
 /// The game versions a profile supports: {update number: the version players see}; empty without a profile.
 pub fn profile_builds(repo_dir: &Path, app: &str) -> BTreeMap<u64, String> {
-    let Ok(text) = std::fs::read(repo_dir.join("dm").join("games").join(app).join("game.tsv"))
-    else {
+    let Ok(text) = std::fs::read(base::upstream_games(repo_dir).join(app).join("game.tsv")) else {
         return BTreeMap::new();
     };
     String::from_utf8_lossy(&text)
@@ -855,12 +852,14 @@ pub fn state(game: &Game, inv: &Inventory, judge: &Judge, copying: bool) -> Game
         return say("copying", "");
     }
     if !judge.peanuts.is_empty() && !version.is_empty() && version != judge.peanuts {
+        // the hotfix number only where the versions differ in nothing else
+        let (have, want) = match (base::shown(version), base::shown(&judge.peanuts)) {
+            (a, b) if a == b => (version, judge.peanuts.as_str()),
+            short => short,
+        };
         return say(
             "update_app",
-            &format!(
-                "The device has Peanuts Native {version}, the PC builds for {}",
-                judge.peanuts
-            ),
+            &format!("The device has Peanuts Native {have}, the PC builds for {want}"),
         );
     }
     if !phone_only.is_empty() && game.app_state != "ready" {

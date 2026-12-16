@@ -235,7 +235,8 @@ pub fn release() -> (String, Option<kits::PackerKit>) {
         return (String::new(), None);
     };
     let peanuts = info
-        .get("peanuts")
+        .get("peanuts_full")
+        .or_else(|| info.get("peanuts"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
@@ -455,7 +456,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     let Some(mut b) = self::backend() else { return };
     b.as_mut()
         .set_builder_version(qs(&base::builder_version(&base::app_root())));
-    b.as_mut().set_version(qs(&version));
+    b.as_mut().set_version(qs(base::shown(&version)));
     // what 1.2's Backend starts with (OPTIONS and the maps it sets in __init__)
     b.as_mut().set_state(qs("empty"));
     b.as_mut().set_options(obj(serde_json::json!({
@@ -1428,11 +1429,13 @@ fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
             };
             let words = match source.packers.path(&f.kit) {
                 Some(dir) => format!(
-                    "Peanuts Native {version}  ·  {}",
+                    "Peanuts Native {}  ·  {}",
+                    base::shown(&version),
                     crate::prepare::size_words(folder_size(&dir))
                 ),
                 None => format!(
-                    "Peanuts Native {version}. Not on this PC yet ({}): it is fetched before the first build.",
+                    "Peanuts Native {}. Not on this PC yet ({}): it is fetched before the first build.",
+                    base::shown(&version),
                     crate::prepare::size_words(f.kit.size)
                 ),
             };
@@ -1633,7 +1636,7 @@ fn load_profiles() {
                     .collect();
                 let manifest = kits.manifest().unwrap_or_default();
                 (
-                    format!("Peanuts Native {app}"),
+                    format!("Peanuts Native {}", base::shown(app)),
                     game_rows(&games, &manifest, &on_pc),
                 )
             }
@@ -3663,7 +3666,7 @@ fn show_updates() {
     let Some(mut q) = object!(updates) else {
         return;
     };
-    let release = u.release().map(|r| serde_json::json!({ "builder": r.builder, "peanuts": r.peanuts, "upstream": r.upstream, "files": r.files }));
+    let release = u.release().map(|r| serde_json::json!({ "builder": r.builder, "peanuts": base::shown(&r.peanuts), "upstream": r.upstream, "files": r.files }));
     let (fraction, words) = u.progress();
     q.as_mut().set_state(qs(&u.state()));
     q.as_mut().set_release(obj(release.unwrap_or(Value::Null)));
