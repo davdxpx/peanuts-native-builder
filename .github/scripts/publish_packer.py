@@ -40,12 +40,14 @@ TAG = "packer"
 WORKFLOW = "Packer kit"
 # each system's artifact and the list naming its kits (packer_kit.LISTS says how its kits are named)
 SYSTEMS = (("packer-kit-", "packers.json"), ("packer-kit-linux-", "packers-linux-x86_64.json"))
+# a Peanuts Native version: MAJOR.MINOR.PATCH, or with the hotfix number of a fix release (0.2.2.1)
+VERSION = r"\d+\.\d+\.\d+(?:\.\d+)?"
 
 
 def system_of(artifact: str) -> str | None:
     """The list a packer kit artifact goes into, by the artifact's name; None for another artifact."""
     for prefix, listing in SYSTEMS:
-        if re.fullmatch(re.escape(prefix) + r"\d+\.\d+\.\d+", artifact):
+        if re.fullmatch(re.escape(prefix) + VERSION, artifact):
             return listing
     return None
 
@@ -109,7 +111,7 @@ def check_artifact(folder: Path, listing: str = "packers.json") -> tuple[dict, P
     """(packer-meta.json, the kit) of a downloaded artifact for the list `listing`, every field checked."""
     meta = json.loads((folder / "packer-meta.json").read_text(encoding="utf-8-sig"))
     peanuts, tag, upstream = (str(meta.get(k) or "") for k in ("peanuts", "tag", "upstream"))
-    if not re.fullmatch(r"\d+\.\d+\.\d+", peanuts):
+    if not re.fullmatch(VERSION, peanuts):
         raise Refused(f"packer-meta.json names no Peanuts Native version ({peanuts!r})")
     if not re.fullmatch(r"v[0-9A-Za-z.-]{1,40}", tag):
         raise Refused(f"packer-meta.json names no release tag ({tag!r})")

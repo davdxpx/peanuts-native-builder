@@ -147,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
             installed = signing.require_installed((folder / "release.json").read_bytes(), (folder / "release.json.sig").read_bytes(),
                                                   {**({"the latest release": latest} if latest else {}), "the run's commit": meta["commit"]})
             cmd = create_command(folder, meta, info)
-            print(f"{meta['title']}\n  commit {meta['commit'][:8]}, Peanuts Native {info['peanuts']} ({info['upstream']})")
+            print(f"{meta['title']}\n  commit {meta['commit'][:8]}, Peanuts Native {info.get('peanuts_full', info['peanuts'])} ({info['upstream']})")
             print(f"  release.json signed, checks out with keys/{pub.name}")
             for line in installed:
                 print(f"  {line}")

@@ -45,6 +45,13 @@ class ReleaseFilesTests(unittest.TestCase):
         self.assertEqual(r["linux"], {"files": {LINUX[0]: sha(f, LINUX[0])},
                                       "packer": {"name": LINUX[1], "sha256": sha(f, LINUX[1]), "size": (f / LINUX[1]).stat().st_size}})
 
+    def test_a_hotfix_of_peanuts_native_goes_into_peanuts_full(self) -> None:
+        # builders up to 1.4.5 take only MAJOR.MINOR.PATCH in peanuts
+        r = release_files.info(folder(WINDOWS), "1.4.0", "0.2.2.1", "abd711af", windows_only=True)
+        self.assertEqual(list(r)[:3], ["builder", "peanuts", "peanuts_full"])
+        self.assertEqual((r["peanuts"], r["peanuts_full"]), ("0.2.2", "0.2.2.1"))
+        self.assertIn("Peanuts Native 0.2.2**", release_files.notes("Peanuts Native {version}**", r))
+
     def test_a_release_without_linux_only_when_asked_for(self) -> None:
         # without the Linux files and without the run's windows_only input: no release
         with self.assertRaisesRegex(SystemExit, "--windows-only"):

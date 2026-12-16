@@ -88,6 +88,17 @@ class PublishPackerTests(unittest.TestCase):
         # the first kit ever: no list yet
         self.assertEqual(len(json.loads(publish_packer.new_list(None, meta, kit))), 1)
 
+    def test_a_hotfix_of_peanuts_native_is_a_version_of_its_own(self) -> None:
+        meta, kit = publish_packer.check_artifact(artifact(self.dir, peanuts="0.2.2.1", tag="v0.2.2.1-1"))
+        self.assertEqual(publish_packer.tag_version(meta["tag"]), "0.2.2.1")
+        old = publish_packer.listing_bytes([{"format": 1, "peanuts": "0.2.2", "upstream": "7ee9f0c9", "name": "packer-7ee9f0c9.zip",
+                                             "size": 1, "sha256": "0" * 64}])
+        self.assertEqual([e["peanuts"] for e in json.loads(publish_packer.new_list(old, meta, kit))], ["0.2.2", "0.2.2.1"])
+        for i, bad in enumerate(("0.2.2.1.1", "0.2.2.", "0.2.2.x")):
+            (self.dir / f"bad{i}").mkdir()
+            with self.subTest(bad), self.assertRaisesRegex(signing.Refused, "version"):
+                publish_packer.check_artifact(artifact(self.dir / f"bad{i}", peanuts=bad))
+
     def test_a_version_listed_already_is_refused(self) -> None:
         meta, kit = publish_packer.check_artifact(artifact(self.dir))
         listed = publish_packer.new_list(None, meta, kit)
@@ -157,7 +168,10 @@ class PublishPackerTests(unittest.TestCase):
     def test_each_artifact_goes_into_its_systems_list(self) -> None:
         self.assertEqual(publish_packer.system_of("packer-kit-0.1.12"), "packers.json")
         self.assertEqual(publish_packer.system_of("packer-kit-linux-0.1.12"), "packers-linux-x86_64.json")
-        for other in ("release-1.4.0", "packer-kit-", "packer-kit-linux-", "packer-kit-0.1", "packer-kit-arm-0.1.12"):
+        self.assertEqual(publish_packer.system_of("packer-kit-0.2.2.1"), "packers.json")
+        self.assertEqual(publish_packer.system_of("packer-kit-linux-0.2.2.1"), "packers-linux-x86_64.json")
+        for other in ("release-1.4.0", "packer-kit-", "packer-kit-linux-", "packer-kit-0.1", "packer-kit-arm-0.1.12",
+                      "packer-kit-0.2.2.1.1", "packer-kit-0.2.2."):
             self.assertIsNone(publish_packer.system_of(other), other)
 
     def test_the_linux_kit_goes_into_the_linux_list_only(self) -> None:

@@ -9,7 +9,8 @@ have made them (docs/specs/versioning.md, docs/plan/linux.md).
 The folder holds PeanutsBuilder-Windows-Portable-<builder>.zip, PeanutsBuilder-Setup-<builder>.exe, packer-<upstream>.zip, and,
 when the Linux build ran, PeanutsBuilder-Linux-x86_64-<builder>.AppImage and packer-<upstream>-linux-x86_64.zip. release.json keeps
 the keys 1.2 and 1.3 read (builder, peanuts, upstream, files with the setup and the zip, packer, peanuts_apk); the Linux files go
-under `linux`, which only the Linux builder reads.
+under `linux`, which only the Linux builder reads. peanuts is always MAJOR.MINOR.PATCH; a Peanuts Native hotfix (0.2.2.1) adds
+peanuts_full, which builders from 1.4.6 read.
 """
 from __future__ import annotations
 
@@ -40,7 +41,9 @@ def info(folder: Path, builder: str, peanuts: str, upstream: str, apk: tuple[str
     missing = [n for n in [*windows, f"packer-{upstream}.zip"] if not (folder / n).is_file()]
     if missing:
         raise SystemExit(f"not in {folder}: {', '.join(missing)}")
-    out = {"builder": builder, "peanuts": peanuts, "upstream": upstream,
+    # builders up to 1.4.5 refuse a release.json whose peanuts has a hotfix number (0.2.2.1): it goes into peanuts_full
+    short = ".".join(peanuts.split(".")[:3])
+    out = {"builder": builder, "peanuts": short, **({"peanuts_full": peanuts} if short != peanuts else {}), "upstream": upstream,
            "files": {n: sha256(folder / n) for n in windows},
            "packer": kit(folder / f"packer-{upstream}.zip")}
     if apk:

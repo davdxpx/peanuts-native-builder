@@ -87,7 +87,7 @@ pub fn appimage_name(version: &str) -> String {
     )
 }
 
-/// `release.json`, with the fields self-update reads.
+/// `release.json`, with the fields self-update reads; `peanuts` is `peanuts_full` when the file has it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     pub builder: String,
@@ -112,8 +112,14 @@ pub fn parse_release_for(raw: &[u8], linux: bool) -> Option<Release> {
     let data: Map<String, Value> = serde_json::from_slice(raw).ok()?;
     let text = |k: &str| data.get(k).and_then(Value::as_str).map(str::to_string);
     let (builder, peanuts, upstream) = (text("builder")?, text("peanuts")?, text("upstream")?);
+    // `peanuts` stays MAJOR.MINOR.PATCH, which builders up to 1.4.5 require; `peanuts_full` carries a hotfix number (0.2.2.1)
+    let full = match data.get("peanuts_full") {
+        Some(v) => v.as_str()?.to_string(),
+        None => peanuts.clone(),
+    };
     if crate::version_key(&builder).is_none()
         || crate::version_key(&peanuts).is_none()
+        || crate::version_key(&full).is_none()
         || !hex(&upstream, 7..=40)
     {
         return None;
@@ -141,7 +147,7 @@ pub fn parse_release_for(raw: &[u8], linux: bool) -> Option<Release> {
     };
     fits.then_some(Release {
         builder,
-        peanuts,
+        peanuts: full,
         upstream,
         files,
     })

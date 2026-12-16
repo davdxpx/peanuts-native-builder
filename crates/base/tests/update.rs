@@ -298,6 +298,15 @@ fn the_linux_builder_reads_only_its_appimage() {
 }
 
 #[test]
+fn a_hotfix_of_peanuts_native_reads_from_peanuts_full() {
+    let mut v = good();
+    (v["peanuts"], v["peanuts_full"]) = ("0.2.2".into(), "0.2.2.1".into());
+    assert_eq!(parse(&v).unwrap().peanuts, "0.2.2.1");
+    v["peanuts"] = "0.2.2.1".into();
+    assert_eq!(parse(&v).unwrap().peanuts, "0.2.2.1");
+}
+
+#[test]
 fn a_release_json_that_fails_any_check_is_ignored() {
     let r = parse(&good()).unwrap();
     assert_eq!(
@@ -329,6 +338,8 @@ fn a_release_json_that_fails_any_check_is_ignored() {
             serde_json::json!({"PeanutsBuilder-Setup.exe": &SHA[1..], "PeanutsBuilder-Windows-Portable.zip": SHA}),
         ),
         ("peanuts", serde_json::Value::Null),
+        ("peanuts_full", "0.2.2.1-1".into()),
+        ("peanuts_full", 0.into()),
     ];
     for (key, value) in changes {
         let mut bad = good();

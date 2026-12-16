@@ -126,7 +126,7 @@ jobs:
             RELEASE=true
           elif [ "$EVENT" = "schedule" ]; then
             # the base of the latest builder release, from its release.json; none (before 1.0) means unknown: no release by itself
-            BASE=$(gh release download --repo "${{ github.repository }}" --pattern release.json --output - 2>/dev/null | jq -r '.peanuts // empty' || true)
+            BASE=$(gh release download --repo "${{ github.repository }}" --pattern release.json --output - 2>/dev/null | jq -r '.peanuts_full // .peanuts // empty' || true)
             if [ -z "$BASE" ]; then
               echo "The latest builder release has no release.json; not releasing by itself."
               BUILD=false
