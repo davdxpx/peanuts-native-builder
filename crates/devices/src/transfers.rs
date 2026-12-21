@@ -1141,9 +1141,7 @@ pub fn move_to_pc(
         let mut found = Vec::new();
         for path in paths {
             match sync.stat(path)? {
-                Some(st) if st.is_file() => {
-                    found.push((path.clone(), st.size, st.mtime))
-                }
+                Some(st) if st.is_file() => found.push((path.clone(), st.size, st.mtime)),
                 _ => return Err(Error::Transfer(format!("{path} is not on {name}"))),
             }
         }

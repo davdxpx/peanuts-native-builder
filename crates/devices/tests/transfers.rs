@@ -466,8 +466,8 @@ fn removing_only_what_was_confirmed() {
             let st = adb.stat(SERIAL, p).unwrap().unwrap();
             Confirmed {
                 path: p.to_string(),
-                size: st.size as u64,
-                mtime: st.mtime as u64,
+                size: st.size,
+                mtime: st.mtime,
             }
         })
         .collect();

@@ -109,10 +109,12 @@ fn stop_server_stops_only_one_it_started() {
     let port = free_port();
     let mut server = None;
     let client = Adb::at(port);
-    assert!(client.start_server_with(Some(&exe), Duration::from_secs(5), |_, p, _| {
-        server = Some(FakeAdb::start_on(p, &tmp, THOR, None));
-        true
-    }));
+    assert!(
+        client.start_server_with(Some(&exe), Duration::from_secs(5), |_, p, _| {
+            server = Some(FakeAdb::start_on(p, &tmp, THOR, None));
+            true
+        })
+    );
     assert!(client.running());
     assert!(client.stop_server());
     assert!(!client.running());
@@ -310,7 +312,10 @@ fn stat_and_listdir_keep_sizes_over_4_gib_with_v2() {
     let entries = adb.listdir(SERIAL, "/sdcard/Peanut Roms").unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "big.nup");
-    assert_eq!((entries[0].stat.size, entries[0].stat.mtime), (big, 1_700_000_000));
+    assert_eq!(
+        (entries[0].stat.size, entries[0].stat.mtime),
+        (big, 1_700_000_000)
+    );
 
     let reqs = fake.requests();
     assert!(reqs.iter().any(|r| r.starts_with("sync:LST2 ")), "{reqs:?}");

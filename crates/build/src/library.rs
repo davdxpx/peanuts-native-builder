@@ -198,7 +198,11 @@ fn mtime(path: &Path) -> Option<f64> {
 
 /// The game file's size on disk (plus its icon `.png` beside it when it is a file), or the game folder's size.
 /// Returns `(size, stamp)`; `(None, None)` when the path is empty or missing.
-fn game_size(game: &Path, prev_size: Option<u64>, prev_stamp: Option<f64>) -> (Option<u64>, Option<f64>) {
+fn game_size(
+    game: &Path,
+    prev_size: Option<u64>,
+    prev_stamp: Option<f64>,
+) -> (Option<u64>, Option<f64>) {
     if game.as_os_str().is_empty() || !game.exists() {
         return (None, None);
     }

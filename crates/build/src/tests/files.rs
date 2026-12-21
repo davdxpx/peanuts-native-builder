@@ -128,10 +128,7 @@ fn game_size_is_measured_apart_from_the_pack() {
     let bigger = vec![b'g'; 120 * 1024 * 1024];
     std::fs::write(&built.game, &bigger).unwrap();
     // advance mtime if the filesystem has coarse timestamp resolution
-    let next_time = std::fs::metadata(&built.game)
-        .unwrap()
-        .modified()
-        .unwrap()
+    let next_time = std::fs::metadata(&built.game).unwrap().modified().unwrap()
         + std::time::Duration::from_secs(2);
     std::fs::File::options()
         .write(true)
