@@ -5,19 +5,19 @@
 
 use build::builder::KitSource;
 use build::game::Packer;
-use kits::{Error, Kits, PackerKit, Stage};
-use std::path::{Path, PathBuf};
+use kits::{Error, PackerKit, PnkFeed, Stage};
+use std::path::Path;
 
 /// Where the kits come from: the builder release's floor and the folders `kits` keeps them in.
 pub struct KitsPrep {
     /// release.json › packer, None for a copy run from source (it runs the packer of its own folder, without kits).
     pub floor: Option<PackerKit>,
     pub floor_url: String,
-    /// release.json › peanuts: the build kits of the floor.
+    /// release.json › peanuts: the Peanuts Native version of the floor.
     pub peanuts: String,
     pub packers: kits::Packer,
-    /// The build kits of a Peanuts Native version.
-    pub kits: Box<dyn Fn(&str) -> Kits + Send + Sync>,
+    /// The `.pnk` kit feed for a Peanuts Native version.
+    pub feed: Box<dyn Fn(&str) -> PnkFeed + Send + Sync>,
     /// The packer of the program's folder, for a copy run from source.
     pub fallback: Packer,
 }
@@ -59,10 +59,9 @@ impl KitsPrep {
     /// The packer kit to build with (no network without the user's yes).
     fn packer_kit(&self) -> Option<kits::Follow> {
         let floor = self.floor.clone()?;
-        Some(
-            self.packers
-                .follow(floor, &self.floor_url, &|app: &str| (self.kits)(app)),
-        )
+        Some(self.packers.follow(floor, &self.floor_url, &|app: &str| {
+            (self.feed)(app).sync().is_ok()
+        }))
     }
 
     /// What is missing on this PC before a build of these games, with its size, for the question: (packer bytes, build kits'
@@ -79,21 +78,24 @@ impl KitsPrep {
         } else {
             follow.kit.peanuts.clone()
         };
-        let kits = (self.kits)(&app);
-        let manifest = kits.manifest().unwrap_or_default();
-        let on_pc: Vec<PathBuf> = kits.list().into_iter().map(|l| l.path).collect();
+        let feed = (self.feed)(&app);
+        let snap = feed.cached_snapshot();
         let mut size = 0;
         let mut count = 0;
         for id in title_ids {
-            let row = manifest.get(&id.to_uppercase());
-            let there = row.is_some_and(|r| {
-                on_pc
-                    .iter()
-                    .any(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == r.file))
-            });
+            let upper = id.to_uppercase();
+            let entry = snap
+                .as_ref()
+                .and_then(|s| s.entries.iter().find(|e| e.title_id == upper));
+            let inst = feed.installed(&upper);
+            let there = match (inst, entry) {
+                (Some(i), Some(e)) => i.archive_sha256.eq_ignore_ascii_case(&e.sha256),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
             if !there {
                 count += 1;
-                size += row.map(|r| r.size).unwrap_or(0);
+                size += entry.map(|e| e.size).unwrap_or(0);
             }
         }
         (packer.is_some() || count > 0).then_some((packer, size, count))
@@ -164,15 +166,16 @@ impl KitSource for KitsPrep {
         } else {
             follow.kit.peanuts.clone()
         };
-        let kits = (self.kits)(&app);
-        let kit = kits
+        let feed = (self.feed)(&app);
+        let kit = feed
             .get(&title_id.to_uppercase(), &mut |done, total| {
                 progress("kit", done, total);
                 !stop()
             })
             .map_err(|e| kit_words(&e))?;
         let packer = packer_in(&root);
-        kits.place(&kit, &packer.repo).map_err(|e| kit_words(&e))?;
+        feed.place_for_pack(&kit.title_id, &packer.repo, None)
+            .map_err(|e| kit_words(&e))?;
         progress("kit", 1, 1);
         Ok(packer)
     }
@@ -181,6 +184,7 @@ impl KitSource for KitsPrep {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     struct Tmp(PathBuf);
     impl Drop for Tmp {
@@ -209,26 +213,40 @@ mod tests {
         if let Some(on) = allowed {
             kits::set_allowed(&settings, on).unwrap();
         }
-        let (dir, s2) = (t.0.join("kits"), settings.clone());
+        let (pnk_dir, feed_dir, trust_dir, s2) = (
+            t.0.join("pnk"),
+            t.0.join("pnk-feed"),
+            t.0.join("pnk-trust"),
+            settings.clone(),
+        );
         KitsPrep {
             floor: Some(PackerKit {
                 name: floor_name(),
                 sha256: "0".repeat(64),
                 size: 108 << 20,
                 format: 1,
-                peanuts: "0.1.12".into(),
+                peanuts: "0.2.3".into(),
                 upstream: String::new(),
             }),
             floor_url: format!("{NOWHERE}{}", floor_name()),
-            peanuts: "0.1.12".into(),
+            peanuts: "0.2.3".into(),
             packers: kits::Packer {
                 dir: t.0.join("packer"),
                 settings: settings.clone(),
                 base: NOWHERE.into(),
                 keys: base::signature::update_keys(),
             },
-            kits: Box::new(move |app| {
-                Kits::with(dir.clone(), s2.clone(), NOWHERE, app, kits::KEY).unwrap()
+            feed: Box::new(move |app| {
+                PnkFeed::with(
+                    pnk_dir.clone(),
+                    feed_dir.clone(),
+                    trust_dir.clone(),
+                    s2.clone(),
+                    NOWHERE,
+                    Some(app),
+                    kits::ROOT_KEYS_TOML.as_bytes(),
+                    true,
+                )
             }),
             fallback: packer_in(&t.0.join("app")),
         }

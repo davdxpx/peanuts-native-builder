@@ -43,6 +43,7 @@ use std::sync::Arc;
 
 pub const RELEASES_URL: &str = "https://github.com/davdxpx/peanuts-native-builder/releases";
 pub const PROJECT_URL: &str = "https://github.com/igawa6/peanuts-native";
+pub const KITS_URL: &str = kits::KITS_REPO_URL;
 
 /// The settings the window keeps (builder_app.PREFS), in 1.2's keys.
 const PREFS: [&str; 10] = [
@@ -290,18 +291,67 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
     b
 }
 
-/// The game tables the builder reads: in a release, the signed kit index of the Peanuts Native version it follows (None until one
-/// is on this PC: whether a game builds is then not known); a copy without release.json reads its packer folder's own.
+/// The game tables the builder reads: in a release, the signed `peanuts-kits` feed (None until synced);
+/// a copy without `release.json` reads its packer folder's own.
 fn game_tables() -> build::game::Tables {
     let (peanuts, floor) = release();
     if floor.is_none() {
         return build::game::Tables::Packer;
     }
     let app = followed_app().unwrap_or(peanuts);
-    let index = kits::Kits::new(&app)
-        .index()
-        .and_then(|text| build::game::parse_index(&text, &app));
-    build::game::Tables::Index(index.map(Arc::new))
+    let feed = kits::PnkFeed::new(&app);
+    let Some(snap) = feed.cached_snapshot() else {
+        return build::game::Tables::Index(None);
+    };
+    let packer_repo = followed_packer_repo();
+    let mut games = std::collections::BTreeMap::new();
+    for entry in snap.entries {
+        if entry.title_id.eq_ignore_ascii_case("fixes") {
+            continue;
+        }
+        let builds = entry_builds(&feed, &entry.title_id, packer_repo.as_deref());
+        games.insert(
+            entry.title_id.clone(),
+            build::game::Indexed {
+                name: entry.name,
+                builds,
+            },
+        );
+    }
+    build::game::Tables::Index(Some(Arc::new(games)))
+}
+
+fn entry_builds(
+    feed: &kits::PnkFeed,
+    title_id: &str,
+    packer_repo: Option<&std::path::Path>,
+) -> build::game::Builds {
+    if let Some(inst) = feed.installed(title_id)
+        && !inst.builds.is_empty()
+    {
+        return inst.builds.into_iter().collect();
+    }
+    packer_repo
+        .map(|repo| build::game::profile_builds(repo, title_id))
+        .unwrap_or_default()
+}
+
+fn followed_packer_repo() -> Option<PathBuf> {
+    let f = base::read_json::<kits::Follow>(&kits::Packer::default().dir.join("followed.json"))
+        .and_then(Result::ok)?;
+    kits::Packer::default()
+        .path(&f.kit)
+        .map(|dir| dir.join("upstream"))
+}
+
+fn active_app() -> String {
+    followed_app()
+        .or_else(|| {
+            let v = release().0;
+            (!v.is_empty()).then_some(v)
+        })
+        .or_else(|| with(|s| s.builder.peanuts.clone()))
+        .unwrap_or_default()
 }
 
 /// The kit index on this PC may have changed: the builder reads its game tables again (the game shown follows), and the Games
@@ -324,7 +374,7 @@ fn kit_source() -> Arc<crate::prepare::KitsPrep> {
         floor_url,
         peanuts,
         packers: kits::Packer::default(),
-        kits: Box::new(|app: &str| kits::Kits::new(app)),
+        feed: Box::new(|app: &str| kits::PnkFeed::new(app)),
         fallback: crate::prepare::packer_in(&base::app_root()),
     })
 }
@@ -1283,7 +1333,7 @@ pub fn profiles_result(
     }
 }
 
-/// The newest packer of packers.json, and the signed manifest, index and history of its build kits, on a thread.
+/// Syncs the signed `peanuts-kits` `.pnk` feed, updates installed `.pnk` kits, and checks `packers.json` in a release.
 fn refresh_kits() {
     let Some(mut b) = backend() else { return };
     let mut profiles = from_qmap(&b.profiles().clone());
@@ -1291,13 +1341,14 @@ fn refresh_kits() {
     profiles.insert("message".into(), Value::String(String::new()));
     b.as_mut().set_profiles(qmap(&profiles));
     let (peanuts, floor) = release();
+    let source_app = active_app();
     let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
         let (app, update_needed, refused) = match floor {
             Some(floor) => {
                 let url = floor.url(&base::builder_version(&base::app_root()));
-                let follow =
-                    kits::Packer::default().follow(floor, &url, &|app: &str| kits::Kits::new(app));
+                let follow = kits::Packer::default()
+                    .follow(floor, &url, &|v: &str| kits::PnkFeed::new(v).sync().is_ok());
                 let app = if follow.kit.peanuts.is_empty() {
                     peanuts.clone()
                 } else {
@@ -1305,13 +1356,19 @@ fn refresh_kits() {
                 };
                 (app, follow.update_needed, follow.refused)
             }
-            None => (peanuts.clone(), false, String::new()),
+            None => (source_app, false, String::new()),
         };
-        let kits = kits::Kits::new(&app);
-        let got = kits
-            .refresh()
-            .and_then(|()| kits.update())
-            .map(|_| update_needed);
+        let feed = kits::PnkFeed::new(&app);
+        let (trust_note, got) = match feed.sync() {
+            Ok(snap) => {
+                let note = snap.trust_note;
+                let res = feed
+                    .update_installed(&mut |_, _| true)
+                    .map(|_| update_needed);
+                (note, res)
+            }
+            Err(e) => (None, Err(e)),
+        };
         let _ = qt.queue(move |_| {
             let (state, message, said) = profiles_result(&got);
             if !refused.is_empty() {
@@ -1319,6 +1376,13 @@ fn refresh_kits() {
                     s.builder
                         .log
                         .add(&format!("[WARN] {}", refused_words(&refused)), "")
+                });
+            }
+            if let Some(note) = trust_note {
+                with(|s| {
+                    s.builder
+                        .log
+                        .add(&format!("[WARN] Kit trust refresh: {note}"), "")
                 });
             }
             if let Err(e) = &got {
@@ -1356,10 +1420,10 @@ fn fetch_kit(title_id: String) {
     }
     profiles.insert("getting".into(), Value::String(title_id.clone()));
     b.as_mut().set_profiles(qmap(&profiles));
-    let app = followed_app().unwrap_or_else(|| release().0);
+    let app = active_app();
     let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
-        let got = kits::Kits::new(&app).get(&title_id, &mut |_, _| true);
+        let got = kits::PnkFeed::new(&app).get(&title_id, &mut |_, _| true);
         let _ = qt.queue(move |_| {
             if let Some(mut b) = backend() {
                 let mut profiles = from_qmap(&b.profiles().clone());
@@ -1368,6 +1432,14 @@ fn fetch_kit(title_id: String) {
             }
             match got {
                 Ok(_) => toast("Kit fetched"),
+                Err(kits::Error::Refused(why)) => {
+                    with(|s| {
+                        s.builder
+                            .log
+                            .add(&format!("[ERROR] The kit of {title_id} was refused: {why}"), "")
+                    });
+                    toast(&why);
+                }
                 Err(e) => {
                     with(|s| {
                         s.builder
@@ -1392,6 +1464,8 @@ pub struct KitListRust {
     pub(crate) packer: QString,
     pub(crate) update_needed: bool,
     pub(crate) refused: QString,
+    pub(crate) feed_status: QString,
+    pub(crate) trust_status: QString,
     pub(crate) list: QList_QVariant,
     pub(crate) size: QString,
 }
@@ -1407,11 +1481,13 @@ pub struct KitView {
     pub update_needed: bool,
     /// Why the list of newer packers was refused (docs/specs/signing.md); empty when it was not.
     pub refused: String,
+    pub feed_status: String,
+    pub trust_status: String,
     pub list: Vec<Value>,
     pub size: String,
 }
 
-/// A build kit's row: its game, version, size and what's new in it.
+/// A build kit's row: its version, size, optional tier/update label, and notes.
 pub fn kit_words(version: &str, size: u64, notes: &[(String, String)]) -> String {
     let mut parts = Vec::new();
     if !version.is_empty() {
@@ -1425,13 +1501,18 @@ pub fn kit_words(version: &str, size: u64, notes: &[(String, String)]) -> String
     parts.join("  ·  ")
 }
 
+/// Human-readable date part (`YYYY-MM-DD`) of an RFC 3339 feed timestamp.
+fn feed_date(generated_at: &str) -> &str {
+    generated_at.get(..10).unwrap_or(generated_at)
+}
+
 /// Settings › Kits, on a thread (the packer's follow may ask GitHub when kit downloads are allowed).
 fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
     let source = kit_source();
     let follow = source.floor.clone().map(|floor| {
-        source
-            .packers
-            .follow(floor, &source.floor_url, &|app: &str| kits::Kits::new(app))
+        source.packers.follow(floor, &source.floor_url, &|v: &str| {
+            kits::PnkFeed::new(v).cached_snapshot().is_some()
+        })
     });
     let (packer, update_needed, app) = match &follow {
         Some(f) => {
@@ -1457,7 +1538,7 @@ fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
         None => (
             "The packer of the builder's own folder (a copy without release.json)".to_string(),
             false,
-            source.peanuts.clone(),
+            active_app(),
         ),
     };
     let refused = follow
@@ -1465,19 +1546,80 @@ fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
         .filter(|r| !r.is_empty())
         .map(|r| refused_words(&r))
         .unwrap_or_default();
-    let listed = kits::Kits::new(&app).list();
+    let feed = kits::PnkFeed::new(&app);
+    let snap = feed.cached_snapshot();
+    let feed_status = match &snap {
+        Some(s) => format!(
+            "peanuts-kits  ·  {} kits  ·  {}",
+            s.entries
+                .iter()
+                .filter(|e| !e.title_id.eq_ignore_ascii_case("fixes"))
+                .count(),
+            feed_date(&s.generated_at)
+        ),
+        None => "Not synced yet".to_string(),
+    };
+    let trust = feed.trust_status();
+    let mut trust_parts = Vec::new();
+    if !trust.root_key_id.is_empty() {
+        trust_parts.push(format!("Root key {}", trust.root_key_id));
+    }
+    if trust.delegations_serial > 0 {
+        trust_parts.push(format!("Delegations {}", trust.delegations_serial));
+    }
+    if trust.revocations_serial > 0 {
+        trust_parts.push(format!("Revocations {}", trust.revocations_serial));
+    }
+    if let Some(err) = trust.last_error.as_deref().filter(|s| !s.is_empty()) {
+        trust_parts.push(err.to_string());
+    }
+    let trust_status = trust_parts.join("  ·  ");
+
+    let listed = feed.list_installed();
     let total: u64 = listed.iter().map(|l| l.size).sum();
     let list = listed
         .iter()
         .map(|l| {
-            let name = names.get(&l.title_id.to_uppercase()).cloned().unwrap_or_else(|| l.title_id.clone());
-            serde_json::json!({ "titleId": l.title_id, "name": name, "words": kit_words(&l.version, l.size, &l.notes) })
+            let name = if l.name.is_empty() {
+                names
+                    .get(&l.title_id.to_uppercase())
+                    .cloned()
+                    .unwrap_or_else(|| l.title_id.clone())
+            } else {
+                l.name.clone()
+            };
+            let mut notes = Vec::new();
+            if let Some(n) = l.notes.as_deref().filter(|s| !s.is_empty()) {
+                notes.push(("note".to_string(), n.to_string()));
+            }
+            if let Some(e) = snap
+                .as_ref()
+                .and_then(|s| s.entries.iter().find(|e| e.title_id == l.title_id))
+                && e.has_update
+            {
+                let badge = e.impact.badge_label();
+                notes.push((
+                    "update".to_string(),
+                    if badge.is_empty() {
+                        format!("Update {} available", e.kit_version)
+                    } else {
+                        format!("{badge}: {}", e.kit_version)
+                    },
+                ));
+            }
+            serde_json::json!({
+                "titleId": l.title_id,
+                "name": name,
+                "words": kit_words(&l.version, l.size, &notes),
+            })
         })
         .collect();
     KitView {
         packer,
         update_needed,
         refused,
+        feed_status,
+        trust_status,
         list,
         size: crate::prepare::size_words(total),
     }
@@ -1529,11 +1671,13 @@ fn show_kits() {
                 k.as_mut().set_packer(qs(&view.packer));
                 k.as_mut().set_update_needed(view.update_needed);
                 k.as_mut().set_refused(qs(&view.refused));
+                k.as_mut().set_feed_status(qs(&view.feed_status));
+                k.as_mut().set_trust_status(qs(&view.trust_status));
                 k.as_mut().set_list(qlist(&view.list));
                 k.as_mut().set_size(qs(&view.size));
                 k.changed();
             }
-            // with kit downloads allowed, the follow fetched the newest index
+            // keep the Games page and build tables in sync with any refreshed feed snapshot
             tables_changed();
         });
     });
@@ -1549,14 +1693,15 @@ impl KitList {
     }
     /// Removes a game's build kit from this PC; a pack built with it stays as it is.
     pub fn remove(self: Pin<&mut Self>, title_id: QString) {
-        let app = followed_app().unwrap_or_else(|| release().0);
-        match kits::Kits::new(&app).remove(&title_id.to_string()) {
+        let app = active_app();
+        match kits::PnkFeed::new(&app).remove(&title_id.to_string()) {
             Ok(_) => toast("Kit removed"),
             Err(_) => toast("The kit could not be removed"),
         }
+        tables_changed();
         show_kits();
     }
-    /// Import kits: kit files the user picked, each taken only when the signed manifest on this PC names it and it holds no code.
+    /// Import kits: signed `.pnk` kit files the user picked, verified offline against bundled root keys.
     pub fn import_kits(self: Pin<&mut Self>, urls: QList_QVariant) {
         let files: Vec<String> = urls
             .iter()
@@ -1566,13 +1711,14 @@ impl KitList {
         if files.is_empty() {
             return;
         }
-        let app = followed_app().unwrap_or_else(|| release().0);
-        let all = kits::Kits::new(&app);
+        let app = active_app();
+        let feed = kits::PnkFeed::new(&app);
         let taken = files
             .iter()
-            .filter(|f| all.import(std::path::Path::new(f)).is_ok())
+            .filter(|f| feed.import(std::path::Path::new(f)).is_ok())
             .count();
         toast(&import_words(taken, files.len()));
+        tables_changed();
         show_kits();
     }
 }
@@ -1602,63 +1748,108 @@ pub fn import_words(taken: usize, picked: usize) -> String {
     match (taken, picked) {
         (n, m) if n == m && n == 1 => "Kit imported".into(),
         (n, m) if n == m => format!("{n} kits imported"),
-        (0, _) => "No signed manifest on this PC names these files. Connect to the internet once, then import them again".into(),
-        (n, m) => format!("{n} of {m} kits imported. The others are not named by the signed manifest on this PC"),
+        (0, _) => "No picked file is a valid signed .pnk kit.".into(),
+        (n, m) => format!("{n} of {m} kits imported. The others are not valid signed .pnk kits."),
     }
 }
 
 // ---- Games ----
 
-/// The Games page's rows: each game with its versions, its build kit's size and whether that kit is on this PC.
-pub fn game_rows(
-    games: &[build::game::ProfileGame],
-    manifest: &std::collections::BTreeMap<String, kits::Row>,
-    on_pc: &[String],
+/// The Games page's rows from a verified `peanuts-kits` `.pnk` feed snapshot.
+pub fn feed_game_rows(
+    entries: &[kits::FeedEntry],
+    versions_for: impl Fn(&str) -> String,
 ) -> Vec<Value> {
+    let mut rows: Vec<(String, Value)> = entries
+        .iter()
+        .filter(|e| !e.title_id.eq_ignore_ascii_case("fixes"))
+        .map(|e| {
+            let versions = {
+                let v = versions_for(&e.title_id);
+                if v.is_empty() {
+                    format!("Kit {}", e.kit_version)
+                } else {
+                    v
+                }
+            };
+            let badge = if !e.compatible {
+                e.min_app_version
+                    .as_deref()
+                    .map(|v| format!("Needs {v}"))
+                    .unwrap_or_else(|| "Needs newer app".into())
+            } else if e.has_update {
+                e.impact.badge_label().to_string()
+            } else {
+                String::new()
+            };
+            (
+                e.name.to_lowercase(),
+                serde_json::json!({
+                    "app": e.title_id,
+                    "name": e.name,
+                    "versions": versions,
+                    "kitVersion": e.kit_version,
+                    "kit": crate::prepare::size_words(e.size),
+                    "here": e.installed && !e.has_update,
+                    "installed": e.installed,
+                    "hasUpdate": e.has_update,
+                    "compatible": e.compatible,
+                    "badge": badge,
+                    "installedVersion": e.installed_version.clone().unwrap_or_default(),
+                }),
+            )
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.into_iter().map(|(_, v)| v).collect()
+}
+
+/// Fallback Games page rows from local packer tables when no `.pnk` feed snapshot is cached yet.
+pub fn game_rows(games: &[build::game::ProfileGame]) -> Vec<Value> {
     games
         .iter()
         .map(|g| {
-            let row = manifest.get(&g.app);
             serde_json::json!({
-                "app": g.app, "name": g.name, "versions": g.versions,
-                "kit": row.map(|r| crate::prepare::size_words(r.size)).unwrap_or_default(),
-                "here": row.is_some_and(|r| on_pc.contains(&r.file)),
+                "app": g.app,
+                "name": g.name,
+                "versions": g.versions,
+                "kitVersion": "",
+                "kit": "",
+                "here": false,
+                "installed": false,
+                "hasUpdate": false,
+                "compatible": true,
+                "badge": "",
+                "installedVersion": "",
             })
         })
         .collect()
 }
 
-/// The games a profile exists for (builder_app._load_profiles), read on a thread: in a release the kit index's games with their
-/// kits, `missing` while no index is on this PC. What an update says (state, message) stays.
+/// The Games page list, read on a thread: prefers the verified `peanuts-kits` `.pnk` feed snapshot,
+/// falls back to the local packer's game folders in source builds, or sets `missing` in a release without a feed.
 fn load_profiles() {
     let (Some(packer), Some(qt)) = (with(|s| s.builder.packer.clone()), qt()) else {
         return;
     };
-    let app = release()
-        .1
-        .map(|_| followed_app().unwrap_or_else(|| release().0));
+    let is_release = release().1.is_some();
+    let app = active_app();
     std::thread::spawn(move || {
-        let games = packer.list_games();
-        let (sha, rows) = match &app {
-            Some(app) => {
-                let kits = kits::Kits::new(app);
-                let on_pc: Vec<String> = kits
-                    .list()
-                    .iter()
-                    .filter_map(|l| l.path.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    .collect();
-                let manifest = kits.manifest().unwrap_or_default();
-                (
-                    format!("Peanuts Native {}", base::shown(app)),
-                    game_rows(&games, &manifest, &on_pc),
-                )
-            }
-            None => (
-                packer.profile_sha(),
-                game_rows(&games, &Default::default(), &[]),
-            ),
+        let feed = kits::PnkFeed::new(&app);
+        let (sha, rows, missing) = if let Some(snap) = feed.cached_snapshot() {
+            let repo = packer.repo.clone();
+            let rows = feed_game_rows(&snap.entries, |id| {
+                let builds = entry_builds(&feed, id, Some(&repo));
+                builds.values().cloned().collect::<Vec<_>>().join(", ")
+            });
+            let sha = format!("peanuts-kits ({})", feed_date(&snap.generated_at));
+            (sha, rows, false)
+        } else if is_release {
+            (String::new(), Vec::new(), true)
+        } else {
+            let games = packer.list_games();
+            (packer.profile_sha(), game_rows(&games), false)
         };
-        let missing = packer.tables == build::game::Tables::Index(None);
         let _ = qt.queue(move |_| {
             if let Some(mut b) = backend() {
                 let mut profiles = from_qmap(&b.profiles().clone());
@@ -2736,11 +2927,12 @@ impl qobject::Backend {
     }
 
     pub fn open(self: Pin<&mut Self>, link: QString) {
-        qobject::open_url(&qs(if link.to_string() == "releases" {
-            RELEASES_URL
-        } else {
-            PROJECT_URL
-        }));
+        let url = match link.to_string().as_str() {
+            "releases" => RELEASES_URL,
+            "kits" => KITS_URL,
+            _ => PROJECT_URL,
+        };
+        qobject::open_url(&qs(url));
     }
 
     pub fn choose_keys(self: Pin<&mut Self>, url: QVariant) {
@@ -2836,14 +3028,16 @@ impl qobject::Backend {
         }
         refresh_kits();
     }
-    /// Games › Get kit: the game's build kit, after the kit-download question when kit downloads are not allowed.
+    /// Games › Get kit: the game's `.pnk` build kit, after the kit-download question when kit downloads are not allowed.
     pub fn get_kit(mut self: Pin<&mut Self>, title_id: QString) {
         let id = title_id.to_string();
         if kits::allowed(&base::settings_file()) != Some(true) {
-            let app = followed_app().unwrap_or_else(|| release().0);
-            let size = kits::Kits::new(&app)
-                .manifest()
-                .and_then(|m| m.get(&id).map(|r| r.size))
+            let app = active_app();
+            let upper = id.to_uppercase();
+            let size = kits::PnkFeed::new(&app)
+                .cached_snapshot()
+                .and_then(|s| s.entries.into_iter().find(|e| e.title_id == upper))
+                .map(|e| e.size)
                 .unwrap_or(0);
             with(|s| s.after_kits = Some(AfterKits::Kit(id)));
             self.as_mut()
@@ -4343,7 +4537,7 @@ mod tests {
         assert_eq!(kit_words("", 286 << 10, &[]), "286 KB");
         assert_eq!(import_words(1, 1), "Kit imported");
         assert_eq!(import_words(3, 3), "3 kits imported");
-        assert!(import_words(0, 2).starts_with("No signed manifest on this PC names these files"));
+        assert!(import_words(0, 2).starts_with("No picked file is a valid signed .pnk kit"));
         assert!(import_words(1, 2).starts_with("1 of 2 kits imported"));
     }
 
@@ -4382,58 +4576,88 @@ mod tests {
 
     #[test]
     fn the_games_page_says_each_kit_and_whether_it_is_on_this_pc() {
-        let game = |app: &str, name: &str| build::game::ProfileGame {
-            app: app.into(),
-            name: name.into(),
-            versions: "1.0.4".into(),
-        };
-        let row = |app: &str, file: &str| kits::Row {
+        let entry = |app: &str,
+                     name: &str,
+                     installed: bool,
+                     has_update: bool,
+                     compatible: bool,
+                     impact: kits::UpdateImpact| kits::FeedEntry {
             title_id: app.into(),
-            version: "1.2.3".into(),
-            file: file.into(),
+            name: name.into(),
+            kit_version: "1.2.3".into(),
+            tier: "official".into(),
+            tier_level: 0,
+            engine_baseline: 0,
+            core_api: 2,
+            sha256: "a".repeat(64),
+            download_url: "https://example.invalid/k.pnk".into(),
+            min_app_version: (!compatible).then(|| "0.2.4".into()),
             size: 458_777,
-            sha256: String::new(),
-            build: String::new(),
-            play: String::new(),
+            notes: None,
+            installed,
+            installed_version: installed.then(|| "1.2.2".into()),
+            has_update,
+            compatible,
+            impact,
+            action: kits::FeedActionKind::Install,
+            reason: None,
         };
-        let manifest = [
-            (
-                "010051F0207B2000".to_string(),
-                row("010051F0207B2000", "kit-010051F0207B2000-4b7c5770c4cc.zip"),
-            ),
-            (
-                "0100000000010000".to_string(),
-                row("0100000000010000", "kit-0100000000010000-88f063c5b104.zip"),
-            ),
-        ]
-        .into_iter()
-        .collect();
-        // an older kit of the second game is on the PC, not the one the manifest names
-        let on_pc = vec![
-            "kit-010051F0207B2000-4b7c5770c4cc.zip".to_string(),
-            "kit-0100000000010000-000000000000.zip".to_string(),
-        ];
-        let rows = game_rows(
+        let rows = feed_game_rows(
             &[
-                game("010051F0207B2000", "Tomodachi Life: Living the Dream"),
-                game("0100000000010000", "Super Mario Odyssey"),
-                game("0100000000020000", "No kit"),
+                entry(
+                    "010051F0207B2000",
+                    "Tomodachi Life: Living the Dream",
+                    true,
+                    false,
+                    true,
+                    kits::UpdateImpact::None,
+                ),
+                entry(
+                    "0100000000010000",
+                    "Super Mario Odyssey",
+                    true,
+                    true,
+                    true,
+                    kits::UpdateImpact::PlayOnly,
+                ),
+                entry(
+                    "0100000000020000",
+                    "Future Game",
+                    false,
+                    false,
+                    false,
+                    kits::UpdateImpact::NeedsNewerApp,
+                ),
+                entry(
+                    "fixes",
+                    "Cross-game fixes",
+                    false,
+                    false,
+                    true,
+                    kits::UpdateImpact::FreshInstall,
+                ),
             ],
-            &manifest,
-            &on_pc,
+            |id| {
+                if id == "010051F0207B2000" {
+                    "1.0.4".into()
+                } else {
+                    String::new()
+                }
+            },
         );
-        assert_eq!(
-            rows[0],
-            serde_json::json!({ "app": "010051F0207B2000", "name": "Tomodachi Life: Living the Dream", "versions": "1.0.4", "kit": "448 KB", "here": true })
-        );
-        assert_eq!(
-            (rows[1]["kit"].as_str(), rows[1]["here"].as_bool()),
-            (Some("448 KB"), Some(false))
-        );
-        assert_eq!(
-            (rows[2]["kit"].as_str(), rows[2]["here"].as_bool()),
-            (Some(""), Some(false))
-        );
+        assert_eq!(rows.len(), 3, "fixes kit is hidden from the games table");
+        assert_eq!(rows[0]["name"], "Future Game");
+        assert_eq!(rows[0]["compatible"], false);
+        assert_eq!(rows[0]["badge"], "Needs 0.2.4");
+        assert_eq!(rows[1]["name"], "Super Mario Odyssey");
+        assert_eq!(rows[1]["versions"], "Kit 1.2.3");
+        assert_eq!(rows[1]["hasUpdate"], true);
+        assert_eq!(rows[1]["badge"], "Play update");
+        assert_eq!(rows[1]["here"], false);
+        assert_eq!(rows[2]["name"], "Tomodachi Life: Living the Dream");
+        assert_eq!(rows[2]["versions"], "1.0.4");
+        assert_eq!(rows[2]["kit"], "448 KB");
+        assert_eq!(rows[2]["here"], true);
     }
 
     #[test]

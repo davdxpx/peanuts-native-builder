@@ -705,3 +705,23 @@ fn profiles_and_games_are_read_in_either_layout() {
         "same profile files give the same hash in both layouts"
     );
 }
+
+#[test]
+fn indexed_game_without_builds_is_ready_until_pnk_is_downloaded() {
+    let t = Temp::new();
+    let mut index = std::collections::BTreeMap::new();
+    index.insert(
+        ONE.to_string(),
+        Indexed {
+            name: "SAMPLE".into(),
+            builds: Builds::new(),
+        },
+    );
+    let p = Packer {
+        python: "python".into(),
+        repo: t.0.clone(),
+        tables: Tables::Index(Some(std::sync::Arc::new(index))),
+    };
+    assert_eq!(p.support(ONE, Some(0)).support, "ready");
+    assert_eq!(p.support("0100000000000000", Some(0)).support, "profile");
+}

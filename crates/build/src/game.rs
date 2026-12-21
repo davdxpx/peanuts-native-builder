@@ -208,13 +208,10 @@ pub fn probe(
 /// The game versions a profile supports, in the profile's order: {update number: the version players see}.
 pub type Builds = IndexMap<u64, String>;
 
-/// The versions `<games>/<app>/game.tsv` builds (`games/` or `dm/games/`); empty without a profile.
-pub fn profile_builds(repo: &Path, app: &str) -> Builds {
+/// Parses `build\tv<num>\t<version>...` rows from a `game.tsv` file in order.
+pub fn parse_game_tsv_builds(text: &str) -> Builds {
     let mut builds = Builds::new();
-    let Ok(bytes) = std::fs::read(base::upstream_games(repo).join(app).join("game.tsv")) else {
-        return builds;
-    };
-    for line in String::from_utf8_lossy(&bytes).lines() {
+    for line in text.lines() {
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() >= 3
             && f[0] == "build"
@@ -227,6 +224,14 @@ pub fn profile_builds(repo: &Path, app: &str) -> Builds {
         }
     }
     builds
+}
+
+/// The versions `<games>/<app>/game.tsv` builds (`games/` or `dm/games/`); empty without a profile.
+pub fn profile_builds(repo: &Path, app: &str) -> Builds {
+    let Ok(bytes) = std::fs::read(base::upstream_games(repo).join(app).join("game.tsv")) else {
+        return Builds::new();
+    };
+    parse_game_tsv_builds(&String::from_utf8_lossy(&bytes))
 }
 
 fn label(builds: &Builds, v: u64) -> String {
@@ -388,18 +393,31 @@ impl Packer {
     /// whether the game builds is not known before it is fetched.
     pub fn support(&self, app: &str, version: Option<u64>) -> Support {
         let builds = self.builds(app);
+        let in_index = matches!(
+            &self.tables,
+            Tables::Index(Some(games)) if games.contains_key(&app.to_uppercase())
+        );
         let supported = builds.values().cloned().collect::<Vec<_>>().join(", ");
         let mut s = Support {
             supported,
             ..Support::default()
         };
         if builds.is_empty() {
-            s.support = if self.tables == Tables::Index(None) {
-                "kits"
+            if in_index {
+                s.support = if !self.phone_only_reason(app).is_empty() {
+                    "phone"
+                } else {
+                    "ready"
+                }
+                .into();
             } else {
-                "profile"
+                s.support = if self.tables == Tables::Index(None) {
+                    "kits"
+                } else {
+                    "profile"
+                }
+                .into();
             }
-            .into();
             s.supported.clear();
         } else if !self.phone_only_reason(app).is_empty() {
             s.support = "phone".into();

@@ -2,7 +2,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// The games Peanuts Native builds (in a release: its signed kit index), each with its build kit, and the update of the profiles.
+// The games Peanuts Native builds (from the signed peanuts-kits feed), each with its .pnk build kit, and the update of the profiles.
 AppPage {
     id: page
 
@@ -77,7 +77,7 @@ AppPage {
         visible: page.profiles.missing === true && page.profiles.state !== "updating" && page.profiles.message === ""
         bad: false
         title: backend.kits.allowed ? "Get the list of games" : "Allow kit downloads to see the games"
-        advice: "The games Peanuts Native builds and their build kits come from GitHub. The packer and a game's kit are fetched when you build it. Nothing is fetched before you allow it."
+        advice: "The games Peanuts Native builds and their signed build kits come from peanuts-kits on GitHub. The packer and a game's kit are fetched when you build it. Nothing is fetched before you allow it."
         Push {
             text: backend.kits.allowed ? "Get the list" : "Allow kit downloads"
             kind: "primary"
@@ -100,7 +100,7 @@ AppPage {
 
     Card {
         id: table
-        readonly property bool roomy: width > 720
+        readonly property bool roomy: width > 740
 
         width: parent.width
         pad: 6
@@ -116,9 +116,9 @@ AppPage {
                 style: "section"
                 text: page.found.length === page.profiles.games.length ? page.found.length + " games" : page.found.length + " of " + page.profiles.games.length + " games"
             }
-            Words { x: parent.width - 580; visible: table.roomy; text: "Title ID"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
-            Words { x: parent.width - 390; text: "Versions"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
-            Words { x: parent.width - 220; text: "Build kit"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
+            Words { x: parent.width - 600; visible: table.roomy; text: "Title ID"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
+            Words { x: parent.width - 420; text: "Versions"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
+            Words { x: parent.width - 250; text: "Build kit"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
         }
         Rectangle { width: parent.width - 20; x: 10; height: 1; color: Look.cardStroke }
 
@@ -151,7 +151,7 @@ AppPage {
                     anchors.left: tile.right
                     anchors.leftMargin: 15
                     anchors.right: parent.right
-                    anchors.rightMargin: table.roomy ? 600 : 410
+                    anchors.rightMargin: table.roomy ? 620 : 440
                     anchors.verticalCenter: parent.verticalCenter
                     style: "label"
                     text: modelData.name
@@ -159,7 +159,7 @@ AppPage {
                     elide: Text.ElideRight
                 }
                 Words {
-                    x: list.width - 580
+                    x: list.width - 600
                     visible: table.roomy
                     anchors.verticalCenter: parent.verticalCenter
                     style: "small"
@@ -169,8 +169,8 @@ AppPage {
                     wrapMode: Text.NoWrap
                 }
                 Words {
-                    x: list.width - 390
-                    width: 160
+                    x: list.width - 420
+                    width: 155
                     anchors.verticalCenter: parent.verticalCenter
                     style: "small"
                     color: Look.text
@@ -178,22 +178,24 @@ AppPage {
                     wrapMode: Text.NoWrap
                     elide: Text.ElideRight
                 }
-                // the build kit: its size, and on this PC or Get kit
+                // the build kit: its size, and On this PC, update badge, newer app chip, or Get kit
                 Row {
-                    x: list.width - 220
+                    x: list.width - 250
                     visible: (modelData.kit || "") !== ""
                     spacing: 10
                     anchors.verticalCenter: parent.verticalCenter
                     Words { width: 56; style: "small"; text: modelData.kit || ""; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap }
                     Chip { visible: modelData.here === true; pic: "check"; text: "On this PC"; anchors.verticalCenter: parent.verticalCenter }
+                    Chip { visible: modelData.compatible === false; pic: "info"; text: modelData.badge || "Needs newer app"; anchors.verticalCenter: parent.verticalCenter }
                     Push {
-                        visible: modelData.here !== true
-                        text: page.profiles.getting === modelData.app ? "Getting" : "Get kit"
+                        visible: modelData.here !== true && modelData.compatible !== false
+                        text: page.profiles.getting === modelData.app ? "Getting"
+                            : (modelData.hasUpdate === true ? (modelData.badge || "Update") : "Get kit")
                         kind: "soft"
                         pic: "download"
                         implicitHeight: 38
                         enabled: !page.profiles.getting && page.profiles.state !== "updating" && backend.state !== "building"
-                        Accessible.name: "Get the build kit of " + modelData.name
+                        Accessible.name: (modelData.hasUpdate === true ? "Update the build kit of " : "Get the build kit of ") + modelData.name
                         onClicked: backend.getKit(modelData.app)
                     }
                 }
