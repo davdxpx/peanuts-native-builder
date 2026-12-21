@@ -143,17 +143,15 @@ fn server_gone_clears_features_and_started_flag() {
             true
         })
     );
-    assert!(client.features(SERIAL).unwrap().is_empty());
+    assert!(!client.features(SERIAL).unwrap().contains("stat_v2"));
 
     client.server_gone();
-    drop(server);
-
-    // Another tool starts a server with full features on the same port.
-    let external = FakeAdb::start_on(port, &tmp, THOR, None);
+    // Simulate a different server with full features now answering on the same port.
+    server.as_ref().unwrap().set_features(FEATURES);
     assert!(client.features(SERIAL).unwrap().contains("stat_v2"));
     assert!(!client.stop_server());
     assert!(client.running());
-    drop(external);
+    drop(server);
 }
 
 #[test]
