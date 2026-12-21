@@ -93,6 +93,40 @@ fn the_bundled_server_starts_only_when_none_answers() {
 }
 
 #[test]
+fn stop_server_stops_only_one_it_started() {
+    let tmp = scratch("stop-own");
+    let exe = std::env::current_exe().unwrap();
+
+    // An already-running server must be left alone.
+    let existing = FakeAdb::start(&tmp, THOR, None);
+    let client = existing.adb();
+    assert!(client.start_server_with(Some(&exe), Duration::from_secs(1), |_, _, _| true));
+    assert!(!client.stop_server());
+    assert!(client.running());
+    drop(existing);
+
+    // A server launched by this client is killed by stop_server.
+    let port = free_port();
+    let mut server = None;
+    let client = Adb::at(port);
+    assert!(client.start_server_with(Some(&exe), Duration::from_secs(5), |_, p, _| {
+        server = Some(FakeAdb::start_on(p, &tmp, THOR, None));
+        true
+    }));
+    assert!(client.running());
+    assert!(client.stop_server());
+    assert!(!client.running());
+    assert!(
+        server
+            .as_ref()
+            .unwrap()
+            .requests()
+            .contains(&"host:kill".to_string())
+    );
+    assert!(!client.stop_server());
+}
+
+#[test]
 fn shell_gives_output_and_exit_code() {
     let tmp = scratch("shell");
     let fake = FakeAdb::start(

@@ -86,6 +86,7 @@ pub fn shell(f: impl Fn(&str, &str) -> Reply + Send + Sync + 'static) -> Shell {
 /// What the fake server knows and has seen; shared with the handlers.
 pub struct State {
     pub root: PathBuf,
+    port: u16,
     devices_text: Mutex<String>,
     shell: Mutex<Shell>,
     requests: Mutex<Vec<String>>,
@@ -244,6 +245,7 @@ impl FakeAdb {
         let port = listener.local_addr().expect("its address").port();
         let state = Arc::new(State {
             root: root.to_path_buf(),
+            port,
             devices_text: Mutex::new(devices.to_string()),
             shell: Mutex::new(shell.unwrap_or_else(|| Arc::new(|_: &str, _: &str| Reply::out("")))),
             requests: Mutex::default(),
@@ -342,6 +344,15 @@ fn serve_one(st: &Arc<State>, conn: &mut TcpStream) -> std::io::Result<()> {
         if request == "host:version" {
             conn.write_all(b"OKAY")?;
             return block(conn, &format!("{:04x}", 41));
+        }
+        if request == "host:kill" {
+            conn.write_all(b"OKAY")?;
+            st.open.store(false, Ordering::SeqCst);
+            for t in st.trackers.lock().unwrap().drain(..) {
+                let _ = t.shutdown(std::net::Shutdown::Both);
+            }
+            let _ = TcpStream::connect(("127.0.0.1", st.port)); // wakes the accept
+            return Ok(());
         }
         if request == "host:devices-l" {
             conn.write_all(b"OKAY")?;

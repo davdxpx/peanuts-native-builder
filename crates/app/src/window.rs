@@ -482,12 +482,13 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     if let Some(qt) = self::backend().map(|b| b.qt_thread())
         && let Some((adb, stop)) = with(|s| (s.devices.adb.clone(), s.devices.stop.clone()))
     {
-        crate::hub::start(
+        let thread = crate::hub::start(
             qt,
             adb,
             stop,
             devices::devices::bundled_adb(&base::app_root()),
         );
+        with(|s| s.devices.thread = Some(thread));
     }
     show_hub();
     show_reports();
@@ -516,12 +517,17 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
 }
 
 pub fn window_closed(_backend: Pin<&mut Backend>) {
-    with(|s| {
-        s.devices
-            .stop
-            .store(true, std::sync::atomic::Ordering::SeqCst)
+    let device = with(|s| {
+        s.devices.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        (s.devices.adb.clone(), s.devices.thread.take())
     });
     STATE.with(|s| *s.borrow_mut() = None);
+    if let Some((adb, thread)) = device {
+        adb.stop_server();
+        if let Some(t) = thread {
+            let _ = t.join();
+        }
+    }
 }
 
 pub fn drain(_backend: Pin<&mut Backend>) {

@@ -3,7 +3,8 @@
 //!
 //! The adb program stops a server of another version when it starts, so a user with Android Studio or scrcpy open would lose their
 //! devices. This crate only talks to the server that runs (port `ANDROID_ADB_SERVER_PORT`, default 5037), and
-//! [`Adb::start_server`] starts the bundled one only when none answers; nothing here ever stops a server.
+//! [`Adb::start_server`] starts the bundled one only when none answers, and [`Adb::stop_server`] stops only the server this client
+//! started (leaving an already-running server alone).
 //!
 //! Protocol as adb's own docs describe it (SERVICES.TXT, SYNC.TXT): a host request is its length as four hex digits and the
 //! request; the server answers OKAY or FAIL with a hex-length message. shell,v2 frames are one byte of kind (1 stdout, 2 stderr,
@@ -139,6 +140,7 @@ pub fn parse_devices(text: &str) -> Vec<Connection> {
 pub struct Adb {
     port: u16,
     features: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    started: Arc<Mutex<bool>>,
 }
 
 impl Default for Adb {
@@ -167,6 +169,7 @@ impl Adb {
         Self {
             port,
             features: Arc::default(),
+            started: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -201,7 +204,7 @@ impl Adb {
         self.host("host:version", Duration::from_secs(2)).is_ok()
     }
 
-    /// True when a server answers. Starts the bundled adb's server only when none does; never stops or restarts one.
+    /// True when a server answers. Starts the bundled adb's server only when none does; never stops or restarts an existing one.
     pub fn start_server(&self, adb_exe: Option<&Path>) -> bool {
         self.start_server_with(adb_exe, Duration::from_secs(10), run_start_server)
     }
@@ -213,6 +216,7 @@ impl Adb {
         wait: Duration,
         launch: impl FnOnce(&Path, u16, Duration) -> bool,
     ) -> bool {
+        let mut started = self.started.lock().expect("started");
         if self.running() {
             return true;
         }
@@ -225,11 +229,33 @@ impl Adb {
         let end = Instant::now() + wait;
         while Instant::now() < end {
             if self.running() {
+                *started = true;
                 return true;
             }
             std::thread::sleep(Duration::from_millis(200));
         }
         false
+    }
+
+    /// Stops the adb server if this client started it (via [`Adb::start_server`]). Never touches a server that was already running.
+    /// Returns true if a stop was attempted on a server we started.
+    pub fn stop_server(&self) -> bool {
+        let mut started = self.started.lock().expect("started");
+        if !*started {
+            return false;
+        }
+        if let Ok(mut s) = self.connect(Duration::from_secs(2))
+            && ask(&mut s, "host:kill").is_ok()
+        {
+            let mut drain = Vec::new();
+            let _ = s.read_to_end(&mut drain);
+            let end = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < end && self.running() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        *started = false;
+        true
     }
 
     /// The devices the server sees.

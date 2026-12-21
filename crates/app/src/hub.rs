@@ -17,6 +17,7 @@ pub struct Devices {
     pub hub: Hub,
     pub watch: Watch,
     pub stop: Arc<AtomicBool>,
+    pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Devices {
@@ -29,6 +30,7 @@ impl Devices {
             hub,
             watch,
             stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
         }
     }
 }
@@ -36,17 +38,22 @@ impl Devices {
 type Qt = cxx_qt::CxxQtThread<Backend>;
 
 /// Follows the adb server from now until the window closes. The bundled adb starts only when no server answers.
-pub fn start(qt: Qt, adb: Adb, stop: Arc<AtomicBool>, adb_exe: Option<std::path::PathBuf>) {
+pub fn start(
+    qt: Qt,
+    adb: Adb,
+    stop: Arc<AtomicBool>,
+    adb_exe: Option<std::path::PathBuf>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         devices::devices::follow(
             &adb,
-            || adb.start_server(adb_exe.as_deref()),
+            || !stop.load(Ordering::SeqCst) && adb.start_server(adb_exe.as_deref()),
             || stop.load(Ordering::SeqCst),
             |found, gone| {
                 let _ = qt.queue(move |_| crate::window::hub_seen(found, gone));
             },
         );
-    });
+    })
 }
 
 /// A probe of a connection that came, on a thread.
