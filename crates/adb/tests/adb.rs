@@ -188,7 +188,7 @@ fn files_both_ways(tmp: &Path, features: &str) -> FakeAdb {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (st.size as u64, st.mtime),
+        (st.size, st.mtime),
         (fs::metadata(&local).unwrap().len(), 1_700_000_000)
     );
     assert!(adb.stat(SERIAL, "/sdcard/nothing").unwrap().is_none());
@@ -254,6 +254,55 @@ fn files_go_both_ways_with_their_time() {
             "{features}"
         );
     }
+}
+
+#[test]
+fn stat_and_listdir_keep_sizes_over_4_gib_with_v2() {
+    let tmp = scratch("big-v2");
+    let fake = FakeAdb::start(&tmp, THOR, None);
+    let remote = "/sdcard/Peanut Roms/big.nup";
+    let local = fake.path(remote);
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    fs::write(&local, b"placeholder").unwrap();
+    fake::set_mtime(&local, 1_700_000_000);
+    let big: u64 = 5_780_000_000;
+    fake.set_size(remote, big);
+
+    let adb = fake.adb();
+    let st = adb.stat(SERIAL, remote).unwrap().unwrap();
+    assert_eq!((st.size, st.mtime), (big, 1_700_000_000));
+    assert!(adb.stat(SERIAL, "/sdcard/missing.nup").unwrap().is_none());
+
+    let entries = adb.listdir(SERIAL, "/sdcard/Peanut Roms").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "big.nup");
+    assert_eq!((entries[0].stat.size, entries[0].stat.mtime), (big, 1_700_000_000));
+
+    let reqs = fake.requests();
+    assert!(reqs.iter().any(|r| r.starts_with("sync:LST2 ")), "{reqs:?}");
+    assert!(reqs.iter().any(|r| r.starts_with("sync:LIS2 ")), "{reqs:?}");
+}
+
+#[test]
+fn stat_and_listdir_fall_back_to_v1_without_features() {
+    let tmp = scratch("v1-fallback");
+    let fake = FakeAdb::start(&tmp, THOR, None);
+    fake.set_features("");
+    let remote = "/sdcard/Peanut Roms/small.nup";
+    let local = fake.path(remote);
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    fs::write(&local, b"hello").unwrap();
+
+    let adb = fake.adb();
+    let st = adb.stat(SERIAL, remote).unwrap().unwrap();
+    assert_eq!(st.size, 5);
+    let entries = adb.listdir(SERIAL, "/sdcard/Peanut Roms").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].stat.size, 5);
+
+    let reqs = fake.requests();
+    assert!(reqs.iter().any(|r| r.starts_with("sync:STAT ")), "{reqs:?}");
+    assert!(reqs.iter().any(|r| r.starts_with("sync:LIST ")), "{reqs:?}");
 }
 
 #[test]

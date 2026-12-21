@@ -625,6 +625,25 @@ fn the_speed_words() {
 }
 
 #[test]
+fn remove_matches_a_file_larger_than_4_gib() {
+    let c = Case::new("remove-big");
+    let big: u64 = 5_780_000_000;
+    let remote = format!("{ROOT}/Game [{TID}].nup");
+    let local = c.fake.path(&remote);
+    write(&local, b"placeholder");
+    fake::set_mtime(&local, 1_700_000_000);
+    c.fake.set_size(&remote, big);
+    let item = Confirmed {
+        path: remote.clone(),
+        size: big,
+        mtime: 1_700_000_000,
+    };
+    let gone = transfers::remove(&c.adb(), SERIAL, TEST, &[item], None).unwrap();
+    assert_eq!(gone, vec![remote]);
+    assert!(!local.exists());
+}
+
+#[test]
 fn a_copy_goes_to_the_app_the_pc_looks_after_and_never_to_another() {
     let apps = vec![RELEASE.to_string(), TEST.to_string()];
     assert_eq!(
