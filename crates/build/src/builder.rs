@@ -188,6 +188,7 @@ pub struct Builder {
     job: Option<Job>,
     running: Running,
     copying: bool,
+    copy_only: bool,
     stopping: Arc<AtomicBool>,
     problems: Vec<String>,
     steps: Vec<&'static str>,
@@ -240,6 +241,7 @@ impl Builder {
             job: None,
             running: Running::Build,
             copying: false,
+            copy_only: false,
             stopping: Arc::new(AtomicBool::new(false)),
             problems: Vec::new(),
             steps: Vec::new(),
@@ -907,6 +909,29 @@ impl Builder {
         }
     }
 
+    /// Copies the finished pack to the connected device without running the build again.
+    pub fn copy_to_phone(&mut self) {
+        if self.state != "done"
+            || self.copying
+            || self.result.dry_run
+            || !self.result.ready
+            || self.phone.is_none()
+        {
+            return;
+        }
+        let pack = self.result.pack.clone();
+        if pack.is_empty() || !Path::new(&pack).is_dir() {
+            return;
+        }
+        self.copy_only = true;
+        self.stopping.store(false, Ordering::SeqCst);
+        self.steps = vec!["copy"];
+        self.progress = Progress::default();
+        self.set_state("building");
+        self.copy_built(pack, self.result.game.clone(), self.options.serial.clone());
+        self.changed();
+    }
+
     /// Copy to the phone after the build: only what changed, never half a pack on the phone.
     fn copy_built(&mut self, pack: String, game: String, serial: String) {
         self.copying = true; // Stop works while it copies
@@ -934,6 +959,43 @@ impl Builder {
 
     fn copied(&mut self, got: Result<Copied, CopyError>) {
         self.copying = false;
+        if std::mem::take(&mut self.copy_only) {
+            match got {
+                Ok(c) => {
+                    self.log.add(
+                        &format!(
+                            "Copied {} changed files ({}) in {:.0} s.",
+                            c.files, c.sent, c.took
+                        ),
+                        "",
+                    );
+                    if !c.note.is_empty() {
+                        self.log.add(&format!("[YELLOW] {}.", c.note), "");
+                        self.toast(&c.note.clone());
+                    } else {
+                        self.toast("Copied to the phone");
+                    }
+                    self.result.pushed = true;
+                }
+                Err(CopyError::Stopped(_)) => {
+                    self.log.add("Stopped copying to the phone.", "");
+                    self.toast("Stopped copying to the phone");
+                }
+                Err(CopyError::Transfer(t)) => {
+                    self.log.add(&format!("[ERROR] {t}"), "");
+                    self.toast(&format!("The pack was not copied. {t}"));
+                }
+                Err(CopyError::Other(t)) => {
+                    self.log.add(&format!("[ERROR] {t}"), "");
+                    self.toast(
+                        "The pack was not copied. Check the cable and that USB debugging is allowed",
+                    );
+                }
+            }
+            self.set_state("done");
+            self.changed();
+            return;
+        }
         match got {
             Ok(c) => {
                 self.log.add(

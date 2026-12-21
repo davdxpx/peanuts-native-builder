@@ -625,6 +625,45 @@ fn copy_to_the_phone_runs_after_the_build() {
 }
 
 #[test]
+fn copy_to_phone_from_done_card_keeps_build_result_and_handles_failure() {
+    let outcomes = [
+        Ok(Copied {
+            files: 2,
+            sent: "20 B".into(),
+            took: 1.0,
+            note: String::new(),
+        }),
+        Err(CopyError::Transfer("No phone found".into())),
+    ];
+    for outcome in outcomes {
+        let ok = outcome.is_ok();
+        let mut w = Bench::new(QUEUE_PROFILE, 393216);
+        let phone = Arc::new(FakePhone {
+            outcome,
+            calls: Mutex::new(Vec::new()),
+        });
+        w.b.phone = Some(phone.clone());
+        let nup = w.nup("Done Game", ONE, 393216);
+        w.drop(&[&nup]);
+        w.b.build("");
+        w.wait(|b| b.state == "done");
+        let took_before = w.b.result.took.clone();
+        assert!(!w.b.result.pushed);
+        assert_eq!(w.built().len(), 1);
+
+        w.b.copy_to_phone();
+        assert_eq!(w.b.state, "building");
+        w.wait(|b| b.state != "building");
+
+        assert_eq!(w.b.state, "done");
+        assert_eq!(w.b.result.pushed, ok);
+        assert_eq!(w.b.result.took, took_before);
+        assert_eq!(w.built().len(), 1);
+        assert_eq!(phone.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn a_restored_list_waits_and_storage_waits_for_the_list() {
     let mut w = Bench::new(QUEUE_PROFILE, 393216);
     let (a, b) = (w.nup("Kept", ONE, 393216), w.nup("Also kept", TWO, 393216));

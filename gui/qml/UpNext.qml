@@ -8,6 +8,8 @@ Column {
 
     readonly property var queue: backend.upNext
     readonly property bool idle: !queue.isRunning && backend.state !== "building" && backend.state !== "reading" && backend.busy === ""
+    readonly property var waitButtons: [["Move up", "chevron-down", 180], ["Move down", "chevron-down", 0], ["Remove", "close", 0]]
+    readonly property var stopButtons: [["Stop", "close", 0]]
 
     spacing: 12
     visible: queue.model.count > 0 || queue.summaryCard.words !== undefined
@@ -91,6 +93,7 @@ Column {
                 readonly property bool over: ["ready", "copied", "done", "stopped", "failed", "skipped"].indexOf(entry.state) >= 0
                 readonly property bool device: entry.kind !== undefined && entry.kind !== "build"
                 readonly property bool now: entry.state === "running" || entry.state === "building" && backend.state === "building" && queue.building === entry.id
+                readonly property string actionMode: waits ? "wait" : device && entry.state === "running" ? "stop" : ""
 
                 width: parent.width
                 implicitHeight: 64
@@ -149,8 +152,7 @@ Column {
                             onClicked: queue.addTo(row.entry.id)
                         }
                         Repeater {
-                            model: row.waits ? [["Move up", "chevron-down", 180], ["Move down", "chevron-down", 0], ["Remove", "close", 0]]
-                                 : row.device && row.entry.state === "running" ? [["Stop", "close", 0]] : []
+                            model: row.actionMode === "wait" ? list.waitButtons : row.actionMode === "stop" ? list.stopButtons : []
                             Tap {
                                 required property var modelData
                                 implicitWidth: 38

@@ -142,6 +142,8 @@ pub mod qobject {
         #[qinvokable]
         fn export_to(self: Pin<&mut Backend>, url: QVariant);
         #[qinvokable]
+        fn copy_to_phone(self: Pin<&mut Backend>);
+        #[qinvokable]
         fn open_output(self: Pin<&mut Backend>);
         #[qinvokable]
         fn update_profiles(self: Pin<&mut Backend>);

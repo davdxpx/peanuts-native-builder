@@ -2019,12 +2019,36 @@ pub fn show_pages() {
     if let Some(mut e) = object!(entries)
         && e.entries != got.entries
     {
-        // SAFETY: the reset brackets the change of the rows, as Qt's models want
-        unsafe { e.as_mut().begin_reset_model() };
-        e.as_mut().rust_mut().entries = got.entries;
-        unsafe { e.as_mut().end_reset_model() };
-        let n = e.entries.len() as i32;
-        e.as_mut().set_count(n);
+        let same_rows = e.entries.len() == got.entries.len()
+            && e.entries
+                .iter()
+                .zip(&got.entries)
+                .all(|(a, b)| a.get("id") == b.get("id"));
+        if same_rows {
+            let changed_rows: Vec<i32> = e
+                .entries
+                .iter()
+                .zip(&got.entries)
+                .enumerate()
+                .filter_map(|(i, (a, b))| (a != b).then_some(i as i32))
+                .collect();
+            e.as_mut().rust_mut().entries = got.entries;
+            let parent = QModelIndex::default();
+            let mut roles = QList::<i32>::default();
+            roles.append(USER_ROLE + 1);
+            for row in changed_rows {
+                // SAFETY: row is in range of entries and parent is invalid (flat list model)
+                let idx = unsafe { e.index(row, 0, &parent) };
+                unsafe { e.as_mut().data_changed(&idx, &idx, &roles) };
+            }
+        } else {
+            // SAFETY: the reset brackets the change of the rows, as Qt's models want
+            unsafe { e.as_mut().begin_reset_model() };
+            e.as_mut().rust_mut().entries = got.entries;
+            unsafe { e.as_mut().end_reset_model() };
+            let n = e.entries.len() as i32;
+            e.as_mut().set_count(n);
+        }
     }
     if let Some(mut l) = object!(log)
         && l.lines != got.lines
@@ -2784,6 +2808,9 @@ impl qobject::Backend {
     pub fn export_to(self: Pin<&mut Self>, url: QVariant) {
         let target = local_path(&url);
         on_builder(|b| b.export_to(&target));
+    }
+    pub fn copy_to_phone(self: Pin<&mut Self>) {
+        on_builder(|b| b.copy_to_phone());
     }
     pub fn open_output(self: Pin<&mut Self>) {
         if let Some(folder) = with(|s| s.builder.output_folder()).flatten() {
