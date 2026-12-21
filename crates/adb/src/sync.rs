@@ -320,8 +320,15 @@ impl Sync {
         out.extend_from_slice(b"DONE");
         put_u32(&mut out, mtime);
         self.s.write_all(&out).map_err(io)?;
+        let prev_timeout = self.s.read_timeout().ok().flatten();
+        let finish_timeout = Duration::from_secs(120);
+        if prev_timeout.is_some_and(|t| t < finish_timeout) {
+            let _ = self.s.set_read_timeout(Some(finish_timeout));
+        }
         let mut answer = [0u8; 8];
-        exact(&mut self.s, &mut answer)?;
+        let read_res = exact(&mut self.s, &mut answer);
+        let _ = self.s.set_read_timeout(prev_timeout);
+        read_res?;
         match &answer[..4] {
             b"OKAY" => Ok(()),
             b"FAIL" => Err(self.fail(u32_at(&answer, 4))),

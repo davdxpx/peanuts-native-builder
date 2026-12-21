@@ -349,6 +349,7 @@ pub fn follow(
             if stop() {
                 return;
             }
+            adb.server_gone();
             seen(Vec::new(), true); // the server went away, or its socket broke
         }
         for _ in 0..20 {
