@@ -92,6 +92,7 @@ pub struct State {
     requests: Mutex<Vec<String>>,
     features: Mutex<String>,
     fake_sizes: Mutex<HashMap<String, u64>>,
+    ignore_mtime: AtomicBool,
     compressed: AtomicUsize,
     modes: Mutex<HashMap<String, u32>>,
     denied: Mutex<HashSet<String>>,
@@ -165,6 +166,11 @@ impl State {
             .lock()
             .unwrap()
             .insert(device_path.to_string(), size);
+    }
+
+    /// Ignores the mtime sent with SEND/SND2 (simulating FUSE/exFAT storage where utime fails silently).
+    pub fn set_ignore_mtime(&self, ignore: bool) {
+        self.ignore_mtime.store(ignore, Ordering::SeqCst);
     }
 
     /// Files sent or fetched with zstd.
@@ -251,6 +257,7 @@ impl FakeAdb {
             requests: Mutex::default(),
             features: Mutex::new(FEATURES.to_string()),
             fake_sizes: Mutex::default(),
+            ignore_mtime: AtomicBool::new(false),
             compressed: AtomicUsize::new(0),
             modes: Mutex::default(),
             denied: Mutex::default(),
@@ -588,7 +595,9 @@ fn sync(st: &Arc<State>, conn: &mut TcpStream) -> std::io::Result<()> {
                             data
                         };
                         std::fs::write(&target, body)?;
-                        set_mtime(&target, m as u64);
+                        if !st.ignore_mtime.load(Ordering::SeqCst) {
+                            set_mtime(&target, m as u64);
+                        }
                         conn.write_all(b"OKAY\0\0\0\0")?;
                         break;
                     }
