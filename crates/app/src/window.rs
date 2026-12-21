@@ -3135,7 +3135,7 @@ impl Library {
         let job = with(|s| {
             let r = s.builder.library.record(&id.to_string())?;
             let (pack, game) = (
-                build::library::text(r, "pack").to_string(),
+                r.pack.clone(),
                 build::library::text(r, "game").to_string(),
             );
             Some((
@@ -3201,7 +3201,7 @@ impl Library {
         let Some((pack, game)) = with(|s| {
             s.builder.library.record(&id.to_string()).map(|r| {
                 (
-                    build::library::text(r, "pack").to_string(),
+                    r.pack.clone(),
                     build::library::text(r, "game").to_string(),
                 )
             })
@@ -3241,7 +3241,7 @@ impl Library {
             s.builder
                 .library
                 .record(&id.to_string())
-                .map(|r| build::library::text(r, "pack").to_string())
+                .map(|r| r.pack.clone())
         })
         .flatten();
         if let Some(pack) = pack {

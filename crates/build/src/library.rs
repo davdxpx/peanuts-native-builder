@@ -14,11 +14,15 @@ pub use base::Pack;
 
 /// A text field of a record ("" when it is not there or not text).
 pub fn text<'a>(record: &'a Pack, key: &str) -> &'a str {
-    record
-        .extra
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+    match key {
+        "id" => &record.id,
+        "pack" => &record.pack,
+        _ => record
+            .extra
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    }
 }
 
 /// The files a record was built from.

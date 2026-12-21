@@ -103,6 +103,9 @@ fn a_built_pack_becomes_a_record() {
         library::profile_hash(&l.repo, APP)
     );
     assert_eq!(saved["packs"][0]["inputs"], json!(built.inputs));
+    assert_eq!(library::text(&lib.records[0], "pack"), built.pack);
+    assert_eq!(library::text(&lib.records[0], "id"), lib.records[0].id);
+    assert_eq!(library::text(&lib.records[0], "game"), built.game);
     lib.refresh(&l.repo, "0.1.11");
     assert_eq!(lib.rows()[0].size, "1 MB");
 }
