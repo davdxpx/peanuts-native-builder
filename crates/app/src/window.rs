@@ -2809,6 +2809,9 @@ impl qobject::Backend {
         let target = local_path(&url);
         on_builder(|b| b.export_to(&target));
     }
+    pub fn copy_to_phone(self: Pin<&mut Self>) {
+        on_builder(|b| b.copy_to_phone());
+    }
     pub fn open_output(self: Pin<&mut Self>) {
         if let Some(folder) = with(|s| s.builder.output_folder()).flatten() {
             qobject::open_url(&qs(&folder.to_string_lossy()));

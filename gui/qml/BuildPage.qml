@@ -16,6 +16,12 @@ AppPage {
     readonly property bool unsupported: game.support === "version" && !forced
     readonly property var found: backend.more.found || ({})   // an update the page found by itself
     readonly property bool rereading: backend.more.checking === true   // files read again on the card (Add update or DLC, a file removed)
+    readonly property var readyDevices: (backend.devices.list || []).filter(d => d.ready)
+    readonly property string copyLabel: {
+        const picked = readyDevices.find(d => d.serial === backend.options.serial)
+        if (picked) return "Copy to " + picked.name
+        return readyDevices.length === 1 ? "Copy to " + readyDevices[0].name : "Copy to device"
+    }
 
     signal filesWanted()
     signal folderWanted()
@@ -307,9 +313,18 @@ AppPage {
                             width: parent.width
                             spacing: 12
                             Push {
-                                text: "Export for phone"
+                                visible: page.readyDevices.length > 0 && !backend.result.pushed
+                                text: page.copyLabel
                                 kind: "primary"
                                 pic: "share"
+                                big: true
+                                enabled: backend.busy === "" && backend.result.ready === true && !backend.upNext.isRunning
+                                onClicked: backend.copyToPhone()
+                            }
+                            Push {
+                                text: "Export to folder"
+                                kind: page.readyDevices.length > 0 && !backend.result.pushed ? "soft" : "primary"
+                                pic: "download"
                                 big: true
                                 enabled: backend.busy === "" && backend.result.ready === true
                                 onClicked: page.exportWanted()
@@ -471,7 +486,9 @@ AppPage {
                     live: false
                     pic: "folder"
                     title: "Put it where your games are"
-                    value: "Export it into the folder Peanuts Native looks in, such as Peanut Roms on the phone or the SD card."
+                    value: page.readyDevices.length > 0
+                        ? "Copy it straight to your connected device, or export it to a folder or SD card."
+                        : "Export it to a folder or SD card where Peanuts Native looks for games, such as Peanut Roms."
                 }
                 Setting {
                     live: false
@@ -692,7 +709,9 @@ AppPage {
             return ["Exported for your phone", r.exported]
         if (r.pushed)
             return ["Built and copied to the phone", "Open Peanuts Native, the game is in the library. It took " + r.took + "."]
-        return ["Ready for your device", "The build took " + r.took + ". Export it to the phone or an SD card."]
+        return ["Ready for your device", page.readyDevices.length > 0
+            ? "The build took " + r.took + ". Copy it to your device or export it to a folder."
+            : "The build took " + r.took + ". Export it to a folder or an SD card."]
     }
     function phoneWords() {
         const found = backend.devices.list, ready = found.filter(d => d.ready)
