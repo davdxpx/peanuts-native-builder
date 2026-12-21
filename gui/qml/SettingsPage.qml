@@ -168,6 +168,7 @@ AppPage {
                 }
                 Setting { pic: "info"; title: "Builder releases"; value: "New versions of this builder."; chevron: true; onChosen: backend.open("releases") }
                 Setting { pic: "link"; title: "Peanuts Native"; value: "The app, its guides and its supported games."; chevron: true; onChosen: backend.open("project") }
+                Setting { pic: "layers"; title: "Peanuts Kits"; value: "Signed game build kits and feed."; chevron: true; onChosen: backend.open("kits") }
             }
         ]
     }

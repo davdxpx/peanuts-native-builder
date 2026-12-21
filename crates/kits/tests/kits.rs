@@ -824,7 +824,9 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
         .unwrap()
     };
 
-    let f = p.follow(floor.clone(), "http://floor/", &make);
+    let ready = |v: &str| make(v).refresh().is_ok();
+
+    let f = p.follow(floor.clone(), "http://floor/", &ready);
     assert_eq!(f.kit, all[1]);
     assert_eq!(f.url, format!("{}{}", w.kits.base, kn("33333333")));
     assert!(f.update_needed, "0.1.13 needs a newer builder");
@@ -845,15 +847,15 @@ fn the_builder_follows_the_newest_packer_kit_it_drives() {
 
     // offline, and with downloads turned off: what is on the PC
     w.files.lock().unwrap().clear();
-    assert_eq!(p.follow(floor.clone(), "http://floor/", &make), f);
+    assert_eq!(p.follow(floor.clone(), "http://floor/", &ready), f);
     kits::set_allowed(&w.kits.settings, false).unwrap();
     let before = w.requests().len();
-    assert_eq!(p.follow(floor.clone(), "http://floor/", &make), f);
+    assert_eq!(p.follow(floor.clone(), "http://floor/", &ready), f);
     assert_eq!(w.requests().len(), before);
 
     // the packer kit gone from the PC: the floor
     fs::remove_dir_all(p.path(&f.kit).unwrap()).unwrap();
-    assert_eq!(p.follow(floor.clone(), "http://floor/", &make).kit, floor);
+    assert_eq!(p.follow(floor.clone(), "http://floor/", &ready).kit, floor);
 }
 
 #[test]
@@ -882,7 +884,8 @@ fn a_hotfix_of_peanuts_native_is_followed_between_its_neighbours() {
         .unwrap()
     };
     let floor = entry("0.2.2", "11111111", &zip, kits::PACKER_FORMAT);
-    let f = packer(&w).follow(floor, "http://floor/", &make);
+    let ready = |v: &str| make(v).refresh().is_ok();
+    let f = packer(&w).follow(floor, "http://floor/", &ready);
     assert_eq!((f.kit, f.update_needed), (all[1].clone(), false));
 }
 
@@ -904,7 +907,8 @@ fn a_newer_floor_wins_over_older_published_kits() {
         .unwrap()
     };
     let floor = entry(APP, "11111111", &zip, kits::PACKER_FORMAT);
-    let f = p.follow(floor.clone(), "http://floor/", &make);
+    let ready = |v: &str| make(v).refresh().is_ok();
+    let f = p.follow(floor.clone(), "http://floor/", &ready);
     assert_eq!(
         (f.kit, f.url.as_str(), f.update_needed),
         (floor, "http://floor/", false)
@@ -929,7 +933,8 @@ fn the_list_of_packers_is_taken_only_signed_with_an_update_key() {
         )
         .unwrap()
     };
-    let follow = || p.follow(floor.clone(), "http://floor/", &make);
+    let ready = |v: &str| make(v).refresh().is_ok();
+    let follow = || p.follow(floor.clone(), "http://floor/", &ready);
     let refused = |why: &str| {
         let f = follow();
         assert_eq!((&f.kit, f.refused.as_str()), (&floor, why), "{why}");

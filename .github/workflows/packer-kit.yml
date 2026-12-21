@@ -58,17 +58,11 @@ jobs:
               WANT="$WANT $LIST"
             fi
           done
-          # each line of versions has its own kits release, as the app's Kits.tag reads it: kits for 0.1.x, kits-0.2 for every 0.2.x
-          KITS=$(echo "$VER" | awk -F. '{ print ($1 == 0 && $2 <= 1) ? "kits" : "kits-" $1 "." $2 }')
-          if [ -n "$WANT" ] && ! gh release download "$KITS" --repo igawa6/peanuts-native --pattern "kits-${VER}.tsv" --pattern "kits-${VER}.tsv.sig" 2>/dev/null; then
-            echo "The ${KITS} release has no kits-${VER}.tsv yet: a builder could not use the packer kit."
+          # Verify the rolling peanuts-kits feed is published before building a new packer kit.
+          if [ -n "$WANT" ] && ! gh release download --repo davdxpx/peanuts-kits --pattern "feed.json" --pattern "feed.json.sig" 2>/dev/null; then
+            echo "The latest davdxpx/peanuts-kits release has no feed.json and feed.json.sig yet: a builder could not use the packer kit."
             WANT=""
           elif [ -n "$WANT" ]; then
-            # kits/ since the restructure day of Peanuts Native 0.2.1, peanuts/kits/ before it
-            KEY=$(gh api "repos/igawa6/peanuts-native/contents/kits/signing-key.pub?ref=${TAG}" --jq '.content' 2>/dev/null) ||
-              KEY=$(gh api "repos/igawa6/peanuts-native/contents/peanuts/kits/signing-key.pub?ref=${TAG}" --jq '.content')
-            printf '%s' "$KEY" | base64 -d > signing-key.pub
-            openssl dgst -sha256 -verify signing-key.pub -signature "kits-${VER}.tsv.sig" "kits-${VER}.tsv"
             echo "Peanuts Native ${VER} (${COMMIT}): building the packer kits of:${WANT}"
           fi
           case "$WANT" in *"packers.json"*) echo "windows=true" >> "$GITHUB_OUTPUT";; *) echo "windows=false" >> "$GITHUB_OUTPUT";; esac
