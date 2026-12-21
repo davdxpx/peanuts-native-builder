@@ -175,6 +175,8 @@ struct State {
     updates: Option<base::update::Updates>,
     /// Whether a build or the task list runs, for the self-update's thread.
     busy: Arc<std::sync::atomic::AtomicBool>,
+    /// Stops the Library's Copy to the phone when asked or when the window closes.
+    library_copy_stop: Arc<std::sync::atomic::AtomicBool>,
     pclink: devices::pclink::PcLink,
     /// This PC's name in pc.json.
     pc_name: String,
@@ -435,6 +437,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             moving: Map::new(),
             updates: None,
             busy: Default::default(),
+            library_copy_stop: Default::default(),
             pclink: Default::default(),
             pc_name: std::env::var("COMPUTERNAME")
                 .or_else(|_| std::env::var("HOSTNAME"))
@@ -482,12 +485,13 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     if let Some(qt) = self::backend().map(|b| b.qt_thread())
         && let Some((adb, stop)) = with(|s| (s.devices.adb.clone(), s.devices.stop.clone()))
     {
-        crate::hub::start(
+        let thread = crate::hub::start(
             qt,
             adb,
             stop,
             devices::devices::bundled_adb(&base::app_root()),
         );
+        with(|s| s.devices.thread = Some(thread));
     }
     show_hub();
     show_reports();
@@ -516,12 +520,21 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
 }
 
 pub fn window_closed(_backend: Pin<&mut Backend>) {
-    with(|s| {
+    let device = with(|s| {
         s.devices
             .stop
-            .store(true, std::sync::atomic::Ordering::SeqCst)
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        s.library_copy_stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        (s.devices.adb.clone(), s.devices.thread.take())
     });
     STATE.with(|s| *s.borrow_mut() = None);
+    if let Some((adb, thread)) = device {
+        adb.stop_server();
+        if let Some(t) = thread {
+            let _ = t.join();
+        }
+    }
 }
 
 pub fn drain(_backend: Pin<&mut Backend>) {
@@ -2759,6 +2772,10 @@ impl qobject::Backend {
         on_builder(|b| b.stop());
     }
     pub fn stop_now(self: Pin<&mut Self>) {
+        with(|s| {
+            s.library_copy_stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        });
         on_builder(|b| b.stop_now());
     }
     pub fn check_files(self: Pin<&mut Self>) {
@@ -3134,26 +3151,25 @@ impl Library {
     pub fn copy_to_phone(mut self: Pin<&mut Self>, id: QString) {
         let job = with(|s| {
             let r = s.builder.library.record(&id.to_string())?;
-            let (pack, game) = (
-                build::library::text(r, "pack").to_string(),
-                build::library::text(r, "game").to_string(),
-            );
+            let (pack, game) = (r.pack.clone(), build::library::text(r, "game").to_string());
+            s.library_copy_stop
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             Some((
                 pack,
                 game,
                 s.builder.options.serial.clone(),
                 s.devices.adb.clone(),
+                s.library_copy_stop.clone(),
             ))
         })
         .flatten();
-        let (Some((pack, game, serial, adb)), Some(qt)) = (job, qt()) else {
+        let (Some((pack, game, serial, adb, stop)), Some(qt)) = (job, qt()) else {
             return;
         };
         if !self.busy().is_empty() {
             return;
         }
         self.as_mut().set_busy(qs("copy"));
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         std::thread::spawn(move || {
             let qt2 = qt.clone();
             let progress = move |c: build::builder::Copying| {
@@ -3187,7 +3203,11 @@ impl Library {
                         format!("Copied to the phone{}", if c.note.is_empty() { String::new() } else { format!(". {}", c.note) }),
                     ),
                     Err(CopyError::Transfer(e)) => (format!("[ERROR] {e}"), format!("The pack was not copied. {e}")),
-                    Err(CopyError::Other(e) | CopyError::Stopped(e)) => {
+                    Err(CopyError::Stopped(_)) => (
+                        "Stopped copying to the phone.".into(),
+                        "Stopped copying to the phone".into(),
+                    ),
+                    Err(CopyError::Other(e)) => {
                         (format!("[ERROR] {e}"), "The pack was not copied. Check the cable and that USB debugging is allowed".into())
                     }
                 };
@@ -3196,15 +3216,20 @@ impl Library {
             });
         });
     }
+    /// Stops an ongoing Library copy to the phone.
+    pub fn stop_copy(self: Pin<&mut Self>) {
+        with(|s| {
+            s.library_copy_stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
     pub fn export_to(mut self: Pin<&mut Self>, id: QString, url: QVariant) {
         let target = local_path(&url);
         let Some((pack, game)) = with(|s| {
-            s.builder.library.record(&id.to_string()).map(|r| {
-                (
-                    build::library::text(r, "pack").to_string(),
-                    build::library::text(r, "game").to_string(),
-                )
-            })
+            s.builder
+                .library
+                .record(&id.to_string())
+                .map(|r| (r.pack.clone(), build::library::text(r, "game").to_string()))
         })
         .flatten() else {
             return;
@@ -3241,7 +3266,7 @@ impl Library {
             s.builder
                 .library
                 .record(&id.to_string())
-                .map(|r| build::library::text(r, "pack").to_string())
+                .map(|r| r.pack.clone())
         })
         .flatten();
         if let Some(pack) = pack {

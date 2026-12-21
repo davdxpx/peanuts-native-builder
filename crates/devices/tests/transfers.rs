@@ -466,8 +466,8 @@ fn removing_only_what_was_confirmed() {
             let st = adb.stat(SERIAL, p).unwrap().unwrap();
             Confirmed {
                 path: p.to_string(),
-                size: st.size as u64,
-                mtime: st.mtime as u64,
+                size: st.size,
+                mtime: st.mtime,
             }
         })
         .collect();
@@ -622,6 +622,44 @@ fn the_speed_words() {
         "31 MB/s · 1 s left"
     );
     assert_eq!(transfers::speed_words(&p(0.0, None)), "");
+}
+
+#[test]
+fn a_second_copy_skips_rehash_when_device_ignores_mtime() {
+    let c = Case::new("ignore-mtime");
+    c.fake.set_ignore_mtime(true);
+    fake::set_mtime(&c.nup, 1_700_000_000);
+    c.copy(CopyOptions::default()).unwrap();
+    c.fake.clear_requests();
+    let got = c.copy(CopyOptions::default()).unwrap();
+    assert_eq!(got.files, 0);
+    assert!(
+        !c.fake
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("shell:sha256sum")),
+        "should reuse recorded device mtime instead of re-hashing: {:?}",
+        c.fake.requests()
+    );
+}
+
+#[test]
+fn remove_matches_a_file_larger_than_4_gib() {
+    let c = Case::new("remove-big");
+    let big: u64 = 5_780_000_000;
+    let remote = format!("{ROOT}/Game [{TID}].nup");
+    let local = c.fake.path(&remote);
+    write(&local, b"placeholder");
+    fake::set_mtime(&local, 1_700_000_000);
+    c.fake.set_size(&remote, big);
+    let item = Confirmed {
+        path: remote.clone(),
+        size: big,
+        mtime: 1_700_000_000,
+    };
+    let gone = transfers::remove(&c.adb(), SERIAL, TEST, &[item], None).unwrap();
+    assert_eq!(gone, vec![remote]);
+    assert!(!local.exists());
 }
 
 #[test]

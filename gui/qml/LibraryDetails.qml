@@ -54,7 +54,7 @@ Column {
         Setting { live: false; pic: "build"; title: "Built with"; value: details.builtWith() }
         Setting { live: false; pic: "update"; title: "Update and DLC"; value: details.updateWords() }
         Setting { live: false; pic: "play"; title: "Built"; value: (details.p.when || "Unknown") + (details.p.took ? ", it took " + details.p.took : "") }
-        Setting { live: false; pic: "storage"; title: "Size on disk"; value: details.gone ? "Nothing, the pack is gone" : details.p.size || "Working it out" }
+        Setting { live: false; pic: "storage"; title: "Size on disk"; value: details.sizeWords() }
         Setting { live: false; pic: "folder"; title: "Where it is"; value: (details.p.pack || "").replace(/\\/g, "\\​") }  // a long path breaks at its folders
         Setting {
             live: false
@@ -107,9 +107,32 @@ Column {
             counted: (backend.library.copying.total || 0) > 0
             fraction: counted ? backend.library.copying.done / backend.library.copying.total : 0
         }
-        Words { style: "small"; text: backend.library.copying.words || "" }
+        Row {
+            width: parent.width
+            spacing: 10
+            Words {
+                width: parent.width - stopCopyBtn.width - 10
+                anchors.verticalCenter: parent.verticalCenter
+                style: "small"
+                text: backend.library.copying.words || ""
+            }
+            Push {
+                id: stopCopyBtn
+                text: "Stop"
+                kind: "quiet"
+                implicitHeight: 32
+                onClicked: backend.library.stopCopy()
+            }
+        }
     }
 
+    function sizeWords() {
+        if (details.gone)
+            return p.gameSize ? "Pack is gone, " + p.gameSize + " game" : "Nothing, the pack is gone"
+        if (!p.size)
+            return "Working it out"
+        return p.gameSize ? p.size + " pack, " + p.gameSize + " game" : p.size + " pack"
+    }
     function builtWith() {
         if (p.before)
             return "Built before the library"

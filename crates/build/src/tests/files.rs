@@ -103,8 +103,48 @@ fn a_built_pack_becomes_a_record() {
         library::profile_hash(&l.repo, APP)
     );
     assert_eq!(saved["packs"][0]["inputs"], json!(built.inputs));
+    assert_eq!(library::text(&lib.records[0], "pack"), built.pack);
+    assert_eq!(library::text(&lib.records[0], "id"), lib.records[0].id);
+    assert_eq!(library::text(&lib.records[0], "game"), built.game);
     lib.refresh(&l.repo, "0.1.11");
     assert_eq!(lib.rows()[0].size, "1 MB");
+}
+
+#[test]
+fn game_size_is_measured_apart_from_the_pack() {
+    let l = Lib::new();
+    let mut lib = l.open();
+    let built = l.built(&l.t.0.join("case"));
+    let big = vec![b'g'; 2 * 1024 * 1024];
+    std::fs::write(&built.game, &big).unwrap();
+    let icon = Path::new(&built.game).with_extension("png");
+    put(&icon, &vec![b'i'; 2 * 1024 * 1024]);
+    lib.add(&built, &l.repo, None).unwrap();
+    lib.refresh(&l.repo, "0.1.11");
+    assert_eq!(lib.rows()[0].size, "1 MB");
+    assert_eq!(lib.rows()[0].game_size, "4 MB");
+
+    let saved_pack_stamp = lib.records[0].extra.get("stamp").cloned();
+    let bigger = vec![b'g'; 120 * 1024 * 1024];
+    std::fs::write(&built.game, &bigger).unwrap();
+    // advance mtime if the filesystem has coarse timestamp resolution
+    let next_time = std::fs::metadata(&built.game).unwrap().modified().unwrap()
+        + std::time::Duration::from_secs(2);
+    std::fs::File::options()
+        .write(true)
+        .open(&built.game)
+        .unwrap()
+        .set_modified(next_time)
+        .unwrap();
+    lib.refresh(&l.repo, "0.1.11");
+    assert_eq!(lib.records[0].extra.get("stamp"), saved_pack_stamp.as_ref());
+    assert_eq!(lib.rows()[0].size, "1 MB");
+    assert_eq!(lib.rows()[0].game_size, "0.1 GB");
+
+    std::fs::remove_file(&built.game).unwrap();
+    lib.refresh(&l.repo, "0.1.11");
+    assert_eq!(lib.rows()[0].size, "1 MB");
+    assert_eq!(lib.rows()[0].game_size, "");
 }
 
 #[test]

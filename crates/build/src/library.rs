@@ -14,11 +14,15 @@ pub use base::Pack;
 
 /// A text field of a record ("" when it is not there or not text).
 pub fn text<'a>(record: &'a Pack, key: &str) -> &'a str {
-    record
-        .extra
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+    match key {
+        "id" => &record.id,
+        "pack" => &record.pack,
+        _ => record
+            .extra
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    }
 }
 
 /// The files a record was built from.
@@ -122,7 +126,7 @@ pub fn record_from(b: &Built, repo: &Path) -> Pack {
     let extra = json!({
         "app": b.app, "name": b.name, "version": b.version, "kind": b.kind, "inputs": b.inputs, "game": b.game,
         "options": b.options, "took": b.took, "finished": b.finished, "builder": b.builder, "peanuts": b.peanuts, "dlc": b.dlc,
-        "profile": profile_hash(repo, &b.app), "size": null, "stamp": null,
+        "profile": profile_hash(repo, &b.app), "size": null, "stamp": null, "game_size": null, "game_stamp": null,
     });
     Pack {
         id: new_record_id(),
@@ -192,25 +196,73 @@ fn mtime(path: &Path) -> Option<f64> {
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())
 }
 
-/// The record with its size on disk; kept until the pack changes.
-/// shortcut: the folder's own time only moves when a file right in it changes, a deeper change keeps the old size until the next build
-pub fn measure(record: &Pack) -> Pack {
-    let Some(stamp) = mtime(Path::new(&record.pack)) else {
-        return record.clone();
-    };
-    let same = record.extra.get("stamp").and_then(Value::as_f64) == Some(stamp);
-    if same && record.extra.get("size").is_some_and(|s| !s.is_null()) {
-        return record.clone();
+/// The game file's size on disk (plus its icon `.png` beside it when it is a file), or the game folder's size.
+/// Returns `(size, stamp)`; `(None, None)` when the path is empty or missing.
+fn game_size(
+    game: &Path,
+    prev_size: Option<u64>,
+    prev_stamp: Option<f64>,
+) -> (Option<u64>, Option<f64>) {
+    if game.as_os_str().is_empty() || !game.exists() {
+        return (None, None);
     }
+    if game.is_file() {
+        let Ok(meta) = std::fs::metadata(game) else {
+            return (None, None);
+        };
+        let mut total = meta.len();
+        let mut stamp = mtime(game);
+        let icon = game.with_extension("png");
+        if icon != game && icon.is_file() {
+            if let Ok(imeta) = std::fs::metadata(&icon) {
+                total += imeta.len();
+            }
+            if let Some(it) = mtime(&icon) {
+                stamp = Some(stamp.unwrap_or(0.0) + it);
+            }
+        }
+        if stamp.is_some() && stamp == prev_stamp && prev_size.is_some() {
+            return (prev_size, prev_stamp);
+        }
+        return (Some(total), stamp);
+    }
+    if game.is_dir() {
+        let stamp = mtime(game);
+        if stamp.is_some() && stamp == prev_stamp && prev_size.is_some() {
+            return (prev_size, prev_stamp);
+        }
+        return (Some(folder_size(game)), stamp);
+    }
+    (None, None)
+}
+
+fn number_value(stamp: Option<f64>) -> Value {
+    stamp
+        .and_then(Number::from_f64)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
+}
+
+/// The record with its size on disk (pack folder and game file kept apart); kept until each changes.
+/// shortcut: a folder's own time only moves when a file right in it changes, a deeper change keeps the old size until the next build
+pub fn measure(record: &Pack) -> Pack {
     let mut r = record.clone();
-    r.extra
-        .insert("size".into(), folder_size(Path::new(&record.pack)).into());
+    if let Some(stamp) = mtime(Path::new(&record.pack)) {
+        let same = record.extra.get("stamp").and_then(Value::as_f64) == Some(stamp);
+        if !same || record.extra.get("size").is_none_or(Value::is_null) {
+            r.extra
+                .insert("size".into(), folder_size(Path::new(&record.pack)).into());
+            r.extra.insert("stamp".into(), number_value(Some(stamp)));
+        }
+    }
+    let prev_gsize = record.extra.get("game_size").and_then(Value::as_u64);
+    let prev_gstamp = record.extra.get("game_stamp").and_then(Value::as_f64);
+    let (gsize, gstamp) = game_size(Path::new(text(record, "game")), prev_gsize, prev_gstamp);
     r.extra.insert(
-        "stamp".into(),
-        Number::from_f64(stamp)
-            .map(Value::Number)
-            .unwrap_or(Value::Null),
+        "game_size".into(),
+        gsize.map(Value::from).unwrap_or(Value::Null),
     );
+    r.extra.insert("game_stamp".into(), number_value(gstamp));
     r
 }
 
@@ -311,7 +363,7 @@ pub fn find_old_packs(output: &str, packer: &Packer) -> Vec<Pack> {
         let extra = json!({
             "app": app, "name": name, "kind": if nup.is_some() { "nup" } else { "" }, "version": version, "dlc": 0,
             "inputs": nup.iter().collect::<Vec<_>>(), "game": nup.clone().unwrap_or_default(), "options": {}, "took": null,
-            "finished": finished, "builder": "", "peanuts": "", "profile": null, "size": null, "stamp": null, "before": true,
+            "finished": finished, "builder": "", "peanuts": "", "profile": null, "size": null, "stamp": null, "game_size": null, "game_stamp": null, "before": true,
         });
         found.push(Pack {
             id: new_record_id(),
@@ -387,6 +439,7 @@ pub struct Row {
     pub peanuts: String,
     pub before: bool,
     pub size: String,
+    pub game_size: String,
     /// The kept cover (covers/<app>.png), or "".
     pub cover: String,
 }
@@ -483,6 +536,12 @@ impl Library {
                         .and_then(Value::as_u64)
                         .map(size_words)
                         .unwrap_or_default(),
+                    game_size: r
+                        .extra
+                        .get("game_size")
+                        .and_then(Value::as_u64)
+                        .map(size_words)
+                        .unwrap_or_default(),
                     cover: if !app.is_empty() && cover.is_file() {
                         cover.to_string_lossy().into_owned()
                     } else {
@@ -526,7 +585,7 @@ impl Library {
         let mut changed = false;
         for m in got.measured {
             if let Some(r) = self.records.iter_mut().find(|r| r.id == m.id) {
-                for k in ["size", "stamp"] {
+                for k in ["size", "stamp", "game_size", "game_stamp"] {
                     if r.extra.get(k) != m.extra.get(k) {
                         r.extra
                             .insert(k.into(), m.extra.get(k).cloned().unwrap_or(Value::Null));

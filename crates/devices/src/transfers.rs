@@ -279,7 +279,7 @@ pub(crate) fn tree(sync: &mut Sync, top: &str) -> Result<Option<BTreeMap<String,
             if e.stat.is_dir() {
                 todo.push(sub);
             } else if e.stat.is_file() {
-                found.insert(sub, (e.stat.size as u64, e.stat.mtime as u64));
+                found.insert(sub, (e.stat.size, e.stat.mtime));
             }
         }
     }
@@ -556,14 +556,14 @@ fn plan(
     } else {
         let (s_tmp, s_old) = (sync.stat(&tmp)?, sync.stat(remote)?);
         match s_tmp {
-            Some(t) if t.size as u64 == size_of(local) => (
+            Some(t) if t.size == size_of(local) => (
                 tmp.clone(),
-                BTreeMap::from([(String::new(), (t.size as u64, t.mtime as u64))]),
+                BTreeMap::from([(String::new(), (t.size, t.mtime))]),
             ),
             _ => (
                 remote.clone(),
                 s_old.map_or_else(BTreeMap::new, |o| {
-                    BTreeMap::from([(String::new(), (o.size as u64, o.mtime as u64))])
+                    BTreeMap::from([(String::new(), (o.size, o.mtime))])
                 }),
             ),
         }
@@ -599,7 +599,10 @@ fn plan(
                 if let Some(r) = r.filter(|_| r_at == Some((Some(d.0), Some(d.1)))) {
                     // the device file is the one the PC copied
                     let theirs = s(r, "sha256").to_string();
-                    if r.get("time").and_then(Value::as_u64) == Some(mtime)
+                    if r.get("local_time")
+                        .or_else(|| r.get("time"))
+                        .and_then(Value::as_u64)
+                        == Some(mtime)
                         || sha256_file(p, Some(stop))? == theirs
                     {
                         same.push(rel.clone());
@@ -929,7 +932,7 @@ pub fn copy_game(
 }
 
 /// Every file's size, and the SHA-256 of the files that were sent, on the device before the swap.
-fn check(adb: &Adb, serial: &str, sync: &mut Sync, p: &Plan) -> Result<()> {
+fn check(adb: &Adb, serial: &str, sync: &mut Sync, p: &mut Plan) -> Result<()> {
     let there: BTreeMap<String, (u64, u64)> = if p.folder {
         tree(sync, &p.tmp)?.unwrap_or_default()
     } else {
@@ -939,7 +942,7 @@ fn check(adb: &Adb, serial: &str, sync: &mut Sync, p: &Plan) -> Result<()> {
             &p.remote
         };
         sync.stat(at)?
-            .map(|st| BTreeMap::from([(String::new(), (st.size as u64, st.mtime as u64))]))
+            .map(|st| BTreeMap::from([(String::new(), (st.size, st.mtime))]))
             .unwrap_or_default()
     };
     let mut wrong: BTreeSet<String> = p
@@ -979,6 +982,11 @@ fn check(adb: &Adb, serial: &str, sync: &mut Sync, p: &Plan) -> Result<()> {
             }
         )));
     }
+    for (rel, &(_, dev_mtime)) in &there {
+        if p.mine.contains_key(rel) {
+            p.times.insert(rel.clone(), dev_mtime);
+        }
+    }
     Ok(())
 }
 
@@ -1006,7 +1014,12 @@ fn remember(records: &mut Copies, title: &str, p: &Plan) {
         };
         files.insert(
             key,
-            json!({"size": size_of(local), "time": p.times.get(rel).copied().unwrap_or(0), "sha256": p.shas.get(rel).cloned().unwrap_or_default()}),
+            json!({
+                "size": size_of(local),
+                "time": p.times.get(rel).copied().unwrap_or(0),
+                "local_time": secs(local),
+                "sha256": p.shas.get(rel).cloned().unwrap_or_default(),
+            }),
         );
     }
 }
@@ -1083,7 +1096,7 @@ pub fn remove(
         let Some(now) = adb.stat(serial, &path)? else {
             continue;
         };
-        if now.mtime as u64 != item.mtime || (now.is_file() && now.size as u64 != item.size) {
+        if now.mtime != item.mtime || (now.is_file() && now.size != item.size) {
             continue; // changed since it was confirmed: left as it is
         }
         sh(
@@ -1141,9 +1154,7 @@ pub fn move_to_pc(
         let mut found = Vec::new();
         for path in paths {
             match sync.stat(path)? {
-                Some(st) if st.is_file() => {
-                    found.push((path.clone(), st.size as u64, st.mtime as u64))
-                }
+                Some(st) if st.is_file() => found.push((path.clone(), st.size, st.mtime)),
                 _ => return Err(Error::Transfer(format!("{path} is not on {name}"))),
             }
         }
