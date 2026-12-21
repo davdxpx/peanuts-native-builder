@@ -2,13 +2,13 @@
 <!-- The text of every release. "What's new" is written fresh for each release; earlier releases keep their own text on GitHub. The workflow fills in the builder version, the Peanuts Native version, the upstream commit, whether the files are signed and the checksums. -->
 **Peanuts Native Builder {builder}** builds Peanuts Native packs on a Windows or Linux PC and looks after the phones and handhelds that play them. It is based on **Peanuts Native {version}**. You bring your own `prod.keys` and your own game files.
 
-## What's new in 1.4.6
+## What's new in 1.4.7
 
-### Builds work again with Peanuts Native 0.2.2
+### Reliability fixes for ADB transfers and the Library
 
-With Peanuts Native 0.2.2, every build stopped at "Making shaders for this phone": its shader tools made the wrong library version. Peanuts Native's fix release keeps the version 0.2.2 and adds a hotfix number behind it. Builder 1.4.6 reads that number, so it takes the fixed packer kit and sets up devices with the fixed app. Builders up to 1.4.5 cannot read it and keep the broken packer kit: update to 1.4.6.
-
-The builder shows Peanuts Native versions as before, without the hotfix number. Its logs keep the full one.
+- **Copying games larger than 4 GiB works properly.** The builder now uses 64-bit ADB sync (`LST2` and `LIS2`) when the device offers it, gives slow SD cards more time to finish writing a large file, and records the device's actual file time so copying again does not re-hash an unchanged `.nup`.
+- **Portable builds let go of their folder on exit.** When the builder started the bundled `adb` server itself, closing the window stops it cleanly so the unpacked folder can be deleted right away. Any `adb` server that was already running before the builder opened is left alone, and reconnecting after a server restart refreshes cached device state.
+- **Library actions and disk size.** Copy to the phone, Export, and Show in folder now open the pack folder shown in the Library instead of an empty path. Size on disk shows the pack and the game file separately (for example `35 MB pack, 5.8 GB game`), while Remove still shows only the pack folder size that gets deleted. Ongoing Library copies can now be stopped, and closing the window asks before cutting off a running Library copy or export.
 
 Builder 1.5.0 will follow alongside Peanuts Native 0.3.0.
 
@@ -36,7 +36,7 @@ Windows 10 or 11, 64-bit, or Linux on 64-bit x86 with glibc 2.35 or newer (Ubunt
 2. Check what it says about the game, then **Build**. The builder asks once before it fetches the kits.
 3. Copy the pack to your device, or export it. Later, find it again in **Library**.
 
-What came before 1.4.6 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
+What came before 1.4.7 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
 
 Built from [igawa6/peanuts-native@{sha}](https://github.com/igawa6/peanuts-native/commit/{sha}), the Peanuts Native {version} release.
 
