@@ -135,7 +135,7 @@ pub fn fetch(
             on_device
                 .entry(run.to_string())
                 .or_default()
-                .insert(e.name.clone(), (e.stat.size as u64, e.stat.mtime as u64));
+                .insert(e.name.clone(), (e.stat.size, e.stat.mtime));
         }
     }
     let mut out = Fetched::default();

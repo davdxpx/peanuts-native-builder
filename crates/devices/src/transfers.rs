@@ -279,7 +279,7 @@ pub(crate) fn tree(sync: &mut Sync, top: &str) -> Result<Option<BTreeMap<String,
             if e.stat.is_dir() {
                 todo.push(sub);
             } else if e.stat.is_file() {
-                found.insert(sub, (e.stat.size as u64, e.stat.mtime as u64));
+                found.insert(sub, (e.stat.size, e.stat.mtime));
             }
         }
     }
@@ -556,14 +556,14 @@ fn plan(
     } else {
         let (s_tmp, s_old) = (sync.stat(&tmp)?, sync.stat(remote)?);
         match s_tmp {
-            Some(t) if t.size as u64 == size_of(local) => (
+            Some(t) if t.size == size_of(local) => (
                 tmp.clone(),
-                BTreeMap::from([(String::new(), (t.size as u64, t.mtime as u64))]),
+                BTreeMap::from([(String::new(), (t.size, t.mtime))]),
             ),
             _ => (
                 remote.clone(),
                 s_old.map_or_else(BTreeMap::new, |o| {
-                    BTreeMap::from([(String::new(), (o.size as u64, o.mtime as u64))])
+                    BTreeMap::from([(String::new(), (o.size, o.mtime))])
                 }),
             ),
         }
@@ -939,7 +939,7 @@ fn check(adb: &Adb, serial: &str, sync: &mut Sync, p: &Plan) -> Result<()> {
             &p.remote
         };
         sync.stat(at)?
-            .map(|st| BTreeMap::from([(String::new(), (st.size as u64, st.mtime as u64))]))
+            .map(|st| BTreeMap::from([(String::new(), (st.size, st.mtime))]))
             .unwrap_or_default()
     };
     let mut wrong: BTreeSet<String> = p
@@ -1083,7 +1083,7 @@ pub fn remove(
         let Some(now) = adb.stat(serial, &path)? else {
             continue;
         };
-        if now.mtime as u64 != item.mtime || (now.is_file() && now.size as u64 != item.size) {
+        if now.mtime != item.mtime || (now.is_file() && now.size != item.size) {
             continue; // changed since it was confirmed: left as it is
         }
         sh(
@@ -1141,9 +1141,7 @@ pub fn move_to_pc(
         let mut found = Vec::new();
         for path in paths {
             match sync.stat(path)? {
-                Some(st) if st.is_file() => {
-                    found.push((path.clone(), st.size as u64, st.mtime as u64))
-                }
+                Some(st) if st.is_file() => found.push((path.clone(), st.size, st.mtime)),
                 _ => return Err(Error::Transfer(format!("{path} is not on {name}"))),
             }
         }
