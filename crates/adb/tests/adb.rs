@@ -129,6 +129,32 @@ fn stop_server_stops_only_one_it_started() {
 }
 
 #[test]
+fn server_gone_clears_features_and_started_flag() {
+    let tmp = scratch("server-gone");
+    let port = free_port();
+    let exe = std::env::current_exe().unwrap();
+    let mut server = None;
+    let client = Adb::at(port);
+    assert!(
+        client.start_server_with(Some(&exe), Duration::from_secs(5), |_, p, _| {
+            let fake = FakeAdb::start_on(p, &tmp, THOR, None);
+            fake.set_features("");
+            server = Some(fake);
+            true
+        })
+    );
+    assert!(!client.features(SERIAL).unwrap().contains("stat_v2"));
+
+    client.server_gone();
+    // Simulate a different server with full features now answering on the same port.
+    server.as_ref().unwrap().set_features(FEATURES);
+    assert!(client.features(SERIAL).unwrap().contains("stat_v2"));
+    assert!(!client.stop_server());
+    assert!(client.running());
+    drop(server);
+}
+
+#[test]
 fn shell_gives_output_and_exit_code() {
     let tmp = scratch("shell");
     let fake = FakeAdb::start(

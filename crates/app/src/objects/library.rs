@@ -43,6 +43,8 @@ pub mod qobject {
         #[qinvokable]
         fn copy_to_phone(self: Pin<&mut Library>, id: QString);
         #[qinvokable]
+        fn stop_copy(self: Pin<&mut Library>);
+        #[qinvokable]
         fn export_to(self: Pin<&mut Library>, id: QString, url: QVariant);
         #[qinvokable]
         fn show_folder(self: Pin<&mut Library>, id: QString);

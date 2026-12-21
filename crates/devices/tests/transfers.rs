@@ -625,6 +625,25 @@ fn the_speed_words() {
 }
 
 #[test]
+fn a_second_copy_skips_rehash_when_device_ignores_mtime() {
+    let c = Case::new("ignore-mtime");
+    c.fake.set_ignore_mtime(true);
+    fake::set_mtime(&c.nup, 1_700_000_000);
+    c.copy(CopyOptions::default()).unwrap();
+    c.fake.clear_requests();
+    let got = c.copy(CopyOptions::default()).unwrap();
+    assert_eq!(got.files, 0);
+    assert!(
+        !c.fake
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("shell:sha256sum")),
+        "should reuse recorded device mtime instead of re-hashing: {:?}",
+        c.fake.requests()
+    );
+}
+
+#[test]
 fn remove_matches_a_file_larger_than_4_gib() {
     let c = Case::new("remove-big");
     let big: u64 = 5_780_000_000;

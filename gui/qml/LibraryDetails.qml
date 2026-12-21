@@ -107,7 +107,23 @@ Column {
             counted: (backend.library.copying.total || 0) > 0
             fraction: counted ? backend.library.copying.done / backend.library.copying.total : 0
         }
-        Words { style: "small"; text: backend.library.copying.words || "" }
+        Row {
+            width: parent.width
+            spacing: 10
+            Words {
+                width: parent.width - stopCopyBtn.width - 10
+                anchors.verticalCenter: parent.verticalCenter
+                style: "small"
+                text: backend.library.copying.words || ""
+            }
+            Push {
+                id: stopCopyBtn
+                text: "Stop"
+                kind: "quiet"
+                implicitHeight: 32
+                onClicked: backend.library.stopCopy()
+            }
+        }
     }
 
     function sizeWords() {

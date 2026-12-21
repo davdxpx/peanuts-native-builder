@@ -258,6 +258,13 @@ impl Adb {
         true
     }
 
+    /// Drops cached device features and forgets whether this client started the server,
+    /// so a server started later by another tool is left alone on exit.
+    pub fn server_gone(&self) {
+        self.features.lock().expect("features").clear();
+        *self.started.lock().expect("started") = false;
+    }
+
     /// The devices the server sees.
     pub fn devices(&self) -> Result<Vec<Connection>> {
         Ok(parse_devices(
