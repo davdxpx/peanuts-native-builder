@@ -667,6 +667,8 @@ pub struct CopyOptions<'a> {
     pub battery_ok: bool,
     /// Tell the app to look for new games afterwards.
     pub scan: bool,
+    /// Open Peanuts Native on the device when starting a copy (only when no game runs).
+    pub open_app: bool,
     /// "the Thor", for the words.
     pub name: String,
     pub compress: bool,
@@ -683,6 +685,7 @@ impl Default for CopyOptions<'_> {
             stop: None,
             battery_ok: false,
             scan: true,
+            open_app: true,
             name: "the device".into(),
             compress: true,
             big: BIG,
@@ -811,6 +814,10 @@ pub fn copy_game(
         }
     }
 
+    if asked && total > 0 && opts.open_app {
+        let _ = control::send(adb, serial, package, "nav", &[("to", "home")], crate::SHELL);
+    }
+
     let mut meter = Meter::new(total, progress, stop);
     let mut sent_files = 0;
     if !records.games.contains_key(&title) {
@@ -877,7 +884,16 @@ pub fn copy_game(
                 p.times.insert(rel, secs(&local));
                 sent_files += 1;
             }
-            check(adb, serial, &mut sync, p)?;
+            if let Err(e) = check(adb, serial, &mut sync, p) {
+                if !stop() {
+                    let _ = sh(
+                        adb,
+                        serial,
+                        &[cmd(&["rm", if p.folder { "-rf" } else { "-f" }, &tmp])],
+                    );
+                }
+                return Err(e);
+            }
             if stop() {
                 return Err(Error::Stopped);
             }
