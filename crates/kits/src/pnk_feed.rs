@@ -501,6 +501,30 @@ impl PnkFeed {
         self.pnk_dir.join(id).join(KIT_FILE)
     }
 
+    /// What the app calls this kit once a device has it (`PnkStore.identity`): its id, version and the SHA-256 over its unpacked files,
+    /// the compiled profile among them. Unpacked here by the same library call as there.
+    pub fn identity(&self, title_id: &str) -> Result<String, Error> {
+        let id = canonical_kit_id(title_id)?;
+        let dir = std::env::temp_dir().join(format!("pnb-kit-{id}-{}", std::process::id()));
+        let named = pnk::install_kit_file(
+            &self.kit_path(&id),
+            &dir,
+            &pnk_format::TrustPolicy::default(),
+            true,
+        )
+        .map_err(|e| refused(format!("kit for {id} cannot be unpacked: {e}")))
+        .and_then(|kit| {
+            Ok(format!(
+                "{} {} {}",
+                kit.id,
+                kit.version,
+                folder_digest(&dir)?
+            ))
+        });
+        let _ = fs::remove_dir_all(&dir);
+        named
+    }
+
     /// Ensures the `.pnk` kit for `title_id` is installed: returns the local kit when its SHA-256 already
     /// matches the feed entry; otherwise downloads, verifies SHA-256 + Ed25519 signature + tier, and installs atomically.
     /// A kit on this PC (downloaded or imported) is used when no other can be had: offline, downloads not allowed, not in the feed.
@@ -1857,6 +1881,30 @@ fn download_bytes_checked(
         )));
     }
     Ok(data)
+}
+
+/// SHA-256 over a folder's files in path order, each as its path, NUL, its bytes (`PnkStore.contentDigest`).
+fn folder_digest(dir: &Path) -> io::Result<String> {
+    fn walk(top: &Path, dir: &Path, out: &mut BTreeMap<String, PathBuf>) -> io::Result<()> {
+        for e in fs::read_dir(dir)? {
+            let p = e?.path();
+            if p.is_dir() {
+                walk(top, &p, out)?;
+            } else if let Ok(rel) = p.strip_prefix(top) {
+                out.insert(rel.to_string_lossy().replace('\\', "/"), p);
+            }
+        }
+        Ok(())
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, dir, &mut files)?;
+    let mut all = Vec::new();
+    for (rel, p) in files {
+        all.extend_from_slice(rel.as_bytes());
+        all.push(0);
+        File::open(p)?.read_to_end(&mut all)?;
+    }
+    Ok(sha256_bytes_hex(&all))
 }
 
 fn sha256_bytes_hex(bytes: &[u8]) -> String {

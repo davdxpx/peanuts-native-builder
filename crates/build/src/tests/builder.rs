@@ -600,6 +600,11 @@ fn copy_to_the_phone_runs_after_the_build() {
             calls: Mutex::new(Vec::new()),
         });
         w.b.phone = Some(phone.clone());
+        let kit = crate::game::Kit {
+            identity: "peanuts/first 1.2.3 ab12".into(),
+            ..Default::default()
+        };
+        w.b.packer.kits = [(ONE.to_string(), kit)].into();
         let nup = w.nup(&format!("Copied {i}"), ONE, 393216);
         w.drop(&[&nup]);
         w.b.set_options(Options {
@@ -609,6 +614,12 @@ fn copy_to_the_phone_runs_after_the_build() {
         w.b.build("");
         w.wait(|b| b.progress.count == "31 MB/s · 30 s left");
         assert_eq!(w.b.progress.step, "copy");
+        let record = Path::new(&w.b.result.packs[0].1).join("pnk.tsv");
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap(),
+            "kit\tpeanuts/first 1.2.3 ab12\nmade\tpc\n",
+            "the pack names its kit before it goes to the device"
+        );
         w.wait(|b| matches!(b.state, "done" | "failed"));
         if outcome.is_ok() {
             assert_eq!((w.b.state, w.b.result.pushed), ("done", true));

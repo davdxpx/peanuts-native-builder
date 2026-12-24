@@ -309,6 +309,9 @@ pub struct Indexed {
 pub struct Kit {
     pub version: String,
     pub sha256: String,
+    /// What the app calls this kit once it is installed (`PnkFeed::identity`), for the pack's own record; "" when it is not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity: String,
 }
 
 /// Where the game tables come from.
@@ -434,6 +437,11 @@ pub fn oodle_blocks(decode: bool, windows: bool, ooz: &str) -> bool {
 }
 
 impl Packer {
+    /// The kit a pack is built with: that of the game in it (`of`, "" for a single game), else the build's own.
+    pub fn kit_of(&self, of: &str, app: &str) -> Option<&Kit> {
+        self.kits.get(of).or_else(|| self.kits.get(app))
+    }
+
     /// Whether a .pnk kit lies over the game's folder and this packer writes its settings into the pack (Peanuts Native 0.2.3 on).
     /// Without them the app plays the game with the settings it came with, and a game it does not know not at all.
     pub fn own_profile(&self, app: &str) -> bool {

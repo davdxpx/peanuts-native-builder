@@ -939,6 +939,9 @@ impl Builder {
             .map(|b| b.options.clone())
             .unwrap_or_default();
         let pack = self.result.pack.clone();
+        if code == 0 && !o.dry_run {
+            self.record_kits();
+        }
         if code == 0
             && o.push
             && !o.dry_run
@@ -949,6 +952,20 @@ impl Builder {
             self.copy_built(self.result.game.clone(), o.serial);
         } else {
             self.build_end(Some(code), None);
+        }
+    }
+
+    /// Each finished pack names the kit it was built with, before it is copied anywhere.
+    fn record_kits(&mut self) {
+        let Some(built) = &self.built else { return };
+        for (of, pack) in &self.result.packs {
+            let kit = self.packer.kit_of(of, &built.game.app);
+            let identity = kit.map_or("", |k| &k.identity);
+            if Path::new(pack).is_dir()
+                && let Err(e) = crate::library::record_kit(Path::new(pack), identity)
+            {
+                self.log.add(&format!("[ERROR] {pack}: {e}"), "");
+            }
         }
     }
 
@@ -1145,7 +1162,7 @@ impl Builder {
                         finished: local_time("%Y-%m-%dT%H:%M:%S"),
                         builder: self.builder_version.clone(),
                         peanuts: self.peanuts.clone(),
-                        kit: self.packer.kits.get(app).cloned(),
+                        kit: self.packer.kit_of(&of, &g.app).cloned(),
                     };
                     let cover = self.covers.join(format!("{}.png", g.app));
                     if let Err(e) = self.library.add(&made, &self.packer.repo, Some(cover)) {

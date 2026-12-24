@@ -21,7 +21,7 @@ This builder goes with Peanuts Native 0.2.3 and its new build kits from [peanuts
 
 ### Library and builds
 
-- **A pack knows its build kit.** A new kit shows on the pack, and you can build all of them again at once.
+- **A pack knows its build kit.** A new kit shows on the pack, and you can build all of them again at once. Peanuts Native 0.2.3 reads it too: it asks for another build only when the device has a newer or a different kit for the game.
 - **Collections** build every game in them, each with its own pack.
 - **Bring it up to date without asking** works again.
 - **The taskbar shows how far a build is**, the PC stays awake while something runs, and packers you no longer need are removed.
