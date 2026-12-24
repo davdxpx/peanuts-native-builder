@@ -61,15 +61,19 @@ fn versions(
     let newest = e.filter(|e| e.compatible).map(|e| e.sha256.as_str());
     let line = |sha: &str, version: &str, words: String, act: &str, later: bool| json!({ "sha": sha, "name": format!("Kit {version}"), "words": words, "used": used(sha), "act": act, "later": later });
     let mut out = Vec::new();
-    if let Some(k) = here
-        && !listed.iter().any(|v| same(&v.sha256, &k.archive_sha256))
-    {
-        let words = if held {
-            "In use, from a file you imported"
-        } else {
-            "In use, no longer in the list"
-        };
-        out.push(line(&k.archive_sha256, &k.version, words.into(), "", false));
+    // the one in use, when the feed does not list it: from a file, or older than what the feed keeps
+    let own = here
+        .filter(|k| !listed.iter().any(|v| same(&v.sha256, &k.archive_sha256)))
+        .map(|k| {
+            let words = if held {
+                "In use, from a file you imported"
+            } else {
+                "In use, no longer in the list"
+            };
+            line(&k.archive_sha256, &k.version, words.into(), "", false)
+        });
+    if held {
+        out.extend(own.clone());
     }
     let mut below = here.is_none(); // the versions after the one in use are older
     for v in listed {
@@ -113,6 +117,9 @@ fn versions(
         };
         out.push(line(&v.sha256, &v.kit_version, words, act, !v.usable));
     }
+    if !held {
+        out.extend(own);
+    }
     for k in kept {
         if !listed.iter().any(|v| same(&v.sha256, &k.sha256)) && !used(&k.sha256) {
             out.push(line(
@@ -129,11 +136,16 @@ fn versions(
 
 /// What is new: the changes after the version in use while a newer one is there, else those of the version in use.
 fn news(e: &FeedEntry, here: Option<&str>, update: bool) -> Vec<Value> {
-    let kind = |k: &str| {
-        let mut c = k.chars();
-        c.next()
-            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-            .unwrap_or_default()
+    // the kinds of peanuts-kits' NOTES.tsv (the app's KitNotes); one of a later catalog is just its text
+    let kind = |k: &str| match k {
+        "new" => "New: ",
+        "game" => "Game versions: ",
+        "fixed" => "Fixed: ",
+        "changed" => "Changed: ",
+        "shaders" => "Shaders: ",
+        "not" => "No longer in it: ",
+        "known" => "Known issue: ",
+        _ => "",
     };
     let shown = here.unwrap_or(&e.kit_version);
     e.changes
@@ -147,7 +159,7 @@ fn news(e: &FeedEntry, here: Option<&str>, update: bool) -> Vec<Value> {
                 } else {
                     format!(" by {}", l.authors.join(", "))
                 };
-                json!({ "text": if l.kind.is_empty() { l.text.clone() } else { format!("{}: {}", kind(&l.kind), l.text) }, "by": format!("Kit {}{by}", c.version) })
+                json!({ "text": format!("{}{}", kind(&l.kind), l.text), "by": format!("Kit {}{by}", c.version) })
             })
         })
         .collect()
@@ -164,21 +176,20 @@ pub fn tests(
         return Map::new();
     };
     let me = devices.first().map(|(_, d)| d);
-    let on = |name: Option<&String>, d: Option<&Device>| {
-        let says = tested::says(build, d);
-        let words = says.words(&name.map_or("your GPU".into(), |n| format!("the {n}")));
-        (says, words)
-    };
-    let (says, words) = on(devices.first().map(|(n, _)| n), me);
+    let says = tested::says(build, me);
+    let own = devices
+        .first()
+        .map_or("your GPU".into(), |(n, _)| format!("the {n}"));
+    let (word, place) = says.parts(&own);
     let here: Vec<Value> = devices
         .iter()
         .map(|(name, d)| {
-            let (says, words) = on(Some(name), Some(d));
+            let says = tested::says(build, Some(d));
             let gpu = match tested::driver_word(&d.driver) {
                 "" => d.gpu.clone(),
                 driver => format!("{} with {driver}", d.gpu),
             };
-            json!({ "name": name, "gpu": gpu, "words": words, "means": says.stage.words(), "tone": says.tone() })
+            json!({ "name": name, "gpu": gpu, "words": says.words("this GPU"), "tone": says.tone() })
         })
         .collect();
     let mut games: Vec<&KitBuild> = builds.iter().collect();
@@ -230,7 +241,9 @@ pub fn tests(
         .collect();
     let mut m = Map::new();
     for (k, v) in [
-        ("words", json!(words)),
+        ("words", json!(says.words(&own))),
+        ("word", json!(word)),
+        ("place", json!(place)),
         ("means", json!(says.stage.words())),
         ("tone", json!(says.tone())),
         ("asks", json!(says.asks())),
@@ -784,7 +797,11 @@ mod tests {
             (&t["words"], &t["tone"], &t["count"]),
             (&json!("Tested on the AYN Thor"), &json!("good"), &json!(2))
         );
-        assert_eq!(t["devices"][1]["words"], "Does not run on the RG406V");
+        assert_eq!(t["devices"][1]["words"], "Does not run on this GPU");
+        assert_eq!(
+            (&t["word"], &t["place"]),
+            (&json!("Tested"), &json!("on the AYN Thor"))
+        );
         assert_eq!(
             t["games"][0]["families"][0]["runs"][0]["when"],
             "24 Dec 2026, app 0.2.3"

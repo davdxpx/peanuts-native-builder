@@ -159,7 +159,7 @@ AppPage {
             readonly property real kitX: width - 12 - 240
             readonly property bool tried: page.profiles.games.some(g => g.tests.words !== undefined)   // the feed says how far kits were tried
             readonly property bool roomy: !tried || width > 960
-            readonly property real triedX: tried ? kitX - 176 : kitX
+            readonly property real triedX: tried ? kitX - 160 : kitX
             readonly property real versionsX: roomy ? triedX - 124 : triedX
 
             width: parent.width
@@ -238,18 +238,13 @@ AppPage {
                             elide: Text.ElideRight
                             Accessible.ignored: true
                         }
-                        Words {
+                        Column {   // how far it was tried, and on what
                             x: table.triedX
                             visible: table.tried
-                            width: 164
+                            width: 148
                             anchors.verticalCenter: parent.verticalCenter
-                            style: "small"
-                            font.weight: Font.DemiBold
-                            color: Look.tone(row.modelData.tests.tone || "")
-                            text: row.modelData.tests.words || ""
-                            wrapMode: Text.NoWrap
-                            elide: Text.ElideRight
-                            Accessible.ignored: true
+                            Words { width: parent.width; style: "small"; font.weight: Font.DemiBold; color: Look.tone(row.modelData.tests.tone || ""); text: row.modelData.tests.word || ""; wrapMode: Text.NoWrap; elide: Text.ElideRight; Accessible.ignored: true }
+                            Words { visible: text !== ""; width: parent.width; style: "small"; font.pixelSize: 12; text: row.modelData.tests.place || ""; wrapMode: Text.NoWrap; elide: Text.ElideRight; Accessible.ignored: true }
                         }
                         // its build kit: the bar while it is fetched, else its size and what can be done
                         Column {

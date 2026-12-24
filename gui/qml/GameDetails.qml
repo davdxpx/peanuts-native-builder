@@ -104,9 +104,10 @@ Column {
                 required property var modelData
                 live: false
                 pic: "companion"
-                title: modelData.words
-                value: modelData.gpu + ", game version " + tests.t.version + ". " + modelData.means
-                trailing: Rectangle { width: 10; height: 10; radius: 5; color: Look.tone(device.modelData.tone); anchors.verticalCenter: parent ? parent.verticalCenter : undefined }
+                title: modelData.name
+                value: modelData.gpu
+                text: title + ", " + value + ", " + modelData.words
+                trailing: Words { style: "small"; font.weight: Font.DemiBold; color: Look.tone(device.modelData.tone); text: device.modelData.words; wrapMode: Text.NoWrap; anchors.verticalCenter: parent ? parent.verticalCenter : undefined; Accessible.ignored: true }
             }
         }
         Setting {
@@ -114,12 +115,12 @@ Column {
             live: false
             pic: "companion"
             title: tests.t.words || ""
-            value: "Game version " + (tests.t.version || "") + ". " + (tests.t.means || "")
+            value: "On no device the builder knows"
         }
         Setting {
             pic: "layers"
             title: tests.t.count > 0 ? "All tests (" + tests.t.count + ")" : "Tests by game version"
-            value: "By game version and GPU"
+            value: "Game version " + (tests.t.version || "") + ": " + (tests.t.means || "")
             chevron: true
             onChosen: details.testsWanted()
         }

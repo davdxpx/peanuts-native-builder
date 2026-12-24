@@ -216,24 +216,30 @@ impl Says {
             self.all.asks()
         }
     }
-    /// The few words of a row; `gpu` is what the app says on the device itself: "your GPU".
-    pub fn words(&self, gpu: &str) -> String {
+    /// The word and where it holds: ("Tested", "on your GPU"), ("Played", "on Adreno 7xx"), ("Needs Turnip", ""). `gpu` is what a
+    /// player calls their own: the app says "your GPU".
+    pub fn parts(&self, gpu: &str) -> (String, String) {
         if let Some(i) = &self.instead {
-            return format!("Needs {}", driver_word(&i.driver));
+            return (format!("Needs {}", driver_word(&i.driver)), String::new());
         }
-        let word = self.stage.word();
         let run = self.run.as_ref();
-        match self.scope {
-            Scope::Same => format!("{word} on {gpu}"),
+        let place = match self.scope {
+            Scope::Same => format!("on {gpu}"),
             Scope::Family | Scope::OtherGpu => {
-                format!("{word} on {}", run.map_or("other GPUs", |r| family(r)))
+                format!("on {}", run.map_or("other GPUs", |r| family(r)))
             }
             Scope::OtherDriver => match run.map_or("", |r| driver_word(&r.driver)) {
-                "" => format!("{word} with another driver"),
-                d => format!("{word} with {d}"),
+                "" => "with another driver".into(),
+                d => format!("with {d}"),
             },
-            Scope::Nowhere => word.into(),
-        }
+            Scope::Nowhere => String::new(),
+        };
+        (self.stage.word().into(), place)
+    }
+    /// The same as one line.
+    pub fn words(&self, gpu: &str) -> String {
+        let (word, place) = self.parts(gpu);
+        format!("{word} {place}").trim_end().into()
     }
     /// The colour of the words: green only for a device like this one.
     pub fn tone(&self) -> &'static str {

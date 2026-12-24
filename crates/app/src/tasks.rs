@@ -545,9 +545,10 @@ mod tests {
         .unwrap();
         let e = rebuild_entries(&[pack], &Default::default()).remove(0);
         assert!(e.is_build() && e.state == "waiting" && e.name == "Moss Knight");
-        assert_eq!(e.inputs, ["D:/a.nsp"]);
+        assert_eq!(e.inputs, Some(vec!["D:/a.nsp".to_string()]));
         assert_eq!(e.game.unwrap().app, "0100AA0000010000");
-        assert!(e.options.no_shaders && !e.options.push && e.options.serial.is_empty());
+        let o = e.options.unwrap();
+        assert!(o.no_shaders && !o.push && o.serial.is_empty());
     }
 
     #[test]
