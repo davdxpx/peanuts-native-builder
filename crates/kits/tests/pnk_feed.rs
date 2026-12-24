@@ -774,7 +774,7 @@ fn a_shader_map_in_parts_is_put_together_in_order() {
     let kit = |parts: &[(&str, &[u8])]| {
         let mut files: Vec<(&str, &[u8])> = vec![("profile/game.tsv", tsv.as_bytes())];
         files.extend_from_slice(parts);
-        let bytes = w.make_pnk(ID, "Sample One", "1.0.0", Some(&w.root_seed), false, &files);
+        let bytes = w.make_pnk(ID, "Sample One", "1.0.0", Some(&w.ci_seed), true, &files);
         let file = w.dir.join("parts.pnk");
         std::fs::write(&file, bytes).unwrap();
         file
