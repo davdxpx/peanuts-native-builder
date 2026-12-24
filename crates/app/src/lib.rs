@@ -20,6 +20,7 @@ pub mod objects {
     pub mod watch;
     pub mod watched;
 }
+mod games;
 mod hub;
 mod pages;
 mod prepare;

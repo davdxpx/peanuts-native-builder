@@ -12,6 +12,7 @@ Column {
     spacing: 12
 
     Section { text: "Kits" }
+    KitDownloads { width: parent.width }
     Card {
         width: parent.width
         pad: 6
@@ -29,6 +30,15 @@ Column {
             pic: "build"
             title: "Packer"
             value: kits.k.packer
+            trailing: Push {
+                visible: kits.k.packerMissing && !(kits.k.work.items || {}).packer
+                text: "Get it now"
+                kind: "soft"
+                pic: "download"
+                implicitHeight: 38
+                enabled: backend.state !== "building"
+                onClicked: kits.k.packerNow()
+            }
         }
         Setting {
             live: false
@@ -65,7 +75,7 @@ Column {
             live: false
             pic: "layers"
             title: "Build kits"
-            value: kits.k.list.length === 0 ? "None yet. A game's kit comes before its first build."
+            value: kits.k.list.length === 0 ? "None yet. A game's kit comes before its first build, or get it on the Games page."
                  : (kits.k.list.length === 1 ? "1 kit, " : kits.k.list.length + " kits, ") + kits.k.size + ". Removing a kit never touches a pack you built."
             trailing: Push { text: "Import kits"; kind: "soft"; pic: "folder"; implicitHeight: 38; onClicked: picker.open() }
         }

@@ -226,7 +226,7 @@ fn a_game_is_recognised_and_built() {
     w.wait(|b| b.state != "building");
     assert_eq!(
         (w.b.state, w.b.problem.title.as_str()),
-        ("failed", "This game has no profile yet")
+        ("failed", "This game has no build kit yet")
     );
     assert_eq!(w.b.log.lines.last().unwrap(), "Exited with code 1.");
 }
@@ -326,6 +326,7 @@ fn export_copies_the_pack_and_its_game() {
     let pack = w.t.0.join(format!("{ONE}-work")).join("android-pack");
     put(&pack.join("pack.tsv"), b"x");
     w.b.result.pack = s(&pack);
+    w.b.result.packs = vec![(String::new(), s(&pack))];
     w.b.result.game = s(&nup);
     w.b.export_to(&s(&w.t.0.join("export")));
     assert_eq!(w.b.busy, "export");
@@ -478,7 +479,7 @@ fn a_failed_build_moves_on_and_each_build_has_its_log() {
     w.wait(|b| !b.queue.running);
     assert_eq!(w.rows(), [pair("Broken", "failed"), pair("Fine", "ready")]);
     let first = w.b.queue.entries[0].clone();
-    assert_eq!(first.reason, "This game has no profile yet");
+    assert_eq!(first.reason, "This game has no build kit yet");
     assert_eq!(
         w.b.queue.summary.as_ref().unwrap().words,
         "1 ready, 1 failed"

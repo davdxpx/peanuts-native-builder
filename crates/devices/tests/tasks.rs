@@ -326,7 +326,7 @@ fn a_failed_build_skips_its_copies() {
             .clone(),
     };
     assert_eq!(
-        tasks::built(&built),
+        tasks::built(&built, &built),
         Ending::Takes {
             pack: "p".into(),
             nup: "g.nup".into()

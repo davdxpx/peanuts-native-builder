@@ -17,7 +17,7 @@ use crate::{no_window, path_name, path_stem};
 static RE_SPLIT: LazyLock<Regex> = re!(r"^progress:\s*(\d+)/(\d+)");
 static RE_BUILD: LazyLock<Regex> = re!(r"^progress\s+(\d+)\s+(\d+)\s*(.*)");
 static RE_MOD: LazyLock<Regex> = re!(r"^\s+(\S+):\s+(rewriting|done|unchanged|kept)");
-static RE_PACK_OUT: LazyLock<Regex> = re!(r"^pack:\s+(.+?)\s*$");
+static RE_PACK_OUT: LazyLock<Regex> = re!(r"^pack:\s+(.+?)(?:\s+\(([0-9A-Fa-f]{16})\))?\s*$");
 static RE_GAME_OUT: LazyLock<Regex> = re!(r"^game:\s+(.+?)(?:\s+\(dry run:.*\))?\s*$");
 static RE_IMPORT: LazyLock<Regex> = re!(r"^\s+\[\s*[\d.]+s\] .+?\s(\d+) / (\d+) MiB\s*$");
 
@@ -41,6 +41,8 @@ pub struct BuildArgs {
     pub serial: String,
     /// The kit's settings go into the pack as its profile.bin ([`Packer::own_profile`]).
     pub own_profile: bool,
+    /// Several games in one: each gets its own pack.
+    pub collection: bool,
     /// pack.tsv's made_by row: the inventory tells the PC's packs from the app's.
     pub made_by: String,
 }
@@ -94,7 +96,8 @@ pub fn build_command(packer: &Packer, a: &BuildArgs) -> Result<Vec<String>, Stri
         }
     }
     let mut extra: Vec<String> = Vec::new();
-    if let (false, true, Some(single)) = (out.is_empty(), direct, single) {
+    // a collection's packs would overwrite each other in one folder: they go beside the .nup, each in its own
+    if let (false, true, false, Some(single)) = (out.is_empty(), direct, a.collection, single) {
         let name = path_name(single);
         let work = match RE_TITLE_ID.captures(&name) {
             Some(m) => format!("{}-work", m[1].to_uppercase()),
@@ -179,7 +182,8 @@ pub enum Hint {
     /// A `[RED]` line: what stopped it.
     Problem(String),
     /// The pack it made.
-    PackOut(String),
+    /// A pack's folder, and the title ID it is of when the game is a collection.
+    PackOut(String, String),
     /// The game file the pack is for.
     GameOut(String),
 }
@@ -240,7 +244,8 @@ pub fn parse_progress_line(line: &str) -> Option<Hint> {
         return Some(Hint::Problem(text.trim().into()));
     }
     if let Some(m) = RE_PACK_OUT.captures(line) {
-        return Some(Hint::PackOut(m[1].into()));
+        let of = m.get(2).map_or("", |id| id.as_str());
+        return Some(Hint::PackOut(m[1].into(), of.to_uppercase()));
     }
     RE_GAME_OUT
         .captures(line)
@@ -295,7 +300,7 @@ pub fn overall_fraction(steps: &[&str], current: &str, fraction: f64) -> f64 {
 }
 
 /// What stopped a build, in words a player reads first: (the [RED] line, what happened, what to do). The line stays in the log.
-const PROBLEMS: [(&str, &str, &str); 12] = [
+const PROBLEMS: [(&str, &str, &str); 16] = [
     (
         r"no keys file",
         "prod.keys is missing",
@@ -313,8 +318,28 @@ const PROBLEMS: [(&str, &str, &str); 12] = [
     ),
     (
         r"no profile for",
-        "This game has no profile yet",
-        "Update the game profiles. If it is still missing, the game is not supported yet.",
+        "This game has no build kit yet",
+        "Look for updates on the Games page. If it is still missing, the game is not supported yet.",
+    ),
+    (
+        r"no ticket for its rights id",
+        "A game file has no ticket",
+        "It cannot be opened with keys alone, the log names it. Dump it again with its ticket, then choose it.",
+    ),
+    (
+        r"personalized",
+        "A game file is tied to one console",
+        "Its ticket is personalized, the log names the file. Dump it again with a common ticket, then choose it.",
+    ),
+    (
+        r"compressed block of \d+ bytes has no data",
+        "A compressed game file is damaged",
+        "The log names it. Compress it again, or choose the .nsp or .xci it was made from.",
+    ),
+    (
+        r"patch_nso\.py ended with exit code \d+ on (?P<have>.+)",
+        "The build kit does not fit this game",
+        "A change of the kit did not go in: {have}. Look for an update of the kit, or go back to the one before on the Games page.",
     ),
     (
         r"has no build for update .*\(the profile supports: (?P<have>.+?)\); pass",
@@ -327,7 +352,7 @@ const PROBLEMS: [(&str, &str, &str); 12] = [
         "A step of it only works in the Peanuts app. Copy the game files to the device and use Build there.",
     ),
     (
-        r"may be too small|No space left|not enough space",
+        r"No space left|not enough space|os error 112",
         "There is not enough space",
         "Free some space on the drive, or choose another folder to save to.",
     ),

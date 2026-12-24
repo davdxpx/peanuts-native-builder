@@ -165,15 +165,9 @@ impl World {
 
     fn delegations(&self, serial: u64, seed: &[u8; 32], role: DelegationRole) -> Vec<u8> {
         let pk = SigningKey::from_bytes(seed).verifying_key().to_bytes();
-        let entry = DelegationEntry {
-            key_id: key_id_hex(&pk),
-            pubkey: pk,
-            role,
-            scope_title_ids: Vec::new(),
-            valid_from: Some("2020-01-01".into()),
-            expires_at: Some("2035-12-31".into()),
-            note: Some("test ci key".into()),
-        };
+        let mut entry = DelegationEntry::new(pk, role);
+        entry.valid_from = Some("2020-01-01".into());
+        entry.expires_at = Some("2035-12-31".into());
         let body = format_delegations_toml(serial, &[entry]);
         sign_signed_toml(&self.root_seed, body.as_bytes()).unwrap()
     }
@@ -182,14 +176,9 @@ impl World {
         let pk = SigningKey::from_bytes(revoked_seed)
             .verifying_key()
             .to_bytes();
-        let body = format_revocations_toml(
-            serial,
-            &[RevocationEntry {
-                key_id: key_id_hex(&pk),
-                revoked_on: Some(today_utc()),
-                reason: Some("test revocation".into()),
-            }],
-        );
+        let mut entry = RevocationEntry::new(key_id_hex(&pk));
+        entry.revoked_on = Some(today_utc());
+        let body = format_revocations_toml(serial, &[entry]);
         sign_signed_toml(&self.root_seed, body.as_bytes()).unwrap()
     }
 
@@ -576,7 +565,7 @@ fn https_enforcement_and_signature_normalization() {
 }
 
 #[test]
-fn update_installed_updates_only_kits_on_pc() {
+fn only_kits_on_this_pc_have_updates() {
     let w = World::new("update-installed", true);
     w.server.put(
         "delegations.toml",
@@ -694,9 +683,16 @@ fn update_installed_updates_only_kits_on_pc() {
     });
     w.publish_feed(&feed_v2, &w.ci_seed);
 
-    feed.sync().unwrap();
-    let updated = feed.update_installed(&mut |_, _| true).unwrap();
-    assert_eq!(updated, 1);
+    let updates: Vec<String> = feed
+        .sync()
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|e| e.has_update)
+        .map(|e| e.title_id)
+        .collect();
+    assert_eq!(updates, [ID]);
+    feed.update(ID, &mut |_, _| true).unwrap();
     assert_eq!(feed.installed(ID).unwrap().version, "1.0.1");
     assert!(feed.installed(ID2).is_none());
 }
@@ -765,6 +761,76 @@ fn an_older_packer_gets_the_kit_that_fits_it_and_a_kit_on_this_pc_builds_offline
         w.feed("0.2.2.1").get(ID, &mut |_, _| true).unwrap().version,
         "1.1.0"
     );
+}
+
+#[test]
+fn a_version_picked_stays_until_the_next_update() {
+    let w = World::new("versions", true);
+    w.server.put(
+        "delegations.toml",
+        &w.delegations(1, &w.ci_seed, DelegationRole::TrustedCi),
+    );
+    let tsv = game_tsv(ID, "Sample One");
+    let files: &[(&str, &[u8])] = &[("profile/game.tsv", tsv.as_bytes())];
+    let kit = |v: &str| {
+        let bytes = w.make_pnk(ID, "Sample One", v, Some(&w.ci_seed), true, files);
+        w.server.put(&format!("one-{v}.pnk"), &bytes);
+        bytes
+    };
+    let (a, b, c, own) = (kit("1.0.0"), kit("1.0.1"), kit("1.1.0"), kit("0.9.0"));
+    let release = |v: &str, bytes: &[u8], app: &str| {
+        serde_json::json!({
+            "title_id": ID, "name": "Sample One", "tier": "official", "kit_version": v, "engine_baseline": 0, "core_api": 2,
+            "sha256": sha256_hex(bytes), "download_url": format!("{}one-{v}.pnk", w.https_base()), "min_app_version": app,
+            "size": bytes.len(),
+        })
+    };
+    let mut newest = release("1.1.0", &c, "0.2.4");
+    newest["older"] =
+        serde_json::json!([release("1.0.1", &b, "0.2.3"), release("1.0.0", &a, "0.2.3")]);
+    w.publish_feed(
+        &serde_json::json!({ "version": 1, "feed_serial": 1, "channel": "stable",
+            "generated_at": "2026-12-24T10:00:00Z", "kits": [newest] }),
+        &w.ci_seed,
+    );
+    let feed = w.feed("0.2.3");
+    feed.sync().unwrap();
+    let go = &mut |_: u64, _: u64| true;
+    assert_eq!(feed.get(ID, go).unwrap().version, "1.0.1");
+    let next = |f: &PnkFeed| f.next_kits(f.cached_snapshot().as_ref())[ID].0.clone();
+
+    // back to 1.0.0: builds stay on it, the one before is kept
+    assert_eq!(
+        feed.switch_to(ID, &sha256_hex(&a), go).unwrap().version,
+        "1.0.0"
+    );
+    assert!(feed.held(ID));
+    assert_eq!(feed.get(ID, go).unwrap().version, "1.0.0");
+    assert_eq!(next(&feed), "1.0.0");
+    assert_eq!(feed.kept(ID)[0].version, "1.0.1");
+
+    // an update takes the newest again, from the kept one: nothing is downloaded
+    w.server.remove("one-1.0.1.pnk");
+    assert_eq!(feed.update(ID, go).unwrap().version, "1.0.1");
+    assert!(!feed.held(ID));
+
+    // a version for a newer app waits, and its packer takes it without a download
+    assert!(feed.switch_to(ID, &sha256_hex(&c), go).is_err());
+    feed.get_for_later(ID, &sha256_hex(&c), go).unwrap();
+    assert_eq!(feed.installed(ID).unwrap().version, "1.0.1");
+    w.server.remove("one-1.1.0.pnk");
+    assert_eq!(w.feed("0.2.4").get(ID, go).unwrap().version, "1.1.0");
+
+    // a kit from a file is used until the user updates
+    let file = w.dir.join("own.pnk");
+    std::fs::write(&file, &own).unwrap();
+    feed.import(&file).unwrap();
+    assert_eq!(feed.get(ID, go).unwrap().version, "0.9.0");
+    assert_eq!(feed.update(ID, go).unwrap().version, "1.0.1");
+
+    // removed: no version stays behind
+    assert!(feed.remove(ID).unwrap());
+    assert!(feed.installed(ID).is_none() && feed.kept(ID).is_empty() && !feed.held(ID));
 }
 
 #[test]

@@ -158,7 +158,7 @@ pub fn summary(b: &Builder) -> Map<String, Value> {
 pub fn pack(r: &Row, cover_number: u64) -> Value {
     json!({
         "id": r.id, "app": r.app, "name": r.name, "version": r.version, "dlc": r.dlc, "finished": r.finished, "when": r.when,
-        "took": r.took, "state": r.state, "why": r.why, "pack": r.pack, "game": r.game, "builder": r.builder, "peanuts": base::shown(&r.peanuts),
+        "took": r.took, "state": r.state, "why": r.why, "kit": r.kit, "pack": r.pack, "game": r.game, "builder": r.builder, "peanuts": base::shown(&r.peanuts),
         "before": r.before, "size": r.size, "gameSize": r.game_size,
         "cover": if r.cover.is_empty() { String::new() } else { format!("image://shelf/{}/{cover_number}", r.app) },
     })

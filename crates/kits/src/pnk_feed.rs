@@ -39,6 +39,12 @@ pub const MAX_SIG_BYTES: u64 = 4096;
 /// Maximum redirect hops followed for HTTPS feed/kit downloads.
 const MAX_REDIRECTS: usize = 5;
 const INSTALLED_META: &str = ".installed.json";
+/// The kits a game had before or gets later: `<pnk_dir>/kept/<TITLE_ID>/<version>_<sha256>.pnk`.
+const KEPT_DIR: &str = "kept";
+/// How many of them a game keeps.
+const KEPT_MAX: usize = 4;
+/// `<pnk_dir>/holds.json`: the kits the user picked over the newest, {title ID: sha256}.
+const HOLDS: &str = "holds.json";
 const KIT_FILE: &str = "kit.pnk";
 const BASE_SUFFIX: &str = ".pnk-base";
 
@@ -138,6 +144,74 @@ pub struct FeedEntry {
     pub versions: Vec<KitVersion>,
     /// What the versions changed, newest first.
     pub changes: Vec<KitChanges>,
+}
+
+/// A version of a kit kept beside the one in use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptKit {
+    pub version: String,
+    pub sha256: String,
+    pub size: u64,
+    pub path: PathBuf,
+}
+
+/// One version of a kit to get.
+struct Wanted {
+    version: String,
+    sha256: String,
+    /// "": only a kept one will do.
+    url: String,
+    size: u64,
+    notes: Option<String>,
+}
+
+impl Wanted {
+    fn newest(e: &FeedEntry) -> Self {
+        Self {
+            version: e.kit_version.clone(),
+            sha256: e.sha256.to_ascii_lowercase(),
+            url: e.download_url.clone(),
+            size: e.size,
+            notes: e.notes.clone(),
+        }
+    }
+    /// A version the feed lists, and whether this packer builds with it.
+    fn listed(e: &FeedEntry, sha256: &str) -> Option<(Self, bool)> {
+        if e.sha256.eq_ignore_ascii_case(sha256) {
+            return Some((Self::newest(e), e.compatible));
+        }
+        let v = e
+            .versions
+            .iter()
+            .find(|v| v.sha256.eq_ignore_ascii_case(sha256))?;
+        let wanted = Self {
+            version: v.kit_version.clone(),
+            sha256: v.sha256.to_ascii_lowercase(),
+            url: v.download_url.clone(),
+            size: v.size.unwrap_or(0),
+            notes: None,
+        };
+        Some((wanted, v.usable))
+    }
+    fn kept(sha256: &str) -> Self {
+        Self {
+            version: String::new(),
+            sha256: sha256.to_ascii_lowercase(),
+            url: String::new(),
+            size: 0,
+            notes: None,
+        }
+    }
+}
+
+fn needs_newer(e: &FeedEntry) -> Error {
+    let why = e.reason.clone().unwrap_or_else(|| {
+        e.min_app_version.as_deref().map_or_else(
+            || "requires a newer Peanuts Native version".into(),
+            |v| format!("requires Peanuts Native {v}"),
+        )
+    });
+    refused(format!("The kit of {} {why}", e.name))
 }
 
 /// Verified snapshot of the `peanuts-kits` `.pnk` feed.
@@ -251,6 +325,11 @@ impl PnkFeed {
             .load_active()
             .map(|(_, s)| s)
             .unwrap_or_default()
+    }
+
+    /// When the feed was fetched last, in ms since 1970; 0 for never.
+    pub fn fetched_ms(&self) -> u64 {
+        self.read_state().last_fetched_ms
     }
 
     /// Synchronizes optional trust lists and the signed `feed.json` + `feed.json.sig`.
@@ -444,79 +523,263 @@ impl PnkFeed {
             return here.ok_or_else(|| refused(format!("no build kit is published for {id}")));
         };
         if !entry.compatible {
-            if let Some(here) = here {
-                return Ok(here);
-            }
-            let msg = entry.reason.clone().unwrap_or_else(|| {
-                entry
-                    .min_app_version
-                    .as_deref()
-                    .map(|v| format!("requires Peanuts Native {v}"))
-                    .unwrap_or_else(|| "requires a newer Peanuts Native version".into())
-            });
-            return Err(refused(format!("The kit of {} {msg}", entry.name)));
+            return here.ok_or_else(|| needs_newer(entry));
         }
-        if let Some(here) = here
-            .as_ref()
-            .filter(|k| k.archive_sha256.eq_ignore_ascii_case(&entry.sha256))
+        if let Some(here) = &here
+            && (here.archive_sha256.eq_ignore_ascii_case(&entry.sha256) || self.held(&id))
         {
             return Ok(here.clone());
         }
-
-        if let Err(e) = consent(&self.settings) {
-            return here.ok_or(e);
+        match self.fetch(&id, &Wanted::newest(entry), progress) {
+            Err(Error::Network(_) | Error::NotAllowed) if here.is_some() => Ok(here.unwrap()),
+            got => got,
         }
-        require_allowed_url(&entry.download_url, self.allow_http)?;
-        if entry.size > MAX_KIT {
+    }
+
+    /// Update: the newest version this packer builds with, also over a version the user went back to or a kit from a file.
+    pub fn update(
+        &self,
+        title_id: &str,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<InstalledPnk, Error> {
+        let id = canonical_kit_id(title_id)?;
+        let entry = self.entry(&id)?;
+        if !entry.compatible {
+            return Err(needs_newer(&entry));
+        }
+        let got = match self.installed(&id) {
+            Some(k) if k.archive_sha256.eq_ignore_ascii_case(&entry.sha256) => k,
+            _ => self.fetch(&id, &Wanted::newest(&entry), progress)?,
+        };
+        self.hold(&id, None)?;
+        Ok(got)
+    }
+
+    /// Uses the version of the kit with this SHA-256: one the feed lists, or one kept on this PC. Builds stay on it until
+    /// [`PnkFeed::update`], unless it is the newest they take anyway.
+    pub fn switch_to(
+        &self,
+        title_id: &str,
+        sha256: &str,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<InstalledPnk, Error> {
+        let id = canonical_kit_id(title_id)?;
+        let entry = self.entry(&id).ok();
+        let listed = entry.as_ref().and_then(|e| Wanted::listed(e, sha256));
+        let wanted = match listed {
+            Some((v, true)) => v,
+            Some((_, false)) => return Err(needs_newer(entry.as_ref().expect("listed"))),
+            None => Wanted::kept(sha256),
+        };
+        let got = match self.installed(&id) {
+            Some(k) if k.archive_sha256.eq_ignore_ascii_case(sha256) => k,
+            _ => self.fetch(&id, &wanted, progress)?,
+        };
+        let newest = entry.is_some_and(|e| e.compatible && e.sha256.eq_ignore_ascii_case(sha256));
+        self.hold(&id, (!newest).then_some(sha256))?;
+        Ok(got)
+    }
+
+    /// Gets a version that waits for a newer Peanuts Native now; a build takes it, without a download, once its packer is there.
+    pub fn get_for_later(
+        &self,
+        title_id: &str,
+        sha256: &str,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<(), Error> {
+        let id = canonical_kit_id(title_id)?;
+        let entry = self.entry(&id)?;
+        let (wanted, _) = Wanted::listed(&entry, sha256)
+            .ok_or_else(|| refused(format!("no such version of the kit of {}", entry.name)))?;
+        if self.kept(&id).iter().any(|k| k.sha256 == wanted.sha256) {
+            return Ok(());
+        }
+        let bytes = self.download(&id, &wanted, progress)?;
+        self.keep(&id, &wanted.version, &wanted.sha256, &bytes)?;
+        Ok(())
+    }
+
+    /// Whether the user picked the kit on this PC over the newest one.
+    pub fn held(&self, title_id: &str) -> bool {
+        let Ok(id) = canonical_kit_id(title_id) else {
+            return false;
+        };
+        let holds = self.holds();
+        self.installed(&id).is_some_and(|k| {
+            holds
+                .get(&id)
+                .is_some_and(|sha| k.archive_sha256.eq_ignore_ascii_case(sha))
+        })
+    }
+
+    /// The versions kept beside the one in use, newest file first.
+    pub fn kept(&self, title_id: &str) -> Vec<KeptKit> {
+        let Ok(id) = canonical_kit_id(title_id) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(std::time::SystemTime, KeptKit)> =
+            fs::read_dir(self.pnk_dir.join(KEPT_DIR).join(id))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    let (version, sha256) = name.strip_suffix(".pnk")?.rsplit_once('_')?;
+                    let meta = e.metadata().ok()?;
+                    let kit = KeptKit {
+                        version: version.to_string(),
+                        sha256: sha256.to_string(),
+                        size: meta.len(),
+                        path: e.path(),
+                    };
+                    Some((meta.modified().ok()?, kit))
+                })
+                .collect();
+        found.sort_by_key(|k| std::cmp::Reverse(k.0));
+        found.into_iter().map(|(_, k)| k).collect()
+    }
+
+    /// {title ID: (version, SHA-256)} of the kit a build takes now: the one picked, else the newest that fits, else the one here.
+    pub fn next_kits(&self, snapshot: Option<&FeedSnapshot>) -> HashMap<String, (String, String)> {
+        let holds = self.holds();
+        let mut out: HashMap<String, (String, String)> = snapshot
+            .iter()
+            .flat_map(|s| &s.entries)
+            .filter(|e| e.compatible)
+            .map(|e| {
+                (
+                    e.title_id.clone(),
+                    (e.kit_version.clone(), e.sha256.clone()),
+                )
+            })
+            .collect();
+        for k in self.list_installed() {
+            let held = holds
+                .get(&k.title_id)
+                .is_some_and(|sha| k.archive_sha256.eq_ignore_ascii_case(sha));
+            if held || !out.contains_key(&k.title_id) {
+                out.insert(k.title_id, (k.version, k.archive_sha256));
+            }
+        }
+        out
+    }
+
+    fn holds(&self) -> BTreeMap<String, String> {
+        base::read_json(&self.pnk_dir.join(HOLDS))
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
+    fn hold(&self, id: &str, sha256: Option<&str>) -> io::Result<()> {
+        let mut holds = self.holds();
+        let before = holds.clone();
+        match sha256 {
+            Some(sha) => holds.insert(id.to_string(), sha.to_ascii_lowercase()),
+            None => holds.remove(id),
+        };
+        if holds == before {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.pnk_dir)?;
+        base::write_json(&self.pnk_dir.join(HOLDS), &holds, 1)
+    }
+
+    /// The feed's entry as last fetched, without asking the network.
+    fn entry_here(&self, id: &str) -> Option<FeedEntry> {
+        self.cached_snapshot()?
+            .entries
+            .into_iter()
+            .find(|e| e.title_id.eq_ignore_ascii_case(id))
+    }
+
+    fn entry(&self, id: &str) -> Result<FeedEntry, Error> {
+        self.cached_snapshot()
+            .map_or_else(|| self.sync(), Ok)?
+            .entries
+            .into_iter()
+            .find(|e| e.title_id.eq_ignore_ascii_case(id))
+            .ok_or_else(|| refused(format!("no build kit is published for {id}")))
+    }
+
+    /// Installs a version, from the kits kept on this PC or downloaded.
+    fn fetch(
+        &self,
+        id: &str,
+        wanted: &Wanted,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<InstalledPnk, Error> {
+        // a build and the Games page can want the same kit at once: the second finds it here
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = self
+            .installed(id)
+            .filter(|k| k.archive_sha256 == wanted.sha256)
+        {
+            return Ok(k);
+        }
+        let kept = self
+            .kept(id)
+            .into_iter()
+            .find(|k| k.sha256 == wanted.sha256)
+            .and_then(|k| fs::read(k.path).ok())
+            .filter(|b| sha256_bytes_hex(b) == wanted.sha256);
+        let bytes = match kept {
+            Some(b) => b,
+            None => self.download(id, wanted, progress)?,
+        };
+        self.install_verified_bytes(&bytes, Some(&wanted.sha256), Some(id), wanted.notes.clone())
+    }
+
+    fn download(
+        &self,
+        id: &str,
+        wanted: &Wanted,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        if wanted.url.is_empty() {
+            return Err(refused(format!(
+                "this version of the kit of {id} is no longer on this PC"
+            )));
+        }
+        consent(&self.settings)?;
+        require_allowed_url(&wanted.url, self.allow_http)?;
+        if wanted.size > MAX_KIT {
             return Err(refused(format!(
                 "the kit of {id} is larger than {} MB",
                 MAX_KIT >> 20
             )));
         }
-
         fs::create_dir_all(&self.pnk_dir)?;
-        let tmp_dest = self.pnk_dir.join(format!("{id}.download.pnk"));
-        let part = part_of(&tmp_dest);
-        let bytes = match download_bytes_checked(
-            &entry.download_url,
+        let part = part_of(&self.pnk_dir.join(format!("{id}.download.pnk")));
+        let got = download_bytes_checked(
+            &wanted.url,
             &part,
-            entry.size,
-            &entry.sha256,
+            wanted.size,
+            &wanted.sha256,
             self.allow_http,
             progress,
-        ) {
-            Ok(b) => {
-                let _ = fs::remove_file(&part);
-                b
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&part);
-                return match (e, here) {
-                    (Error::Network(_), Some(here)) => Ok(here),
-                    (e, _) => Err(e),
-                };
-            }
-        };
-
-        self.install_verified_bytes(&bytes, Some(&entry.sha256), Some(&id), entry.notes.clone())
+        );
+        let _ = fs::remove_file(&part);
+        got
     }
 
-    /// Downloads and installs updates for kits already installed on this PC (uses the cached snapshot).
-    pub fn update_installed(
-        &self,
-        progress: &mut dyn FnMut(u64, u64) -> bool,
-    ) -> Result<usize, Error> {
-        let Some(snapshot) = self.cached_snapshot() else {
-            return Ok(0);
-        };
-        let mut updated = 0;
-        for entry in snapshot.entries {
-            if entry.has_update && entry.compatible {
-                self.get(&entry.title_id, progress)?;
-                updated += 1;
-            }
+    /// Keeps a kit beside the one in use, and the last few of them.
+    fn keep(&self, id: &str, version: &str, sha256: &str, bytes: &[u8]) -> io::Result<()> {
+        let dir = self.pnk_dir.join(KEPT_DIR).join(id);
+        fs::create_dir_all(&dir)?;
+        // the version comes from a signed kit, but it names a file here
+        let version: String = version
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+            .collect();
+        write_atomic(
+            &dir.join(format!("{version}_{}.pnk", sha256.to_ascii_lowercase())),
+            bytes,
+        )?;
+        for old in self.kept(id).into_iter().skip(KEPT_MAX) {
+            let _ = fs::remove_file(old.path);
         }
-        Ok(updated)
+        Ok(())
     }
 
     /// Imports a local `.pnk` file offline (no network, no download consent required).
@@ -533,17 +796,28 @@ impl PnkFeed {
             )));
         }
         let bytes = fs::read(file)?;
-        self.install_verified_bytes(&bytes, None, None, None)
+        let got = self.install_verified_bytes(&bytes, None, None, None)?;
+        // a build keeps to the kit the user brought until they switch to the published one
+        let published = self
+            .entry_here(&got.title_id)
+            .is_some_and(|e| e.compatible && e.sha256.eq_ignore_ascii_case(&got.archive_sha256));
+        self.hold(
+            &got.title_id,
+            (!published).then_some(got.archive_sha256.as_str()),
+        )?;
+        Ok(got)
     }
 
     /// Removes the installed `.pnk` kit for `title_id` from this PC.
     pub fn remove(&self, title_id: &str) -> Result<bool, Error> {
         let id = canonical_kit_id(title_id)?;
-        let dir = self.pnk_dir.join(id);
+        let dir = self.pnk_dir.join(&id);
         if !dir.exists() {
             return Ok(false);
         }
         fs::remove_dir_all(&dir)?;
+        let _ = fs::remove_dir_all(self.pnk_dir.join(KEPT_DIR).join(&id));
+        self.hold(&id, None)?;
         Ok(true)
     }
 
@@ -794,10 +1068,7 @@ impl PnkFeed {
         let probe = probe_kit_bytes(
             bytes,
             &policy,
-            Some(BaselineWindow {
-                floor: EPOCH_FLOOR,
-                current: EPOCH_CURRENT,
-            }),
+            Some(BaselineWindow::new(EPOCH_FLOOR, EPOCH_CURRENT)),
         )
         .map_err(|e| refused(format!("kit verification failed: {e}")))?;
 
@@ -843,6 +1114,14 @@ impl PnkFeed {
             builds,
             notes,
         };
+
+        // the one in use so far stays on the PC, to go back to
+        if let Some(old) = self.installed(&title_id)
+            && old.archive_sha256 != installed.archive_sha256
+        {
+            let before = fs::read(self.kit_path(&title_id))?;
+            self.keep(&title_id, &old.version, &old.archive_sha256, &before)?;
+        }
 
         let dest = self.pnk_dir.join(&title_id);
         let staging = self
@@ -1003,6 +1282,7 @@ fn resolve_shader_dirs(
         }
         ShaderResolutionMode::BasePlus(delta) => vec!["base".to_string(), delta],
         ShaderResolutionMode::Standalone(dir) => vec![dir],
+        _ => return Err(refused("the kit's shaders need a newer builder")),
     };
     Ok(dirs)
 }
@@ -1130,12 +1410,10 @@ fn verify_with_keys(
     for key in keys {
         // no `features`: a kit's min_app_version is the release its needs came with, and the packer is a release of that number,
         // so a newer packer takes newer kits without a new builder
-        let app = AppSupport {
-            epoch_floor: EPOCH_FLOOR,
-            epoch_current: EPOCH_CURRENT,
-            version: app_version,
-            ..AppSupport::default()
-        };
+        let mut app = AppSupport::default();
+        app.epoch_floor = EPOCH_FLOOR;
+        app.epoch_current = EPOCH_CURRENT;
+        app.version = app_version;
         let res = verify_and_evaluate_feed(feed_json, sig_hex, key, installed_json, &app);
         if res.ok && res.signature_verified {
             return Ok(res);
@@ -1150,15 +1428,14 @@ fn verify_with_keys(
 fn encode_installed_json(installed: &[InstalledPnk]) -> String {
     let states: Vec<InstalledKitState> = installed
         .iter()
-        .map(|k| InstalledKitState {
-            title_id: if k.title_id.eq_ignore_ascii_case(FIXES_KIT_ID) {
+        .map(|k| {
+            let title_id = if k.title_id.eq_ignore_ascii_case(FIXES_KIT_ID) {
                 FIXES_KIT_ID.to_string()
             } else {
                 k.title_id.to_ascii_lowercase()
-            },
-            kit_version: k.version.clone(),
-            sha256: k.archive_sha256.to_ascii_lowercase(),
-            engine_baseline: k.engine_baseline,
+            };
+            let sha256 = k.archive_sha256.to_ascii_lowercase();
+            InstalledKitState::new(title_id, k.version.clone(), sha256, k.engine_baseline)
         })
         .collect();
     serde_json::to_string(&states).unwrap_or_else(|_| "[]".to_string())
@@ -1298,13 +1575,15 @@ fn tier_level_of(tier: &str) -> u8 {
     }
 }
 
-/// Reads `feed_serial` if present, otherwise falls back to `version` (matching `PnkFeedClient.java`).
+/// Reads `serial` (pnk-crates 1.0) or `feed_serial` if present, otherwise falls back to `version` (matching `PnkFeedClient.java`).
 fn extract_feed_serial(feed_json: &str) -> u64 {
     let Ok(v) = serde_json::from_str::<Value>(feed_json) else {
         return 0;
     };
-    if let Some(s) = v.get("feed_serial").and_then(Value::as_u64) {
-        return s;
+    for key in ["serial", "feed_serial"] {
+        if let Some(s) = v.get(key).and_then(Value::as_u64) {
+            return s;
+        }
     }
     v.get("version").and_then(Value::as_u64).unwrap_or(0)
 }

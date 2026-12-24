@@ -40,5 +40,8 @@ QtObject {
     readonly property int progress: 300
     readonly property var ease: [0.2, 0, 0, 1, 1, 1]
 
+    // how far a kit was tried: good, warn, bad, "" for quiet
+    function tone(t) { return t === "good" ? leaf : t === "warn" ? accent : t === "bad" ? danger : text2 }
+
     function hex(c) { return c.toString().slice(-6) }
 }

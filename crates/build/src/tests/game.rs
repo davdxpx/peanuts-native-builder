@@ -138,7 +138,10 @@ fn parse_progress_lines() {
     assert_eq!(parse_progress_line("probing the inputs"), None);
     assert_eq!(
         parse_progress_line("pack: C:\\games\\0100-work\\android-pack"),
-        Some(Hint::PackOut("C:\\games\\0100-work\\android-pack".into()))
+        Some(Hint::PackOut(
+            "C:\\games\\0100-work\\android-pack".into(),
+            String::new()
+        ))
     );
     assert_eq!(
         parse_progress_line("game:   C:\\g.nup (dry run: nothing written)"),
@@ -186,6 +189,19 @@ fn problems_in_words() {
         "prod.keys is missing"
     );
     assert_eq!(explain_problem(&[]).0, "The build did not finish");
+    let of = |line: &str| explain_problem(&["C: may be too small".into(), line.into()]);
+    assert_eq!(
+        of("D:/a.nsp: no ticket for its rights id 0100").0,
+        "A game file has no ticket"
+    );
+    assert_eq!(
+        of("[RED] pack_android.py failed (exit code 1)").0,
+        "The build did not finish",
+        "a warning is not why it stopped"
+    );
+    let kit = of("[RED] patch_nso.py ended with exit code 2 on main: no match for hook 3");
+    assert_eq!(kit.0, "The build kit does not fit this game");
+    assert!(kit.1.contains("did not go in: main: no match for hook 3."));
     let missing = "FileNotFoundError: [Errno 2] No such file or directory: 'C:\\B\\upstream\\dm\\gfx\\../ios/tools/ios_metal.py'";
     assert_eq!(
         explain_problem(&[
@@ -714,7 +730,15 @@ fn indexed_game_without_builds_is_ready_until_pnk_is_downloaded() {
         ONE.to_string(),
         Indexed {
             name: "SAMPLE".into(),
-            builds: Builds::new(),
+            ..Indexed::default()
+        },
+    );
+    index.insert(
+        "0100000000030000".to_string(),
+        Indexed {
+            name: "LATER".into(),
+            waits: "0.2.4".into(),
+            ..Indexed::default()
         },
     );
     let p = Packer {
@@ -725,6 +749,64 @@ fn indexed_game_without_builds_is_ready_until_pnk_is_downloaded() {
     };
     assert_eq!(p.support(ONE, Some(0)).support, "ready");
     assert_eq!(p.support("0100000000000000", Some(0)).support, "profile");
+    let later = p.support("0100000000030000", Some(0));
+    assert_eq!(
+        (later.support.as_str(), later.needs.as_str()),
+        ("newer", "0.2.4")
+    );
+}
+
+#[test]
+fn a_collection_builds_the_games_in_it() {
+    const APP: &str = "010090C022978000";
+    let t = Temp::new();
+    let game = |name: &str, builds: &[(u64, &str)], waits: &str| Indexed {
+        name: name.into(),
+        builds: builds.iter().map(|(n, v)| (*n, v.to_string())).collect(),
+        waits: waits.into(),
+        ..Indexed::default()
+    };
+    let packer = |waits: &str| {
+        let games = [
+            (
+                "010090C022978001".to_string(),
+                game("First", &[(0, "1.0.0")], ""),
+            ),
+            (
+                "010090C022978003".to_string(),
+                game("Third", &[(0, "1.0.0")], waits),
+            ),
+            (ONE.to_string(), game("Alone", &[(0, "1.0.0")], "")),
+        ];
+        Packer {
+            repo: t.0.clone(),
+            tables: Tables::Index(Some(std::sync::Arc::new(games.into()))),
+            ..Packer::default()
+        }
+    };
+    let s = packer("").support(APP, Some(0));
+    let names: Vec<&str> = s.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(
+        (s.support.as_str(), names),
+        ("ready", vec!["First", "Third"])
+    );
+    assert_eq!(packer("0.2.4").support(APP, Some(0)).support, "newer");
+    assert!(packer("").support(ONE, Some(0)).members.is_empty());
+    assert!(
+        packer("").members("010090C022978001").is_empty(),
+        "a program is no collection"
+    );
+
+    // each pack says which game it is of
+    assert_eq!(
+        parse_progress_line(
+            "pack:   D:/out/010090C022978003-work/android-pack  (010090C022978003)"
+        ),
+        Some(Hint::PackOut(
+            "D:/out/010090C022978003-work/android-pack".into(),
+            "010090C022978003".into()
+        ))
+    );
 }
 
 /// Says of the DLC what nximport_cli prints on stderr for it.

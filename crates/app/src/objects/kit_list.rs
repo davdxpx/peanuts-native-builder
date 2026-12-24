@@ -39,6 +39,9 @@ pub mod qobject {
         #[qproperty(QString, trust_status)]
         #[qproperty(QList_QVariant, list)]
         #[qproperty(QString, size)]
+        /// What is fetched now (games.rs, Jobs::show).
+        #[qproperty(QMap_QString_QVariant, work)]
+        #[qproperty(bool, packer_missing)]
         type KitList = super::KitListRust;
 
         #[qsignal]
@@ -49,6 +52,18 @@ pub mod qobject {
         fn remove(self: Pin<&mut KitList>, title_id: QString);
         #[qinvokable]
         fn import_kits(self: Pin<&mut KitList>, urls: QList_QVariant);
+        #[qinvokable]
+        fn get(self: Pin<&mut KitList>, title_id: QString);
+        #[qinvokable]
+        fn update_all(self: Pin<&mut KitList>);
+        #[qinvokable]
+        fn use_version(self: Pin<&mut KitList>, title_id: QString, sha: QString, later: bool);
+        #[qinvokable]
+        fn packer_now(self: Pin<&mut KitList>);
+        #[qinvokable]
+        fn stop(self: Pin<&mut KitList>, title_id: QString);
+        #[qinvokable]
+        fn retry(self: Pin<&mut KitList>, again: bool);
     }
 }
 

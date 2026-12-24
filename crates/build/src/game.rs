@@ -298,6 +298,17 @@ fn label(builds: &Builds, v: u64) -> String {
 pub struct Indexed {
     pub name: String,
     pub builds: Builds,
+    /// The build kit a build takes now; None when none fits this packer.
+    pub kit: Option<Kit>,
+    /// The Peanuts Native version all its kits wait for; "" when one fits.
+    pub waits: String,
+}
+
+/// A version of a game's build kit.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Kit {
+    pub version: String,
+    pub sha256: String,
 }
 
 /// Where the game tables come from.
@@ -354,6 +365,7 @@ pub fn parse_index(text: &str, app: &str) -> Option<BTreeMap<String, Indexed>> {
             Indexed {
                 name: c[1].trim().to_string(),
                 builds,
+                ..Indexed::default()
             },
         );
     }
@@ -369,6 +381,24 @@ pub struct Packer {
     pub tables: Tables,
     /// The Peanuts Native version it is of; empty when it is the builder's own release.
     pub peanuts: String,
+    /// {title ID: the build kit placed for the build that runs}; empty for a copy run from source.
+    pub kits: BTreeMap<String, Kit>,
+}
+
+/// A game in a collection.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Member {
+    pub app: String,
+    pub name: String,
+}
+
+/// The title IDs the programs of an application can have; none for a program's own ID.
+pub fn programs(app: &str) -> impl Iterator<Item = String> + use<> {
+    let id = u64::from_str_radix(app, 16)
+        .ok()
+        .filter(|n| app.len() == 16 && n & 0xF == 0);
+    id.into_iter()
+        .flat_map(|a| (1..0x10).map(move |n| format!("{:016X}", a + n)))
 }
 
 // shortcut: one Python start per question, as 1.2 imports the script each time; cache per app when it is felt
@@ -378,18 +408,23 @@ spec = importlib.util.spec_from_file_location("peanuts_build_rules", sys.argv[1]
 try:
     rules = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rules)
-    rules.check_device_steps(sys.argv[2])
-    # Peanuts Native 0.2.0 on: the game's pc_build.tsv; before it the PC_DECODE table (True: Oodle, False: Unreal with LZ4)
-    if hasattr(rules, "pc_build"):
-        decode = rules.pc_build(sys.argv[2])[0] == "oodle"
+except (Exception, SystemExit):
+    sys.exit(0)
+for app in sys.argv[2:]:
+    try:
+        rules.check_device_steps(app)
+        # Peanuts Native 0.2.0 on: the game's pc_build.tsv; before it the PC_DECODE table (True: Oodle, False: Unreal with LZ4)
+        if hasattr(rules, "pc_build"):
+            decode = rules.pc_build(app)[0] == "oodle"
+        else:
+            decode = bool(rules.PC_DECODE.get(app))
+    except SystemExit as stop:
+        print(app, "STOP " + " ".join(str(stop).split()), sep="\t")
+    except Exception:
+        pass
     else:
-        decode = bool(rules.PC_DECODE.get(sys.argv[2]))
-except SystemExit as stop:
-    sys.stdout.write("STOP " + str(stop))
-    sys.exit(0)
-except Exception:
-    sys.exit(0)
-sys.stdout.write("DECODE" if decode else "")
+        if decode:
+            print(app, "DECODE", sep="\t")
 "#;
 
 /// Whether a game whose shaders the PC cannot unpack has to be built on the device: on Windows, unless an own worker
@@ -402,11 +437,29 @@ impl Packer {
     /// Whether a .pnk kit lies over the game's folder and this packer writes its settings into the pack (Peanuts Native 0.2.3 on).
     /// Without them the app plays the game with the settings it came with, and a game it does not know not at all.
     pub fn own_profile(&self, app: &str) -> bool {
-        let base = base::upstream_games(&self.repo).join(format!("{app}.pnk-base")); // kits' place_for_pack leaves it
-        !app.is_empty()
-            && base.is_dir()
+        let games = base::upstream_games(&self.repo);
+        let has = |id: &str| !id.is_empty() && games.join(format!("{id}.pnk-base")).is_dir(); // kits' place_for_pack leaves it
+        (has(app) || self.members(app).iter().any(|m| has(&m.app)))
             && std::fs::read_to_string(self.script().with_file_name("pack_android.py"))
                 .is_ok_and(|t| t.contains("--own-profile"))
+    }
+
+    /// The games in a collection: the programs of an application that has no build kit of its own but whose programs have
+    /// (peanuts_build.py's members); empty for every other game.
+    pub fn members(&self, app: &str) -> Vec<Member> {
+        let app = app.to_uppercase();
+        let own = |id: &str| match &self.tables {
+            Tables::Index(Some(games)) => games.get(id).map(|g| g.name.clone()),
+            Tables::Index(None) => None,
+            Tables::Packer => (!profile_builds(&self.repo, id).is_empty()).then(String::new),
+        };
+        programs(&app)
+            .filter(|_| own(&app).is_none())
+            .filter_map(|id| {
+                let name = own(&id)?;
+                Some(Member { app: id, name })
+            })
+            .collect()
     }
 
     pub fn script(&self) -> PathBuf {
@@ -419,33 +472,54 @@ impl Packer {
 
     /// Why the packer's build script refuses this game on this computer ("" = it builds here), in its own words.
     pub fn phone_only_reason(&self, app: &str) -> String {
+        self.phone_only(&[app]).remove(app).unwrap_or_default()
+    }
+
+    /// {title ID: why} for the games of these the packer's build script refuses on this computer.
+    pub fn phone_only(&self, apps: &[&str]) -> std::collections::HashMap<String, String> {
         let script = self.script();
         let out = no_window(
             Command::new(&self.python)
                 .arg("-c")
                 .arg(RULES)
                 .arg(&script)
-                .arg(app)
+                .args(apps)
                 .env("PYTHONIOENCODING", "utf-8"),
         )
         .output();
         let Ok(out) = out else {
-            return String::new(); // the build itself still says no
+            return Default::default(); // the build itself still says no
         };
         let text = String::from_utf8_lossy(&out.stdout);
-        if let Some(why) = text.strip_prefix("STOP ") {
-            return why.to_string();
-        }
         let ooz = std::env::var("DM_OODLE_OOZ").unwrap_or_default();
-        if oodle_blocks(text == "DECODE", cfg!(windows), &ooz) {
-            "Its shaders are packed in a way only the device can read.".into()
-        } else {
-            String::new()
+        text.lines()
+            .filter_map(|line| {
+                let (app, what) = line.split_once('\t')?;
+                let why = match what.strip_prefix("STOP ") {
+                    Some(why) => why.to_string(),
+                    None if oodle_blocks(what == "DECODE", cfg!(windows), &ooz) => {
+                        "Its shaders are packed in a way only the device can read.".into()
+                    }
+                    None => return None,
+                };
+                Some((app.to_string(), why))
+            })
+            .collect()
+    }
+
+    /// The build kit a build of this game takes now, in a release with the kit feed.
+    pub fn next_kit(&self, app: &str) -> Option<&Kit> {
+        match &self.tables {
+            Tables::Index(Some(games)) => games.get(&app.to_uppercase())?.kit.as_ref(),
+            _ => None,
         }
     }
 
     /// The versions a game builds: in a release the signed kit index's, else its `game.tsv`'s; empty without either.
     pub fn builds(&self, app: &str) -> Builds {
+        if let Some(first) = self.members(app).first() {
+            return self.builds(&first.app);
+        }
         match &self.tables {
             Tables::Packer => profile_builds(&self.repo, app),
             Tables::Index(Some(games)) => games
@@ -456,14 +530,39 @@ impl Packer {
         }
     }
 
-    /// Whether this version of a game can be built here (version None: not known). "kits" while a release has no kit index yet:
+    /// Whether this version of a game can be built here (version None: not known). "newer" when every kit of it waits for a
+    /// newer Peanuts Native (`needs`), "kits" while a release has no kit index yet:
     /// whether the game builds is not known before it is fetched.
     pub fn support(&self, app: &str, version: Option<u64>) -> Support {
+        let members = self.members(app);
+        if !members.is_empty() {
+            // a collection builds when each game in it does
+            let each: Vec<Support> = members
+                .iter()
+                .map(|m| self.support(&m.app, version))
+                .collect();
+            let bad = each.iter().find(|s| s.support != "ready");
+            return Support {
+                members,
+                ..bad.or(each.first()).cloned().unwrap_or_default()
+            };
+        }
         let builds = self.builds(app);
         let in_index = matches!(
             &self.tables,
             Tables::Index(Some(games)) if games.contains_key(&app.to_uppercase())
         );
+        if let Tables::Index(Some(games)) = &self.tables
+            && let Some(g) = games
+                .get(&app.to_uppercase())
+                .filter(|g| !g.waits.is_empty())
+        {
+            return Support {
+                support: "newer".into(),
+                needs: g.waits.clone(),
+                ..Support::default()
+            };
+        }
         let supported = builds.values().cloned().collect::<Vec<_>>().join(", ");
         let mut s = Support {
             supported,
@@ -669,6 +768,9 @@ pub struct Support {
     pub wanted: Wanted,
     #[serde(default)]
     pub needs: String,
+    /// The games of a collection, each built into a pack of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<Member>,
 }
 
 /// The update a profile wants; `{}` when none.

@@ -153,12 +153,10 @@ impl TrustStore {
 
     /// Builds a [`TrustPolicy`] scoped to `title_id` on `today` (UTC `YYYY-MM-DD`).
     pub fn policy_for(&self, title_id: &str, today: &str) -> TrustPolicy {
-        let mut policy = TrustPolicy {
-            root_keys: self.root_keys.clone(),
-            revoked_key_ids: self.revoked.clone(),
-            now_utc_date: Some(today.to_string()),
-            ..TrustPolicy::default()
-        };
+        let mut policy = TrustPolicy::default();
+        policy.root_keys = self.root_keys.clone();
+        policy.revoked_key_ids = self.revoked.clone();
+        policy.now_utc_date = Some(today.to_string());
         for e in &self.delegations {
             if self.revoked.contains(&e.key_id) {
                 continue;
@@ -186,6 +184,7 @@ impl TrustStore {
                     &mut policy.official_keys
                 }
                 DelegationRole::Maintainer => &mut policy.trusted_creator_keys,
+                _ => continue, // a role this builder does not know signs nothing
             };
             keys.insert(e.key_id.clone(), e.pubkey);
         }
@@ -368,7 +367,7 @@ pub(crate) fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     res
 }
 
-pub(crate) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
