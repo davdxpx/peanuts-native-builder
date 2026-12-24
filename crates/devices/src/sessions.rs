@@ -213,6 +213,10 @@ fn show(
         "dip": low.map_or(-1, |i| i as i64),
         "dipWords": dip_words.unwrap_or_default(),
         "device": device(s(r, "device")),
+        "driver": s(r, "driver"),
+        "gameVersion": s(r, "version"),
+        "minutes": minutes,
+        "day": at.format("%Y-%m-%d").to_string(),
         "how": how.join(", "),
         "app": s(r, "app"),
     })

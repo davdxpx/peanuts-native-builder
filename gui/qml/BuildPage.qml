@@ -543,6 +543,14 @@ AppPage {
                     trailing: Push { text: "Versions"; kind: "soft"; implicitHeight: 38; Accessible.name: "Versions of the build kit"; onClicked: page.kitWanted(page.game.app) }
                 }
                 Setting {
+                    readonly property var t: page.kit ? page.kit.tests : ({})
+                    visible: t.words !== undefined
+                    live: false
+                    pic: t.asks ? "warning" : "companion"
+                    title: t.words || ""
+                    value: "Game version " + (t.version || "") + ". " + (t.means || "")
+                }
+                Setting {
                     visible: page.kit !== null && page.kit.news.length > 0
                     live: false
                     pic: "info"

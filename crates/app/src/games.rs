@@ -4,6 +4,7 @@
 
 use crate::prepare::size_words;
 use build::library::day;
+use kits::tested::{self, Device, KitBuild, Stage};
 use kits::{Error, FeedEntry, InstalledPnk, KeptKit, KitVersion};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -24,6 +25,10 @@ pub struct Facts {
     /// Games on a device that was here.
     pub on_devices: HashSet<String>,
     pub covers: HashSet<String>,
+    /// The game versions of the packs in the library.
+    pub versions: HashMap<String, String>,
+    /// The devices by name with their GPU and driver, the one to go by first.
+    pub devices: Vec<(String, Device)>,
 }
 
 fn needs(app: Option<&str>) -> String {
@@ -148,6 +153,97 @@ fn news(e: &FeedEntry, here: Option<&str>, update: bool) -> Vec<Value> {
         .collect()
 }
 
+/// How far a kit was tried, for a game's details: what it says to each device, and every test by game version and GPU family (the
+/// app's KitVersions and KitTests). `{}` when the feed does not say.
+pub fn tests(
+    builds: &[KitBuild],
+    version: &str,
+    devices: &[(String, Device)],
+) -> Map<String, Value> {
+    let Some(build) = tested::build_of(builds, version) else {
+        return Map::new();
+    };
+    let me = devices.first().map(|(_, d)| d);
+    let on = |name: Option<&String>, d: Option<&Device>| {
+        let says = tested::says(build, d);
+        let words = says.words(&name.map_or("your GPU".into(), |n| format!("the {n}")));
+        (says, words)
+    };
+    let (says, words) = on(devices.first().map(|(n, _)| n), me);
+    let here: Vec<Value> = devices
+        .iter()
+        .map(|(name, d)| {
+            let (says, words) = on(Some(name), Some(d));
+            let gpu = match tested::driver_word(&d.driver) {
+                "" => d.gpu.clone(),
+                driver => format!("{} with {driver}", d.gpu),
+            };
+            json!({ "name": name, "gpu": gpu, "words": words, "means": says.stage.words(), "tone": says.tone() })
+        })
+        .collect();
+    let mut games: Vec<&KitBuild> = builds.iter().collect();
+    // the player's version first, then the newest
+    games.sort_by_key(|b| {
+        (
+            b.version != version,
+            std::cmp::Reverse(base::version_key(&b.version)),
+        )
+    });
+    let count: usize = builds.iter().map(|b| b.gpus.len()).sum();
+    let games: Vec<Value> = games
+        .into_iter()
+        .map(|b| {
+            let stage = Stage::of(b.status);
+            let few = b.gpus.len() <= 4;
+            let families: Vec<Value> = tested::families(&b.gpus, me)
+                .into_iter()
+                .map(|f| {
+                    let best = tested::stage(f[0]);
+                    let runs: Vec<Value> = f
+                        .iter()
+                        .map(|r| {
+                            let app = r.app_version.as_deref().map(|a| format!("app {a}"));
+                            let when: Vec<String> =
+                                r.tested_on.as_deref().map(day).into_iter().chain(app).collect();
+                            let stage = tested::stage(r);
+                            json!({ "where": tested::place_words(r), "word": stage.word(), "tone": stage.tone(), "when": when.join(", ") })
+                        })
+                        .collect();
+                    json!({
+                        "name": tested::family(f[0]), "tests": if f.len() == 1 { "1 test".into() } else { format!("{} tests", f.len()) },
+                        "word": best.word(), "tone": best.tone(), "open": few || me.is_some_and(|m| m.group == f[0].group), "runs": runs,
+                    })
+                })
+                .collect();
+            let note = if !b.gpus.is_empty() {
+                match tested::missing(&b.gpus).as_slice() {
+                    [] => String::new(),
+                    some => format!("Not tried yet: {}", some.join(", ")),
+                }
+            } else if stage == Stage::Untested {
+                stage.words().into()
+            } else {
+                "Nobody wrote down on which GPU.".into()
+            };
+            json!({ "version": b.version, "mine": b.version == version, "word": stage.word(), "tone": stage.tone(), "families": families, "note": note })
+        })
+        .collect();
+    let mut m = Map::new();
+    for (k, v) in [
+        ("words", json!(words)),
+        ("means", json!(says.stage.words())),
+        ("tone", json!(says.tone())),
+        ("asks", json!(says.asks())),
+        ("version", json!(build.version)),
+        ("devices", json!(here)),
+        ("games", json!(games)),
+        ("count", json!(count)),
+    ] {
+        m.insert(k.into(), v);
+    }
+    m
+}
+
 /// The rows, by name: the feed's games, and those of kits on this PC the feed does not have.
 pub fn rows(entries: &[FeedEntry], facts: &Facts) -> Vec<Value> {
     let mut rows: Vec<(String, Value)> = Vec::new();
@@ -246,7 +342,30 @@ pub fn rows(entries: &[FeedEntry], facts: &Facts) -> Vec<Value> {
             .or(here.map(|k| k.name.as_str()))
             .filter(|n| !n.is_empty())
             .unwrap_or(id);
-        let builds = facts.builds.get(id).cloned().unwrap_or_default();
+        // the tests of the version in use, else of the one a build takes
+        let tried = e.and_then(|e| {
+            let of = |sha: &str| {
+                let v = e
+                    .versions
+                    .iter()
+                    .find(|v| v.sha256.eq_ignore_ascii_case(sha))?;
+                v.builds.as_deref()
+            };
+            here.filter(|_| !update)
+                .and_then(|k| of(&k.archive_sha256))
+                .or_else(|| of(&e.sha256))
+        });
+        let builds = facts
+            .builds
+            .get(id)
+            .filter(|b| !b.is_empty())
+            .cloned()
+            .or_else(|| {
+                let all: Vec<&str> = tried?.iter().map(|b| b.version.as_str()).collect();
+                Some(all.join(", "))
+            })
+            .unwrap_or_default();
+        let version = facts.versions.get(id).map_or("", String::as_str);
         rows.push((
             name.to_lowercase(),
             json!({
@@ -268,6 +387,7 @@ pub fn rows(entries: &[FeedEntry], facts: &Facts) -> Vec<Value> {
                 "again": old_pack.is_some(),
                 "cover": if facts.covers.contains(id) { format!("image://shelf/{id}/0") } else { String::new() },
                 "kits": versions(e, here, held, facts.kept.get(id).unwrap_or(&none)),
+                "tests": tests(tried.unwrap_or_default(), version, &facts.devices),
                 "news": e.map(|e| news(e, here.map(|k| k.version.as_str()), update)).unwrap_or_default(),
             }),
         ));
@@ -636,6 +756,50 @@ mod tests {
 
         // a kit of a game the feed does not have still has its row
         assert_eq!(rows(&[], &own)[0]["state"], "here");
+    }
+
+    #[test]
+    fn a_game_says_how_far_it_was_tried_on_the_devices_here() {
+        let mut v = version("1.2.4", "0.2.3", true);
+        v.builds = serde_json::from_value(json!([
+            { "version": "1.4.1", "status": "verified", "gpus": [
+                { "gpu": "Adreno 740", "group": "adreno-7xx", "driver": "turnip", "status": "verified", "tested_on": "2026-12-24", "app_version": "0.2.3" },
+                { "gpu": "Mali-G57", "group": "mali", "driver": "panvk", "status": "broken" }] },
+            { "version": "1.3.0", "status": "untested" },
+        ]))
+        .unwrap();
+        let mut facts = have("1.2.4");
+        facts.versions.insert(ID.into(), "1.4.1".into());
+        facts.devices = vec![
+            (
+                "AYN Thor".into(),
+                Device::new("Adreno (TM) 740", "Turnip").unwrap(),
+            ),
+            ("RG406V".into(), Device::new("Mali-G57", "PanVK").unwrap()),
+        ];
+        let row = rows(&[entry(vec![v], false)], &facts).remove(0);
+        assert_eq!(row["versions"], "1.4.1, 1.3.0");
+        let t = &row["tests"];
+        assert_eq!(
+            (&t["words"], &t["tone"], &t["count"]),
+            (&json!("Tested on the AYN Thor"), &json!("good"), &json!(2))
+        );
+        assert_eq!(t["devices"][1]["words"], "Does not run on the RG406V");
+        assert_eq!(
+            t["games"][0]["families"][0]["runs"][0]["when"],
+            "24 Dec 2026, app 0.2.3"
+        );
+        assert_eq!(
+            t["games"][1]["note"],
+            "Nobody has told us of a run on Android yet."
+        );
+        // a feed from before the tests says nothing
+        let old = rows(
+            &[entry(vec![version("1.2.4", "0.2.3", true)], false)],
+            &facts,
+        )
+        .remove(0);
+        assert_eq!(old["tests"], json!({}));
     }
 
     fn job(app: &str, size: u64) -> Job {

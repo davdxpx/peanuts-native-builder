@@ -14,6 +14,7 @@ Column {
     signal backWanted()
     signal againWanted(string pack)
     signal libraryWanted(string pack)
+    signal testsWanted()
 
     spacing: 12
 
@@ -85,6 +86,42 @@ Column {
                     onClicked: backend.kits.useVersion(details.g.app, one.modelData.sha, one.modelData.later)
                 }
             }
+        }
+    }
+
+    // ---- How far it was tried: on the devices the builder knows, and everywhere ----
+    Section { text: "Tests"; visible: tests.visible }
+    Card {
+        id: tests
+        readonly property var t: details.g.tests || ({})
+        width: parent.width
+        pad: 6
+        visible: t.words !== undefined
+        Repeater {
+            model: tests.t.devices || []
+            Setting {
+                id: device
+                required property var modelData
+                live: false
+                pic: "companion"
+                title: modelData.words
+                value: modelData.gpu + ", game version " + tests.t.version + ". " + modelData.means
+                trailing: Rectangle { width: 10; height: 10; radius: 5; color: Look.tone(device.modelData.tone); anchors.verticalCenter: parent ? parent.verticalCenter : undefined }
+            }
+        }
+        Setting {
+            visible: (tests.t.devices || []).length === 0
+            live: false
+            pic: "companion"
+            title: tests.t.words || ""
+            value: "Game version " + (tests.t.version || "") + ". " + (tests.t.means || "")
+        }
+        Setting {
+            pic: "layers"
+            title: tests.t.count > 0 ? "All tests (" + tests.t.count + ")" : "Tests by game version"
+            value: "By game version and GPU"
+            chevron: true
+            onChosen: details.testsWanted()
         }
     }
 

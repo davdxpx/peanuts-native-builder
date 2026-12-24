@@ -26,7 +26,7 @@ AppPage {
         const some = shows === "My games" ? profiles.games.filter(g => g.mine) : shows === "All games" ? profiles.games : profiles.games.filter(g => g.update || items[g.app])
         return word ? some.filter(g => (g.name + " " + g.app).toLowerCase().includes(word)) : some
     }
-    readonly property var chosen: profiles.games.find(g => g.app === picked) || (wide ? found[0] || null : null)
+    readonly property var chosen: profiles.games.find(g => g.app === picked) || (wide ? found.find(g => g.mine) || found[0] || null : null)
     readonly property bool alone: !wide && chosen !== null
 
     onAloneChanged: flick.contentY = 0
@@ -157,7 +157,10 @@ AppPage {
         Card {
             id: table
             readonly property real kitX: width - 12 - 240
-            readonly property real versionsX: kitX - 124
+            readonly property bool tried: page.profiles.games.some(g => g.tests.words !== undefined)   // the feed says how far kits were tried
+            readonly property bool roomy: !tried || width > 960
+            readonly property real triedX: tried ? kitX - 176 : kitX
+            readonly property real versionsX: roomy ? triedX - 124 : triedX
 
             width: parent.width
             pad: 6
@@ -172,7 +175,8 @@ AppPage {
                     style: "section"
                     text: (page.found.length === page.profiles.games.length ? "" : page.found.length + " of ") + page.profiles.games.length + " games"
                 }
-                Words { x: table.versionsX; text: "Versions"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
+                Words { x: table.versionsX; visible: table.roomy; text: "Versions"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
+                Words { x: table.triedX; visible: table.tried; text: "Tests"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
                 Words { x: table.kitX; text: "Build kit"; style: "section"; anchors.verticalCenter: parent.verticalCenter }
             }
             Rectangle { width: parent.width - 20; x: 10; height: 1; color: Look.cardStroke }
@@ -197,7 +201,7 @@ AppPage {
                     implicitHeight: 54
                     radius: 12
                     edge: on && page.wide ? Look.accent : "transparent"
-                    text: modelData.name + ", " + (item ? item.words : modelData.chip)
+                    text: modelData.name + ", " + (item ? item.words : modelData.chip) + (modelData.tests.words ? ", " + modelData.tests.words : "")
                     onClicked: page.picked = modelData.app
 
                     contentItem: Item {
@@ -224,11 +228,25 @@ AppPage {
                         }
                         Words {
                             x: table.versionsX
+                            visible: table.roomy
                             width: 114
                             anchors.verticalCenter: parent.verticalCenter
                             style: "small"
                             color: Look.text
                             text: row.modelData.versions
+                            wrapMode: Text.NoWrap
+                            elide: Text.ElideRight
+                            Accessible.ignored: true
+                        }
+                        Words {
+                            x: table.triedX
+                            visible: table.tried
+                            width: 164
+                            anchors.verticalCenter: parent.verticalCenter
+                            style: "small"
+                            font.weight: Font.DemiBold
+                            color: Look.tone(row.modelData.tests.tone || "")
+                            text: row.modelData.tests.words || ""
                             wrapMode: Text.NoWrap
                             elide: Text.ElideRight
                             Accessible.ignored: true
@@ -302,6 +320,7 @@ AppPage {
             back: true
             free: page.free
             onBackWanted: page.picked = ""
+            onTestsWanted: tests.show(page.chosen)
             onAgainWanted: pack => page.againWanted(pack)
             onLibraryWanted: pack => page.libraryWanted(pack)
         }
@@ -312,11 +331,14 @@ AppPage {
                 width: parent.width
                 game: page.wide ? page.chosen : null
                 free: page.free
+                onTestsWanted: tests.show(page.chosen)
                 onAgainWanted: pack => page.againWanted(pack)
                 onLibraryWanted: pack => page.libraryWanted(pack)
             }
         ]
     }
+
+    TestsSheet { id: tests }
 
     function names(games) {
         const some = games.slice(0, 4).map(g => g.name)

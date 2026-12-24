@@ -165,15 +165,9 @@ impl World {
 
     fn delegations(&self, serial: u64, seed: &[u8; 32], role: DelegationRole) -> Vec<u8> {
         let pk = SigningKey::from_bytes(seed).verifying_key().to_bytes();
-        let entry = DelegationEntry {
-            key_id: key_id_hex(&pk),
-            pubkey: pk,
-            role,
-            scope_title_ids: Vec::new(),
-            valid_from: Some("2020-01-01".into()),
-            expires_at: Some("2035-12-31".into()),
-            note: Some("test ci key".into()),
-        };
+        let mut entry = DelegationEntry::new(pk, role);
+        entry.valid_from = Some("2020-01-01".into());
+        entry.expires_at = Some("2035-12-31".into());
         let body = format_delegations_toml(serial, &[entry]);
         sign_signed_toml(&self.root_seed, body.as_bytes()).unwrap()
     }
@@ -182,14 +176,9 @@ impl World {
         let pk = SigningKey::from_bytes(revoked_seed)
             .verifying_key()
             .to_bytes();
-        let body = format_revocations_toml(
-            serial,
-            &[RevocationEntry {
-                key_id: key_id_hex(&pk),
-                revoked_on: Some(today_utc()),
-                reason: Some("test revocation".into()),
-            }],
-        );
+        let mut entry = RevocationEntry::new(key_id_hex(&pk));
+        entry.revoked_on = Some(today_utc());
+        let body = format_revocations_toml(serial, &[entry]);
         sign_signed_toml(&self.root_seed, body.as_bytes()).unwrap()
     }
 

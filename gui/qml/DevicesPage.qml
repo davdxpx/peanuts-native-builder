@@ -164,6 +164,7 @@ AppPage {
             width: parent.width
             card: page.wide ? page.chosen : null
             onCardWanted: one => sessionCard.show(card.serial, one)
+            onReportWanted: one => testReport.show(card.serial, one)
         }
 
         DeviceDetails {
@@ -183,6 +184,7 @@ AppPage {
             width: parent.width
             card: page.alone ? page.chosen : null
             onCardWanted: one => sessionCard.show(card.serial, one)
+            onReportWanted: one => testReport.show(card.serial, one)
         }
 
         side: [
@@ -205,6 +207,7 @@ AppPage {
     }
 
     SessionCardSheet { id: sessionCard }
+    ReportSheet { id: testReport }
 
     // ---- Rename ----
     Popup {

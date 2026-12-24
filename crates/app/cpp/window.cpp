@@ -5,6 +5,8 @@
 #include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 #include <QtCore/QTimer>
 #include <QtGui/QFont>
 #include <QtGui/QFontMetricsF>
@@ -754,11 +756,19 @@ int draw_pictures(const QString& folder)
         while (t.elapsed() < ms)
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     };
+    // <folder>/profiles.json: the Games page's list as the pictures show it, in place of this PC's
+    QFile list(folder + QStringLiteral("/profiles.json"));
+    const QVariantMap shown = list.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(list.readAll()).object().toVariantMap() : QVariantMap();
+    auto showList = [&] {
+        if (!shown.isEmpty())
+            w.backend->setProperty("profiles", shown);
+    };
     const QStringList pages = picture_pages();
     for (const QString& theme : { QStringLiteral("Light"), QStringLiteral("Dark") }) {
         QMetaObject::invokeMethod(w.backend, "setPref", Q_ARG(QString, QStringLiteral("theme")), Q_ARG(QVariant, theme));
         for (const QString& page : pages) {
             w.window->setProperty("page", page);
+            showList();
             // Settings also tall, so its Kits and Library sections are seen
             QList<QSize> sizes { QSize(1440, 900), QSize(900, 860) };
             if (page == QLatin1String("settings"))
@@ -777,6 +787,7 @@ int draw_pictures(const QString& folder)
         w.window->setProperty("page", QStringLiteral("games"));
         QObject* kits = w.backend->property("kits").value<QObject*>();
         const QVariant idle = kits->property("work");
+        showList();
         const QVariantList games = w.backend->property("profiles").toMap().value(QStringLiteral("games")).toList();
         if (games.size() > 5) {
             QVariantMap items;
@@ -786,6 +797,17 @@ int draw_pictures(const QString& folder)
             settle(700);
             w.window->grabWindow().save(QStringLiteral("%1/builder-games-loading%2.png").arg(folder, dark));
             kits->setProperty("work", idle);
+        }
+        if (QObject* tests = w.window->findChild<QObject*>(QStringLiteral("tests")); tests && !games.isEmpty()) {
+            QVariant tried = games.first();
+            for (const QVariant& g : games)
+                if (g.toMap().value(QStringLiteral("tests")).toMap().value(QStringLiteral("count")).toInt() > tried.toMap().value(QStringLiteral("tests")).toMap().value(QStringLiteral("count")).toInt())
+                    tried = g;
+            QMetaObject::invokeMethod(tests, "show", Q_ARG(QVariant, tried));
+            settle(700);
+            w.window->grabWindow().save(QStringLiteral("%1/builder-tests%2.png").arg(folder, dark));
+            QMetaObject::invokeMethod(tests, "close");
+            settle(300);
         }
         const QVariantMap sessions = w.backend->property("reports").value<QObject*>()->property("sessions").toMap();
         QObject* sheet = w.window->findChild<QObject*>(QStringLiteral("sessionCard"));

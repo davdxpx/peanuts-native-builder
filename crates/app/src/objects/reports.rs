@@ -53,6 +53,13 @@ pub mod qobject {
         fn pause_live(self: Pin<&mut Reports>, paused: bool);
         #[qinvokable]
         fn clear_live(self: Pin<&mut Reports>);
+        /// Report how it runs: the test report of `<serial>/<session>` with the answer's status.
+        #[qinvokable]
+        fn test_report(self: Pin<&mut Reports>, key: QString, status: QString) -> QString;
+        #[qinvokable]
+        fn open_form(self: Pin<&mut Reports>, name: QString, text: QString);
+        #[qinvokable]
+        fn open_logs(self: Pin<&mut Reports>, serial: QString);
         /// The session card: saved as a picture, or copied for "".
         #[qinvokable]
         fn put_card(self: Pin<&mut Reports>, key: QString, device: bool, url: QVariant);

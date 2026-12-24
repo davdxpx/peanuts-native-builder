@@ -7,6 +7,7 @@
 //! neither the network nor the yes.
 
 pub mod pnk_feed;
+pub mod tested;
 pub mod trust;
 
 pub use pnk::feed::{FeedActionKind, KitChanges, KitVersion};

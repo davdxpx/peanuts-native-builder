@@ -2092,7 +2092,7 @@ pub fn game_rows(games: &[build::game::ProfileGame]) -> Vec<Value> {
         .map(|g| {
             serde_json::json!({
                 "app": g.app, "name": g.name, "versions": g.versions, "size": "", "bytes": 0, "state": "", "needs": "", "chip": "", "note": "",
-                "advice": "", "here": false, "update": false, "mine": false, "pack": "", "again": false, "cover": "", "kits": [], "news": [],
+                "advice": "", "here": false, "update": false, "mine": false, "pack": "", "again": false, "cover": "", "kits": [], "news": [], "held": false, "tests": {},
             })
         })
         .collect()
@@ -2116,11 +2116,49 @@ fn device_only(packer: &Packer, ids: &[&str]) -> std::collections::HashMap<Strin
     }
 }
 
+/// The devices with their GPU and the driver their last session ran with: a connected one first, then the last seen.
+fn known_devices(s: &State) -> Vec<(String, kits::tested::Device)> {
+    let hub = &s.devices.hub;
+    let data = base::data_dir();
+    let mut found: Vec<(bool, f64, String, kits::tested::Device)> = hub
+        .records
+        .iter()
+        .filter_map(|(serial, r)| {
+            let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default();
+            let driver = devices::sessions::list(&data, serial)
+                .iter()
+                .find_map(|x| {
+                    x["driver"]
+                        .as_str()
+                        .filter(|d| !d.is_empty())
+                        .map(String::from)
+                })
+                .unwrap_or_default();
+            let device = kits::tested::Device::new(text("gpu"), &driver)?;
+            let name = [text("name"), text("model")]
+                .into_iter()
+                .find(|n| !n.is_empty())?;
+            let seen = r.get("lastSeen").and_then(Value::as_f64).unwrap_or(0.0);
+            Some((
+                hub.transport(serial).is_empty(),
+                -seen,
+                name.to_string(),
+                device,
+            ))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    found.into_iter().map(|(_, _, n, d)| (n, d)).collect()
+}
+
 /// What the Games page knows beside the feed, but the kits themselves (which are read on a thread).
 fn game_facts(s: &State) -> crate::games::Facts {
     let mut facts = crate::games::Facts::default();
     for r in &s.builder.library.records {
         let kit = build::library::kit(r).unwrap_or_default();
+        let app = build::library::text(r, "app").to_uppercase();
+        let version = build::library::text(r, "version").to_string();
+        facts.versions.entry(app).or_insert(version);
         // newest first
         facts
             .packs
@@ -2137,6 +2175,7 @@ fn game_facts(s: &State) -> crate::games::Facts {
         .filter_map(|g| g.get("title_id")?.as_str())
         .map(str::to_uppercase)
         .collect();
+    facts.devices = known_devices(s);
     facts.covers = std::fs::read_dir(s.builder.library.covers())
         .into_iter()
         .flatten()
@@ -3155,6 +3194,18 @@ pub fn cover_file(key: &QString) -> QString {
     })
     .unwrap_or_default();
     qs(&file)
+}
+
+/// A text as a URL's value.
+fn percent(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// What the session card of `<serial>/<session>` says; empty for one that is gone.
@@ -4726,6 +4777,85 @@ impl Reports {
             _ => "The picture was not saved. Choose another folder",
         });
     }
+    /// Report how it runs: the test report of a session for peanuts-kits, with the answer's status. What the PC does not know is left
+    /// out.
+    pub fn test_report(self: Pin<&mut Self>, key: QString, status: QString) -> QString {
+        let key = key.to_string();
+        let Some((serial, id)) = key.rsplit_once('/') else {
+            return QString::default();
+        };
+        let Some(one) = devices::sessions::list(&base::data_dir(), serial)
+            .into_iter()
+            .find(|x| x["id"] == id)
+        else {
+            return QString::default();
+        };
+        let of = |k: &str| one[k].as_str().unwrap_or_default();
+        let (gpu, kit) = with(|s| {
+            let record = s.devices.hub.record(serial);
+            let gpu = record
+                .and_then(|r| r.get("gpu")?.as_str())
+                .unwrap_or_default()
+                .to_string();
+            // the kit of the library's pack, when that pack is the one on the device and was there for this session
+            let pack = s
+                .builder
+                .library
+                .records
+                .iter()
+                .find(|r| build::library::text(r, "app").eq_ignore_ascii_case(of("titleId")));
+            let same = record
+                .and_then(|r| r.get("inventory")?.get("games")?.as_array())
+                .into_iter()
+                .flatten()
+                .any(|g| {
+                    let text = |k: &str| g.get(k).and_then(Value::as_str).unwrap_or_default();
+                    text("title_id").eq_ignore_ascii_case(of("titleId"))
+                        && text("state") == "ready"
+                        && text("made") == "Built on the PC"
+                });
+            let kit = pack
+                .filter(|r| same && build::library::text(r, "finished").get(..10) < Some(of("day")))
+                .and_then(build::library::kit)
+                .map(|k| k.version)
+                .unwrap_or_default();
+            (gpu, kit)
+        })
+        .unwrap_or_default();
+        let report = kits::tested::Report {
+            name: of("name"),
+            title_id: of("titleId"),
+            device: of("device"),
+            gpu: &gpu,
+            driver: of("driver"),
+            game_version: of("gameVersion"),
+            kit_version: &kit,
+            app_version: of("app"),
+            status: &status.to_string(),
+            minutes: one["minutes"].as_u64().unwrap_or(0),
+            day: of("day"),
+        };
+        qs(&report.text())
+    }
+    /// The form of peanuts-kits in the browser, the report in it and on the clipboard. The user sends it, the builder sends nothing.
+    pub fn open_form(self: Pin<&mut Self>, name: QString, text: QString) {
+        qobject::copy_text(&text);
+        let title = percent(&format!("Test report: {name}"));
+        qobject::open_url(&qs(&format!(
+            "{}&title={title}&report={}",
+            kits::tested::REPORT_FORM,
+            percent(&text.to_string())
+        )));
+    }
+    /// The logs the PC fetched from the device, for the form's log.
+    pub fn open_logs(self: Pin<&mut Self>, serial: QString) {
+        let dir = devices::reports::logs_dir(&base::data_dir(), &serial.to_string());
+        if dir.is_dir() {
+            qobject::open_url(&qs(&dir.to_string_lossy()));
+        } else {
+            toast("No log of this device is on the PC yet");
+        }
+    }
     pub fn close_report(self: Pin<&mut Self>) {
         with(|s| s.reports.report.clear());
         show_reports();
@@ -5031,6 +5161,14 @@ mod tests {
             profiles_result(&Err(kits::Error::NotAllowed)),
             ("", String::new(), None),
             "nothing to say before the question"
+        );
+    }
+
+    #[test]
+    fn a_report_goes_into_the_forms_address_whole() {
+        assert_eq!(
+            percent("a = \"1\"\nü&#"),
+            "a%20%3D%20%221%22%0A%C3%BC%26%23"
         );
     }
 

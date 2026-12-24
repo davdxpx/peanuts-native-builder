@@ -635,7 +635,7 @@ impl PnkFeed {
                     Some((meta.modified().ok()?, kit))
                 })
                 .collect();
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.sort_by_key(|k| std::cmp::Reverse(k.0));
         found.into_iter().map(|(_, k)| k).collect()
     }
 
@@ -1059,10 +1059,7 @@ impl PnkFeed {
         let probe = probe_kit_bytes(
             bytes,
             &policy,
-            Some(BaselineWindow {
-                floor: EPOCH_FLOOR,
-                current: EPOCH_CURRENT,
-            }),
+            Some(BaselineWindow::new(EPOCH_FLOOR, EPOCH_CURRENT)),
         )
         .map_err(|e| refused(format!("kit verification failed: {e}")))?;
 
@@ -1276,6 +1273,7 @@ fn resolve_shader_dirs(
         }
         ShaderResolutionMode::BasePlus(delta) => vec!["base".to_string(), delta],
         ShaderResolutionMode::Standalone(dir) => vec![dir],
+        _ => return Err(refused("the kit's shaders need a newer builder")),
     };
     Ok(dirs)
 }
@@ -1403,12 +1401,10 @@ fn verify_with_keys(
     for key in keys {
         // no `features`: a kit's min_app_version is the release its needs came with, and the packer is a release of that number,
         // so a newer packer takes newer kits without a new builder
-        let app = AppSupport {
-            epoch_floor: EPOCH_FLOOR,
-            epoch_current: EPOCH_CURRENT,
-            version: app_version,
-            ..AppSupport::default()
-        };
+        let mut app = AppSupport::default();
+        app.epoch_floor = EPOCH_FLOOR;
+        app.epoch_current = EPOCH_CURRENT;
+        app.version = app_version;
         let res = verify_and_evaluate_feed(feed_json, sig_hex, key, installed_json, &app);
         if res.ok && res.signature_verified {
             return Ok(res);
@@ -1423,15 +1419,14 @@ fn verify_with_keys(
 fn encode_installed_json(installed: &[InstalledPnk]) -> String {
     let states: Vec<InstalledKitState> = installed
         .iter()
-        .map(|k| InstalledKitState {
-            title_id: if k.title_id.eq_ignore_ascii_case(FIXES_KIT_ID) {
+        .map(|k| {
+            let title_id = if k.title_id.eq_ignore_ascii_case(FIXES_KIT_ID) {
                 FIXES_KIT_ID.to_string()
             } else {
                 k.title_id.to_ascii_lowercase()
-            },
-            kit_version: k.version.clone(),
-            sha256: k.archive_sha256.to_ascii_lowercase(),
-            engine_baseline: k.engine_baseline,
+            };
+            let sha256 = k.archive_sha256.to_ascii_lowercase();
+            InstalledKitState::new(title_id, k.version.clone(), sha256, k.engine_baseline)
         })
         .collect();
     serde_json::to_string(&states).unwrap_or_else(|_| "[]".to_string())
@@ -1571,13 +1566,15 @@ fn tier_level_of(tier: &str) -> u8 {
     }
 }
 
-/// Reads `feed_serial` if present, otherwise falls back to `version` (matching `PnkFeedClient.java`).
+/// Reads `serial` (pnk-crates 1.0) or `feed_serial` if present, otherwise falls back to `version` (matching `PnkFeedClient.java`).
 fn extract_feed_serial(feed_json: &str) -> u64 {
     let Ok(v) = serde_json::from_str::<Value>(feed_json) else {
         return 0;
     };
-    if let Some(s) = v.get("feed_serial").and_then(Value::as_u64) {
-        return s;
+    for key in ["serial", "feed_serial"] {
+        if let Some(s) = v.get(key).and_then(Value::as_u64) {
+            return s;
+        }
     }
     v.get("version").and_then(Value::as_u64).unwrap_or(0)
 }

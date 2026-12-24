@@ -15,6 +15,7 @@ Column {
     readonly property var rest: all.filter(s => one && s.id !== one.id)
 
     signal cardWanted(var session)
+    signal reportWanted(var session)
 
     onCardChanged: { picked = ""; more = false }
     spacing: 12
@@ -45,6 +46,7 @@ Column {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
                 Push { text: "Session card"; pic: "share"; implicitHeight: 38; onClicked: section.cardWanted(section.one) }
+                Push { text: "Report how it runs"; kind: "soft"; pic: "log"; implicitHeight: 38; onClicked: section.reportWanted(section.one) }
             }
         }
         Column {
