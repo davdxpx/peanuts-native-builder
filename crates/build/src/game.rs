@@ -117,9 +117,43 @@ pub fn parse_probe(text: &str) -> Vec<Title> {
     titles
 }
 
+/// Why the probe could not read `path`, in the importer's own words; None when it said nothing about it.
+fn probe_why(text: &str, path: &str) -> Option<String> {
+    let of_file = format!("{path}: ");
+    let why = text.lines().find_map(|l| {
+        l.strip_prefix(&of_file)
+            .or_else(|| l.strip_prefix("keys: "))
+    })?;
+    // the importer names the file again in most of its errors
+    Some(why.trim().replace(path, &path_name(Path::new(path))))
+}
+
+/// What is said of a file that could not be read. Only an error about keys, or none at all, points at prod.keys.
+fn unread_words(path: &str, why: Option<&str>) -> String {
+    let file = path_name(Path::new(path));
+    match why {
+        Some(w) if about_keys(Some(w)) => {
+            format!("{file} could not be read: {w}. Check that prod.keys fits it.")
+        }
+        Some(w) => format!("{file} could not be read: {w}."),
+        None => {
+            format!(
+                "{file} could not be read. Check that it is complete and that prod.keys fits it."
+            )
+        }
+    }
+}
+
+fn about_keys(why: Option<&str>) -> bool {
+    why.is_none_or(|w| {
+        let w = w.to_lowercase();
+        w.contains("key") || w.contains("ticket")
+    })
+}
+
 /// The game importer (nximport_cli). Tests put a stand-in here.
 pub trait Importer: Send + Sync {
-    /// The probe's output for these files ("" when it cannot run).
+    /// The probe's output for these files, its errors (`<file>: <why>`) after it ("" when it cannot run).
     fn probe(&self, keys: &str, files: &[String]) -> String;
     /// Writes the game's icon to `out`; false when there is none.
     fn icon(&self, keys: &str, file: &str, app: &str, out: &Path) -> bool;
@@ -157,7 +191,12 @@ impl Importer for ImporterExe {
         let mut args = vec!["--keys", keys, "probe"];
         args.extend(files.iter().map(String::as_str));
         self.run(&args)
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .map(|o| {
+                let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+                text.push('\n');
+                text.push_str(&String::from_utf8_lossy(&o.stderr));
+                text
+            })
             .unwrap_or_default()
     }
 
@@ -182,14 +221,24 @@ pub fn probe(
     paths: &[String],
     keys: &str,
 ) -> BTreeMap<String, Vec<Title>> {
+    probe_told(importer, paths, keys).0
+}
+
+/// [`probe`], and what is said of each file it could not read.
+pub fn probe_told(
+    importer: &dyn Importer,
+    paths: &[String],
+    keys: &str,
+) -> (BTreeMap<String, Vec<Title>>, BTreeMap<String, String>) {
     if keys.is_empty() {
-        return BTreeMap::new();
+        return Default::default();
     }
-    let mut titles = Vec::new();
-    for chunk in paths.chunks(PROBE_AT_ONCE) {
-        titles.extend(parse_probe(&importer.probe(keys, chunk)));
-    }
-    paths
+    let text: String = paths
+        .chunks(PROBE_AT_ONCE)
+        .map(|chunk| importer.probe(keys, chunk) + "\n")
+        .collect();
+    let titles = parse_probe(&text);
+    let read: BTreeMap<String, Vec<Title>> = paths
         .iter()
         .map(|p| {
             let k = same_file(p);
@@ -200,7 +249,13 @@ pub fn probe(
                 .collect();
             (p.clone(), own)
         })
-        .collect()
+        .collect();
+    let unread = read
+        .iter()
+        .filter(|(_, own)| own.is_empty())
+        .map(|(p, _)| (p.clone(), unread_words(p, probe_why(&text, p).as_deref())))
+        .collect();
+    (read, unread)
 }
 
 // ---- Profiles ----
@@ -824,6 +879,8 @@ pub struct Found {
     pub problem: Option<(String, String)>,
     /// The problem goes away with (other) prod.keys.
     pub need_keys: bool,
+    /// Files picked with the game that could not be read, so they are not in it, each with why.
+    pub unread: Vec<String>,
 }
 
 pub fn is_dump(path: &Path) -> bool {
@@ -964,7 +1021,7 @@ impl Reader<'_> {
                     "No game files there".into(),
                     "Add .nsp, .xci, .nsz or .xcz files, a .nup, or a dump folder with exefs or base/exefs.".into(),
                 )),
-                need_keys: false,
+                ..Found::default()
             }];
         }
         games
@@ -980,6 +1037,7 @@ impl Reader<'_> {
             inputs: files.to_vec(),
             problem: Some(problem),
             need_keys,
+            ..Found::default()
         };
         let Some(importer) = self.importer else {
             return vec![stuck(
@@ -999,11 +1057,19 @@ impl Reader<'_> {
                 true,
             )];
         }
-        let titles = parse_probe(&importer.probe(self.keys, files));
+        let (read, unread) = probe_told(importer, files, self.keys);
+        let titles: Vec<Title> = files.iter().flat_map(|f| read[f].clone()).collect();
+        let unread: Vec<String> = files
+            .iter()
+            .filter_map(|f| unread.get(f).cloned())
+            .collect();
         if titles.is_empty() {
-            return vec![stuck(problem("probe failed").expect("words"), true)];
+            let (title, advice) = problem("probe failed").expect("words");
+            let advice = unread.first().cloned().unwrap_or(advice);
+            let need_keys = advice.contains("prod.keys");
+            return vec![stuck((title, advice), need_keys)];
         }
-        group_titles(&titles, files)
+        let mut games: Vec<Found> = group_titles(&titles, files)
             .into_iter()
             .map(|(group, own)| {
                 let mut game = self.packer.describe_game(&group);
@@ -1015,7 +1081,7 @@ impl Reader<'_> {
                         },
                         inputs: own,
                         problem: problem("no base game"),
-                        need_keys: false,
+                        ..Found::default()
                     };
                 }
                 game.kind = "files".into();
@@ -1027,7 +1093,9 @@ impl Reader<'_> {
                     ..Found::default()
                 }
             })
-            .collect()
+            .collect();
+        games[0].unread = unread; // not in any game, so said once
+        games
     }
 
     /// The game's icon in the covers folder; "" when there is none.
@@ -1185,9 +1253,11 @@ pub fn where_words(place: &str) -> &'static str {
     }
 }
 
-/// Which picked files join the game: (the files, why each other one does not). read: the probe's titles of each file.
+/// Which picked files join the game: (the files, why each other one does not). read: the probe's titles of each file, unread:
+/// what is said of those it could not read.
 pub fn judge_added(
     read: &BTreeMap<String, Vec<Title>>,
+    unread: &BTreeMap<String, String>,
     paths: &[String],
     game: &Game,
 ) -> (Vec<String>, Vec<String>) {
@@ -1201,9 +1271,12 @@ pub fn judge_added(
         let titles = read.get(p).map(Vec::as_slice).unwrap_or_default();
         let file = path_name(Path::new(p));
         if titles.is_empty() {
-            refused.push(format!(
-                "{file} could not be read. Check that it is complete and that prod.keys fits it."
-            ));
+            refused.push(
+                unread
+                    .get(p)
+                    .cloned()
+                    .unwrap_or_else(|| unread_words(p, None)),
+            );
         } else if let Some(other) = titles.iter().find(|t| t.app != game.app) {
             let theirs = if other.name.is_empty() {
                 &other.app

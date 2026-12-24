@@ -208,6 +208,10 @@ jobs:
             exit 1
           fi
 
+      - name: nximport_cli.exe reads file names in UTF-8
+        shell: pwsh
+        run: python .github/scripts/utf8_manifest.py dist\PeanutsBuilder\tools\nximport_cli.exe dist\packer\tools\nximport_cli.exe
+
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:

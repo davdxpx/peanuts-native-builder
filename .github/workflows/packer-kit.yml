@@ -110,6 +110,10 @@ jobs:
             exit 1
           fi
 
+      - name: nximport_cli.exe reads file names in UTF-8
+        shell: pwsh
+        run: python .github/scripts/utf8_manifest.py dist\packer\tools\nximport_cli.exe
+
       - name: Packer environment (Python 3.14, .NET)
         shell: pwsh
         run: |

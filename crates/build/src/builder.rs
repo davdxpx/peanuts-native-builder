@@ -115,7 +115,12 @@ struct Snapshot {
 enum Work {
     Read(u64, Vec<Found>),
     QueueRead(String, Vec<String>, Options, Vec<Found>),
-    More(u64, Game, Vec<String>, BTreeMap<String, Vec<Title>>),
+    More(
+        u64,
+        Game,
+        Vec<String>,
+        (BTreeMap<String, Vec<Title>>, BTreeMap<String, String>),
+    ),
     Search(u64, Option<FoundUpdate>),
     Support(String, Support),
     Phones(String, bool),
@@ -346,11 +351,12 @@ impl Builder {
                 } else {
                     found
                 };
+                self.say_unread(&found);
                 self.queue.add_found(found, &options, &self.output);
                 self.changed();
             }
-            Work::More(number, game, new, read) if number == self.read_number => {
-                let (ok, refused) = judge_added(&read, &new, &game);
+            Work::More(number, game, new, (read, unread)) if number == self.read_number => {
+                let (ok, refused) = judge_added(&read, &unread, &new, &game);
                 if ok.is_empty() {
                     self.more = More {
                         checking: false,
@@ -510,7 +516,7 @@ impl Builder {
         self.changed();
         self.spawn(move || {
             let read = importer
-                .map(|i| crate::game::probe(i.as_ref(), &new, &keys))
+                .map(|i| crate::game::probe_told(i.as_ref(), &new, &keys))
                 .unwrap_or_default();
             Work::More(number, game, new, read)
         });
@@ -616,11 +622,20 @@ impl Builder {
         });
     }
 
+    /// Files that went on the list with their games and could not be read.
+    fn say_unread(&mut self, found: &[Found]) {
+        let unread: Vec<String> = found.iter().flat_map(|f| f.unread.clone()).collect();
+        if !unread.is_empty() {
+            self.toast(&unread.join("\n"));
+        }
+    }
+
     fn read_done(&mut self, mut found: Vec<Found>) {
         self.more.checking = false;
         if found.len() > 1 {
             // files of several games: one entry each
             let options = self.options.clone();
+            self.say_unread(&found);
             self.queue.add_found(found, &options, &self.output);
             self.clear_game();
             if std::mem::take(&mut self.go) && self.queue.waiting() > 0 {
@@ -641,6 +656,10 @@ impl Builder {
             return;
         }
         self.game = f.game;
+        if !f.unread.is_empty() {
+            self.go = false; // a file picked with the game is not in it: the player sees that before a build
+            self.more.refused = f.unread;
+        }
         self.refresh_space();
         self.set_state("ready");
         self.look_for_update();
@@ -1546,6 +1565,6 @@ fn no_files(inputs: &[String]) -> Found {
         },
         inputs: inputs.to_vec(),
         problem: Some(("The game files could not be read".into(), String::new())),
-        need_keys: false,
+        ..Found::default()
     }
 }

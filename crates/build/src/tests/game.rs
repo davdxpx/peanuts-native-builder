@@ -725,3 +725,71 @@ fn indexed_game_without_builds_is_ready_until_pnk_is_downloaded() {
     assert_eq!(p.support(ONE, Some(0)).support, "ready");
     assert_eq!(p.support("0100000000000000", Some(0)).support, "profile");
 }
+
+/// Says of the DLC what nximport_cli prints on stderr for it.
+struct Told(&'static str);
+
+impl Importer for Told {
+    fn probe(&self, _keys: &str, files: &[String]) -> String {
+        let mut text = probe_text(
+            &files
+                .iter()
+                .filter(|f| !f.contains("dlc"))
+                .map(|f| title(f, ONE, ONE, "base", 0, "Game"))
+                .collect::<Vec<_>>(),
+        );
+        for f in files.iter().filter(|f| f.contains("dlc")) {
+            text += &format!("{f}: {}\n", self.0.replace("{f}", f));
+        }
+        text
+    }
+
+    fn icon(&self, _keys: &str, _file: &str, _app: &str, _out: &Path) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_says_the_importers_reason() {
+    let t = Temp::new();
+    let dlc = s(&put(&t.0.join("dlc.nsp"), b""));
+    let base = s(&put(&t.0.join("base.nsp"), b""));
+    let game = Game {
+        app: ONE.into(),
+        ..Game::default()
+    };
+    let why = |told: &'static str| {
+        let (read, unread) = probe_told(&Told(told), std::slice::from_ref(&dlc), "prod.keys");
+        judge_added(&read, &unread, std::slice::from_ref(&dlc), &game).1
+    };
+    assert_eq!(
+        why("cannot open {f}: Permission denied"),
+        ["dlc.nsp could not be read: cannot open dlc.nsp: Permission denied."]
+    );
+    assert_eq!(
+        why("no titlekek_10 in your keys"),
+        ["dlc.nsp could not be read: no titlekek_10 in your keys. Check that prod.keys fits it."]
+    );
+
+    // picked together with its game: the game is there, and the DLC is not left out without a word
+    let packer = Packer::default();
+    let reader = Reader {
+        packer: &packer,
+        importer: Some(&Told("{f}: too small")),
+        keys: "prod.keys",
+        covers: &t.0,
+    };
+    let found = reader.inspect(&[base, dlc.clone()]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].problem, None);
+    assert_eq!(
+        found[0].unread,
+        ["dlc.nsp could not be read: dlc.nsp: too small."]
+    );
+    let alone = reader.inspect(std::slice::from_ref(&dlc));
+    assert_eq!(
+        alone[0].problem.as_ref().map(|p| p.1.as_str()),
+        Some("dlc.nsp could not be read: dlc.nsp: too small.")
+    );
+    assert!(!alone[0].need_keys); // other keys would not help
+}
