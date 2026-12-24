@@ -708,6 +708,15 @@ impl PnkFeed {
         wanted: &Wanted,
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<InstalledPnk, Error> {
+        // a build and the Games page can want the same kit at once: the second finds it here
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = self
+            .installed(id)
+            .filter(|k| k.archive_sha256 == wanted.sha256)
+        {
+            return Ok(k);
+        }
         let kept = self
             .kept(id)
             .into_iter()

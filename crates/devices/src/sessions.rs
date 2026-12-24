@@ -217,6 +217,7 @@ fn show(
         "gameVersion": s(r, "version"),
         "minutes": minutes,
         "day": at.format("%Y-%m-%d").to_string(),
+        "began": at.format("%Y-%m-%dT%H:%M").to_string(),
         "how": how.join(", "),
         "app": s(r, "app"),
     })

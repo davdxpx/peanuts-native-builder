@@ -756,12 +756,12 @@ int draw_pictures(const QString& folder)
         while (t.elapsed() < ms)
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     };
-    // <folder>/profiles.json: the Games page's list as the pictures show it, in place of this PC's
-    QFile list(folder + QStringLiteral("/profiles.json"));
+    // <folder>/shown.json: values of the backend the pictures show in place of this PC's, such as a chosen game
+    QFile list(folder + QStringLiteral("/shown.json"));
     const QVariantMap shown = list.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(list.readAll()).object().toVariantMap() : QVariantMap();
     auto showList = [&] {
-        if (!shown.isEmpty())
-            w.backend->setProperty("profiles", shown);
+        for (auto it = shown.begin(); it != shown.end(); ++it)
+            w.backend->setProperty(it.key().toUtf8().constData(), it.value());
     };
     const QStringList pages = picture_pages();
     for (const QString& theme : { QStringLiteral("Light"), QStringLiteral("Dark") }) {
@@ -820,6 +820,18 @@ int draw_pictures(const QString& folder)
             settle(900);
             w.window->grabWindow().save(QStringLiteral("%1/builder-session-card%2.png").arg(folder, dark));
             QMetaObject::invokeMethod(sheet, "close");
+            if (QObject* report = w.window->findChild<QObject*>(QStringLiteral("testReport"))) {
+                QMetaObject::invokeMethod(report, "show", Q_ARG(QVariant, device.key()), Q_ARG(QVariant, played.first()));
+                settle(700);
+                w.window->grabWindow().save(QStringLiteral("%1/builder-test-report%2.png").arg(folder, dark));
+                report->setProperty("status", QStringLiteral("playable"));
+                QString text;
+                QMetaObject::invokeMethod(w.backend->property("reports").value<QObject*>(), "testReport", Q_RETURN_ARG(QString, text), Q_ARG(QString, device.key() + QLatin1Char('/') + played.first().toMap().value(QStringLiteral("id")).toString()), Q_ARG(QString, QStringLiteral("playable")));
+                report->setProperty("report", text);
+                settle(500);
+                w.window->grabWindow().save(QStringLiteral("%1/builder-test-report-ready%2.png").arg(folder, dark));
+                QMetaObject::invokeMethod(report, "close");
+            }
             settle(300);
             break;
         }

@@ -2968,6 +2968,7 @@ fn fetch_logs(serial: String, transport: String, package: String) {
         let _ = qt.queue(move |_| {
             with(|s| s.reports.fetching.remove(&serial));
             show_reports();
+            load_profiles(); // its GPU and driver decide what the tests say
         });
     });
 }
@@ -4791,37 +4792,36 @@ impl Reports {
             return QString::default();
         };
         let of = |k: &str| one[k].as_str().unwrap_or_default();
-        let (gpu, kit) = with(|s| {
-            let record = s.devices.hub.record(serial);
-            let gpu = record
-                .and_then(|r| r.get("gpu")?.as_str())
-                .unwrap_or_default()
-                .to_string();
-            // the kit of the library's pack, when that pack is the one on the device and was there for this session
-            let pack = s
-                .builder
-                .library
-                .records
-                .iter()
-                .find(|r| build::library::text(r, "app").eq_ignore_ascii_case(of("titleId")));
-            let same = record
-                .and_then(|r| r.get("inventory")?.get("games")?.as_array())
-                .into_iter()
-                .flatten()
-                .any(|g| {
-                    let text = |k: &str| g.get(k).and_then(Value::as_str).unwrap_or_default();
-                    text("title_id").eq_ignore_ascii_case(of("titleId"))
-                        && text("state") == "ready"
-                        && text("made") == "Built on the PC"
-                });
-            let kit = pack
-                .filter(|r| same && build::library::text(r, "finished").get(..10) < Some(of("day")))
-                .and_then(build::library::kit)
-                .map(|k| k.version)
-                .unwrap_or_default();
-            (gpu, kit)
-        })
-        .unwrap_or_default();
+        let (gpu, kit) =
+            with(|s| {
+                let record = s.devices.hub.record(serial);
+                let gpu = record
+                    .and_then(|r| r.get("gpu")?.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                // the kit of the library's pack, when that pack is the one on the device and was there for this session
+                let pack =
+                    s.builder.library.records.iter().find(|r| {
+                        build::library::text(r, "app").eq_ignore_ascii_case(of("titleId"))
+                    });
+                let same = record
+                    .and_then(|r| r.get("inventory")?.get("games")?.as_array())
+                    .into_iter()
+                    .flatten()
+                    .any(|g| {
+                        let text = |k: &str| g.get(k).and_then(Value::as_str).unwrap_or_default();
+                        text("title_id").eq_ignore_ascii_case(of("titleId"))
+                            && text("state") == "ready"
+                            && text("made") == "Built on the PC"
+                    });
+                let kit = pack
+                    .filter(|r| same && build::library::text(r, "finished") < of("began"))
+                    .and_then(build::library::kit)
+                    .map(|k| k.version)
+                    .unwrap_or_default();
+                (gpu, kit)
+            })
+            .unwrap_or_default();
         let report = kits::tested::Report {
             name: of("name"),
             title_id: of("titleId"),
