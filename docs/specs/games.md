@@ -25,6 +25,6 @@ One after another, with a bar for each and for all of them. Stop takes one off, 
 
 ## Tests
 
-The feed carries, for each game version of a kit, what its test reports say by GPU and driver (peanuts-kits, How far tested). `kits/src/tested.rs` holds the app's words and rules (KitStage, KitRun, KitTestReport), so both say the same: Tested, Played, Experimental, Untested, Does not run, Needs Turnip. The driver of a device comes from its last session. Without one, the best known run on the same GPU family counts.
+The feed carries, for each game version of a kit, what its test reports say by GPU and driver (peanuts-kits, How far tested). `kits/src/tested.rs` holds the app's words and rules (KitStage, KitRun, KitTestReport), so both say the same: Tested, Played, Experimental, Untested, Does not run, Needs Turnip. The driver of a device comes from its last session. Without one, a run is said with the driver it had ("Played with Turnip"), never as the device's own. With no device known, only how far the kit was tried anywhere is said.
 
 **Report how it runs**, on a session of a device, asks one question and opens peanuts-kits' form with the report in it. What the PC does not know is left out, never guessed. The user sends it, the builder sends nothing.

@@ -267,17 +267,6 @@ fn scope(r: &KitGpu, me: Option<&Device>) -> Scope {
 
 /// What a game version's runs say to this device, as the app reckons it.
 pub fn says(build: &KitBuild, me: Option<&Device>) -> Says {
-    // a device whose driver no session told yet: any driver of its own GPU says as much as the PC can know
-    let known = me.map(|m| {
-        let mut m = m.clone();
-        if m.driver.is_empty() {
-            let own = build.gpus.iter().filter(|r| r.group == m.group);
-            let best = own.min_by_key(|r| (r.gpu != m.gpu, stage(r)));
-            m.driver = best.map(|r| r.driver.clone()).unwrap_or_default();
-        }
-        m
-    });
-    let me = known.as_ref();
     let all = Stage::of(build.status);
     let best = |s: Scope| {
         build
@@ -286,12 +275,18 @@ pub fn says(build: &KitBuild, me: Option<&Device>) -> Says {
             .filter(|r| !r.gpu.is_empty() && scope(r, me) == s)
             .min_by_key(|r| stage(r))
     };
-    for s in [
-        Scope::Same,
-        Scope::Family,
-        Scope::OtherDriver,
-        Scope::OtherGpu,
-    ] {
+    // no device is known: only how far it was tried anywhere, as nothing says where it will be played
+    let scopes: &[Scope] = if me.is_none() {
+        &[]
+    } else {
+        &[
+            Scope::Same,
+            Scope::Family,
+            Scope::OtherDriver,
+            Scope::OtherGpu,
+        ]
+    };
+    for &s in scopes {
         let Some(run) = best(s) else { continue };
         let broken = stage(run) == Stage::Broken;
         if broken && !matches!(s, Scope::Same | Scope::Family) {
@@ -463,7 +458,7 @@ mod tests {
             ("Does not run on your GPU".into(), "bad", true)
         );
         // no device known: how far it was tried anywhere
-        assert_eq!(words(&b, None).0, "Tested on Adreno 7xx");
+        assert_eq!(words(&b, None), ("Tested".into(), "good", false));
         assert_eq!(
             words(&build(&[], "untested"), thor()),
             ("Untested".into(), "warn", true)
@@ -480,10 +475,10 @@ mod tests {
             words(&b, Device::new("Adreno 740", "Qualcomm 512")),
             ("Needs Turnip".into(), "bad", true)
         );
-        // no session told the driver yet
+        // no session told the driver yet: what runs with a driver is said with it, never as this device's own
         assert_eq!(
             words(&b, Device::new("Adreno 740", "")),
-            ("Played on your GPU".into(), "", false)
+            ("Played with Turnip".into(), "", false)
         );
     }
 
