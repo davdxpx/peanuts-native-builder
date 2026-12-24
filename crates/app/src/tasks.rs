@@ -44,7 +44,14 @@ pub fn to_task(e: &Entry) -> Option<base::Task> {
     let mut v = serde_json::to_value(e).ok()?;
     // queue.json keeps no result; a copy that waits for this build asks it for the pack
     if !e.result.pack.is_empty() {
-        v["result"] = json!({ "pack": e.result.pack, "game": e.result.game });
+        let packs: HashMap<&str, &str> = e
+            .result
+            .packs
+            .iter()
+            .filter(|(of, _)| !of.is_empty())
+            .map(|(of, p)| (of.as_str(), p.as_str()))
+            .collect();
+        v["result"] = json!({ "pack": e.result.pack, "packs": packs, "game": e.result.game });
     }
     serde_json::from_value(v).ok()
 }
@@ -339,7 +346,7 @@ pub fn plan_device(
 pub fn judged(
     library: &[base::Pack],
     watched: &[base::Pack],
-    repo: &Path,
+    packer: &build::game::Packer,
     peanuts: &str,
 ) -> Vec<Map<String, Value>> {
     let watched_apps: HashSet<String> = watched
@@ -354,7 +361,7 @@ pub fn judged(
         .map(|r| {
             let app = build::library::text(r, "app").to_uppercase();
             let by_label = numbers.entry(app.clone()).or_insert_with(|| {
-                devices::inventory::profile_builds(repo, &app)
+                devices::inventory::profile_builds(&packer.repo, &app)
                     .into_iter()
                     .map(|(n, v)| (v, n))
                     .collect()
@@ -371,7 +378,10 @@ pub fn judged(
             let state = if is_watched {
                 "old".to_string()
             } else {
-                build::library::judge(r, repo, peanuts).0
+                match build::library::judge(r, packer, peanuts).0.as_str() {
+                    "kit" => "old".into(), // a plan builds it again, as for a new app
+                    state => state.to_string(),
+                }
             };
             let inputs_ok =
                 !build::library::inputs(r).is_empty() && build::library::gone_inputs(r).is_empty();
@@ -393,6 +403,65 @@ pub fn judged(
         .collect()
 }
 
+/// What a build's row needs of the library's record it builds again: its files, game and options, without a copy after it.
+fn build_fields(
+    m: &mut Map<String, Value>,
+    r: &Map<String, Value>,
+    options: &build::queue::Options,
+) -> Option<()> {
+    let rs = |k: &str| {
+        r.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    m.insert(
+        "inputs".into(),
+        r.get("inputs").cloned().unwrap_or(json!([])),
+    );
+    m.insert("picture".into(), json!(""));
+    let name = Some(rs("name"))
+        .filter(|n| !n.is_empty())
+        .or_else(|| m.get("name").and_then(Value::as_str).map(String::from))
+        .unwrap_or_default();
+    m.insert(
+        "game".into(),
+        json!({ "name": name, "app": rs("app"), "version": rs("version"), "kind": rs("kind") }),
+    );
+    let mut o = serde_json::to_value(options).ok()?.as_object()?.clone();
+    if let Some(Value::Object(own)) = r.get("options") {
+        o.extend(own.clone());
+    }
+    o.insert("push".into(), json!(false));
+    o.insert("dryRun".into(), json!(false));
+    o.insert("serial".into(), json!(""));
+    m.insert("options".into(), Value::Object(o));
+    Some(())
+}
+
+/// Packs of the library as builds of the list.
+pub fn rebuild_entries(records: &[base::Pack], options: &build::queue::Options) -> Vec<Entry> {
+    records
+        .iter()
+        .filter_map(|r| {
+            let r = serde_json::to_value(r).ok()?.as_object()?.clone();
+            let mut m = Map::new();
+            for (k, v) in [
+                ("id", json!(build::new_id())),
+                ("kind", json!("build")),
+                ("state", json!("waiting")),
+                ("record", r.get("id").cloned().unwrap_or_default()),
+                ("name", r.get("name").cloned().unwrap_or_default()),
+                ("version", r.get("version").cloned().unwrap_or_default()),
+            ] {
+                m.insert(k.into(), v);
+            }
+            build_fields(&mut m, &r, options)?;
+            serde_json::from_value(Value::Object(m)).ok()
+        })
+        .collect()
+}
+
 /// A plan's ticked lines as rows of the list (build_queue.run_plan): builds with their files and options, device tasks as they are.
 pub fn plan_entries(
     plan: &tasks::Plan,
@@ -404,22 +473,19 @@ pub fn plan_entries(
         .filter_map(|t| {
             let mut v = serde_json::to_value(&t).ok()?;
             let m = v.as_object_mut()?;
-            let r = records.get(m.get("record").and_then(Value::as_str).unwrap_or_default()).cloned().unwrap_or_default();
-            let rs = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+            let r = records
+                .get(m.get("record").and_then(Value::as_str).unwrap_or_default())
+                .cloned()
+                .unwrap_or_default();
+            let rs = |k: &str| {
+                r.get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
             m.insert("state".into(), json!("waiting"));
             if t.kind == "build" {
-                m.insert("inputs".into(), r.get("inputs").cloned().unwrap_or(json!([])));
-                m.insert("picture".into(), json!(""));
-                let name = Some(rs("name")).filter(|n| !n.is_empty()).or_else(|| m.get("name").and_then(Value::as_str).map(String::from)).unwrap_or_default();
-                m.insert("game".into(), json!({ "name": name, "app": rs("app"), "version": rs("version"), "kind": rs("kind") }));
-                let mut o = serde_json::to_value(options).ok()?.as_object()?.clone();
-                if let Some(Value::Object(own)) = r.get("options") {
-                    o.extend(own.clone());
-                }
-                o.insert("push".into(), json!(false));
-                o.insert("dryRun".into(), json!(false));
-                o.insert("serial".into(), json!(""));
-                m.insert("options".into(), Value::Object(o));
+                build_fields(m, &r, options)?;
             } else if t.kind == "copy" && list(m, "after").is_empty() {
                 m.insert("pack".into(), json!(rs("pack")));
                 m.insert("nup".into(), json!(rs("game")));
@@ -432,6 +498,8 @@ pub fn plan_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ID: &str = "0100AA0000010000";
 
     fn entry(id: &str, kind: &str, state: &str, extra: Value) -> Entry {
         let mut v = json!({ "id": id, "kind": kind, "state": state, "name": "Game" });
@@ -446,13 +514,40 @@ mod tests {
         let mut build = entry("b", "build", "ready", json!({}));
         build.result.pack = "D:/out/pack".into();
         build.result.game = "D:/out/Game.nup".into();
+        let copy = |tid: &str| {
+            to_task(&entry("c", "copy", "waiting", json!({ "title_id": tid }))).unwrap()
+        };
+        let takes = |pack: &str| Ending::Takes {
+            pack: pack.into(),
+            nup: "D:/out/Game.nup".into(),
+        };
+        let done = to_task(&build).unwrap();
+        assert_eq!(tasks::built(&done, &copy(ID)), takes("D:/out/pack"));
+
+        // of a collection, its own game's pack
+        build.result.packs = vec![
+            ("010090C022978001".into(), "D:/out/pack".into()),
+            ("010090C022978003".into(), "D:/out/third".into()),
+        ];
+        let done = to_task(&build).unwrap();
         assert_eq!(
-            tasks::built(&to_task(&build).unwrap()),
-            Ending::Takes {
-                pack: "D:/out/pack".into(),
-                nup: "D:/out/Game.nup".into()
-            }
+            tasks::built(&done, &copy("010090c022978003")),
+            takes("D:/out/third")
         );
+    }
+
+    #[test]
+    fn a_pack_is_built_again_as_it_was_built_without_its_copy() {
+        let pack: base::Pack = serde_json::from_value(json!({
+            "id": "p1", "pack": "D:/out/pack", "app": "0100AA0000010000", "name": "Moss Knight", "version": "1.4.1", "kind": "files",
+            "inputs": ["D:/a.nsp"], "options": { "noShaders": true, "push": true, "serial": "R5C" },
+        }))
+        .unwrap();
+        let e = rebuild_entries(&[pack], &Default::default()).remove(0);
+        assert!(e.is_build() && e.state == "waiting" && e.name == "Moss Knight");
+        assert_eq!(e.inputs, ["D:/a.nsp"]);
+        assert_eq!(e.game.unwrap().app, "0100AA0000010000");
+        assert!(e.options.no_shaders && !e.options.push && e.options.serial.is_empty());
     }
 
     #[test]

@@ -7,9 +7,11 @@
 #include <QtCore/QFile>
 #include <QtCore/QTimer>
 #include <QtGui/QFont>
+#include <QtGui/QFontMetricsF>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QIcon>
 #include <QtGui/QImage>
+#include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtGui/QClipboard>
@@ -172,6 +174,180 @@ private:
     bool m_shelf;
 };
 
+// v over a scale from 0 to its top rate, the scale's two numbers right of it (FpsLine.draw). d: a unit in pixels.
+struct LineLook
+{
+    QColor grid, words, line { 0xFF, 0xD4, 0x3B }, behind { 0x17, 0x13, 0x0C };
+    QString family;
+    qreal strong = 1;
+    int fill = 0x57;
+};
+
+void drawFps(QPainter& p, const QVariantList& v, int dip, const QRectF& box, qreal d, const LineLook& look)
+{
+    qreal most = 0;
+    for (const QVariant& x : v)
+        most = qMax(most, x.toReal());
+    int top = qRound(most);
+    for (int usual : { 30, 60, 90, 120 })
+        if (most <= usual + 3) {
+            top = usual;
+            break;
+        }
+    top = qMax(1, top);
+    QFont font(look.family);
+    font.setPixelSize(qRound(11 * d * look.strong));
+    font.setWeight(QFont::Medium);
+    for (int k : { 2, 1 }) {
+        const qreal y = box.bottom() - box.height() * k / 2;
+        p.setPen(QPen(look.grid, qMax(1.0, d)));
+        p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y));
+        p.setPen(look.words);
+        p.setFont(font);
+        p.drawText(QRectF(box.right(), y - 12 * d * look.strong, 25 * d * look.strong, 24 * d * look.strong), Qt::AlignRight | Qt::AlignVCenter, QString::number(top * k / 2));
+    }
+    const int n = int(v.size());
+    if (n < 2)
+        return;
+    auto at = [&](int i) { return QPointF(box.left() + box.width() * i / (n - 1), box.bottom() - box.height() * qMin(1.05, v[i].toReal() / top)); };
+    QPainterPath line(at(0));
+    for (int i = 1; i < n; ++i) {
+        const QPointF a = at(i - 1), b = at(i);
+        const qreal m = (a.x() + b.x()) / 2;
+        line.cubicTo(m, a.y(), m, b.y(), b.x(), b.y());
+    }
+    QPainterPath area = line;
+    area.lineTo(box.bottomRight());
+    area.lineTo(box.bottomLeft());
+    area.closeSubpath();
+    QLinearGradient fade(box.topLeft(), box.bottomLeft());
+    QColor soft = look.line;
+    soft.setAlpha(look.fill);
+    fade.setColorAt(0, soft);
+    soft.setAlpha(0);
+    fade.setColorAt(1, soft);
+    p.fillPath(area, fade);
+    p.strokePath(line, QPen(look.line, 2 * d * look.strong, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (dip < 0 || dip >= n)
+        return;
+    p.setPen(QPen(QColor(0xFF, 0x9E, 0x3D), 2 * d * look.strong));
+    p.setBrush(look.behind);
+    p.drawEllipse(at(dip), 4 * d * look.strong, 4 * d * look.strong);
+    p.setBrush(Qt::NoBrush);
+}
+
+// The middle of a picture in the shape of `size`, at that size.
+QImage filled(const QImage& picture, QSize size)
+{
+    const QImage big = picture.scaled(size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    return big.copy((big.width() - size.width()) / 2, (big.height() - size.height()) / 2, size.width(), size.height());
+}
+
+// The session card, as the app's SessionCard.paint: 2 px for each of the design's units. The report on the device holds no picture of
+// the game, so its cover, blurred, is the background.
+QImage sessionCard(const QMap<QString, QVariant>& facts, bool device)
+{
+    const int W = 1310, H = 688, right = W - 52;
+    const QString family = QStringLiteral("Segoe UI Variable Display");
+    QImage out(W, H, QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::transparent);
+    QPainter p(&out);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
+    QPainterPath round;
+    round.addRoundedRect(QRectF(0, 0, W, H), 44, 44);
+    p.setClipPath(round);
+    p.fillRect(out.rect(), QColor(0x17, 0x13, 0x0C));
+    const QImage cover(facts.value(QStringLiteral("coverFile")).toString());
+    if (!cover.isNull()) {
+        QImage soft = filled(cover, QSize(82, 43));
+        for (const QSize step : { QSize(328, 172), QSize(W, H) })
+            soft = soft.scaled(step, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        p.drawImage(0, 0, soft);
+    }
+    QLinearGradient shade(0, H, 0, 0);
+    const std::pair<qreal, int> stops[] = { { 0, 0xFF }, { 0.3, 0xFF }, { 0.54, 0xD1 }, { 0.78, 0x52 }, { 1, 0x8C } };
+    for (const auto& [where, alpha] : stops)
+        shade.setColorAt(where, QColor(0x17, 0x13, 0x0C, alpha));
+    p.fillRect(out.rect(), shade);
+
+    auto font = [&](int px, bool bold) {
+        QFont f(family);
+        f.setPixelSize(px);
+        f.setWeight(bold ? QFont::Bold : QFont::Medium);
+        return f;
+    };
+    auto say = [&](const QString& text, qreal x, qreal baseline, int px, bool bold, const QColor& colour, bool toLeft = false, bool shadow = true) {
+        p.setFont(font(px, bold));
+        const qreal at = toLeft ? x - QFontMetricsF(p.font()).horizontalAdvance(text) : x;
+        if (shadow) {
+            p.setPen(QColor(0, 0, 0, 0x73));
+            p.drawText(QPointF(at, baseline + qMax(2.0, px / 25.0)), text);
+        }
+        p.setPen(colour);
+        p.drawText(QPointF(at, baseline), text);
+    };
+    auto fact = [&](const char* key) { return facts.value(QLatin1String(key)).toString(); };
+    auto wide = [&](const QString& text, int px, bool bold) { return QFontMetricsF(font(px, bold)).horizontalAdvance(text); };
+    auto fit = [&](const QString& text, int px, bool bold, qreal room) { return QFontMetricsF(font(px, bold)).elidedText(text, Qt::ElideRight, room); };
+    const QColor yellow(0xFF, 0xD4, 0x3B), pale(0xF4, 0xEB, 0xD8), quiet(0xD8, 0xCB, 0xAE);
+
+    int x = 52;
+    if (!cover.isNull()) {
+        const QRectF box(52, 44, 124, 124);
+        QPainterPath corners;
+        corners.addRoundedRect(box, 28, 28);
+        QBrush brush(filled(cover, QSize(124, 124)));
+        brush.setTransform(QTransform::fromTranslate(box.x(), box.y()));
+        p.fillPath(corners, brush);
+        p.strokePath(corners, QPen(QColor(255, 255, 255, 0xD9), 4));
+        x = 204;
+    }
+    const QString average = fact("average"), under = QStringLiteral("fps on average");
+    say(average, right, 134, 124, true, yellow, true);
+    say(under, right, 178, 28, false, pale, true);
+    const qreal room = right - qMax(wide(average, 124, true), wide(under, 28, false)) - 40 - x;
+    say(fit(fact("name"), 50, true, room), x, 100, 50, true, Qt::white);
+    say(fit(fact("played") + QStringLiteral(", ") + fact("date"), 28, false, room), x, 146, 28, false, pale);
+
+    LineLook look;
+    look.grid = QColor(255, 255, 255, 0x33);
+    look.words = pale;
+    look.family = family;
+    look.strong = 1.1;
+    look.fill = 0x6B;
+    drawFps(p, facts.value(QStringLiteral("line")).toList(), facts.value(QStringLiteral("dip")).toInt(), QRectF(52, 268, right - 50 - 52, 436 - 268), 2, look);
+
+    const QVariantList numbers = facts.value(QStringLiteral("numbers")).toList();
+    const qreal each = (right - 52) / qreal(qMax(1, int(numbers.size())));
+    for (int i = 0; i < numbers.size(); ++i) {
+        const QVariantMap n = numbers[i].toMap();
+        say(n.value(QStringLiteral("value")).toString(), 52 + each * i, 526, 40, true, Qt::white);
+        say(n.value(QStringLiteral("name")).toString(), 52 + each * i, 560, 24, false, quiet, false, false);
+    }
+    p.fillRect(QRectF(52, 592, right - 52, 2), QColor(255, 255, 255, 0x29));
+    p.drawImage(QPointF(42, 608), drawSvg(resource(QStringLiteral(":/qml/art/peanut.svg")), QSize(56, 56)));
+    say(QStringLiteral("Peanuts Native"), 100, 646, 28, true, QColor(0xFF, 0xF1, 0xD2));
+    QStringList who;
+    if (device && !fact("device").isEmpty())
+        who << fact("device");
+    if (!fact("how").isEmpty())
+        who << fact("how");
+    say(fit(who.join(QStringLiteral(", ")), 26, false, right - 340), right, 646, 26, false, quiet, true, false);
+    return out;
+}
+
+// image://session/<device's serial>/<session>/<1 names the device>: the session card.
+class Sessions : public QQuickImageProvider
+{
+public:
+    Sessions() : QQuickImageProvider(QQuickImageProvider::Image) { }
+    QImage requestImage(const QString& id, QSize*, const QSize& requested) override
+    {
+        const QImage card = sessionCard(session_facts(id.section(QLatin1Char('/'), 0, -2)), id.endsWith(QLatin1String("/1")));
+        return requested.width() > 0 ? card.scaledToWidth(requested.width(), Qt::SmoothTransformation) : card;
+    }
+};
+
 // The title bar in the window's own colours (Windows 11; older ones keep theirs).
 void colourTitleBar(QQuickWindow* window, const QColor& background, const QColor& text)
 {
@@ -203,6 +379,7 @@ bool open(Window& w)
     QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
     qmlRegisterType<Peanut>("PeanutsBuilder", 1, 0, "Peanut");
     qmlRegisterType<Ring>("PeanutsBuilder", 1, 0, "Ring");
+    qmlRegisterType<FpsLine>("PeanutsBuilder", 1, 0, "FpsLine");
     w.backend = new Backend(&w.engine);
     // the objects backend holds, each with the names 1.2's QML reads
     Backend* b = w.backend;
@@ -256,6 +433,7 @@ bool open(Window& w)
     w.engine.addImageProvider(QStringLiteral("art"), new Art);
     w.engine.addImageProvider(QStringLiteral("cover"), new Covers(false));
     w.engine.addImageProvider(QStringLiteral("shelf"), new Covers(true));
+    w.engine.addImageProvider(QStringLiteral("session"), new Sessions);
     w.engine.rootContext()->setContextProperty(QStringLiteral("backend"), w.backend);
     window_ready(*w.backend);  // 1.2's starting values, before Main.qml's bindings read them
     w.engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
@@ -338,9 +516,62 @@ QString downloads_folder()
     return QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
 }
 
+void show_run(bool runs, double fraction)
+{
+#ifdef _WIN32
+    static int shown = -2;  // -2 nothing runs, -1 without a count, else percent
+    const int now = !runs ? -2 : fraction < 0 ? -1 : qBound(0, int(fraction * 100), 100);
+    if (now == shown || QGuiApplication::platformName() != QLatin1String("windows") || QGuiApplication::topLevelWindows().isEmpty())
+        return;
+    if ((now == -2) != (shown == -2))
+        SetThreadExecutionState(runs ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED : ES_CONTINUOUS);
+    shown = now;
+    static ITaskbarList3* bar = nullptr;
+    if (bar == nullptr && (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&bar))) || FAILED(bar->HrInit()))) {
+        bar = nullptr;
+        return;
+    }
+    const HWND window = reinterpret_cast<HWND>(QGuiApplication::topLevelWindows().first()->winId());
+    bar->SetProgressState(window, now == -2 ? TBPF_NOPROGRESS : now == -1 ? TBPF_INDETERMINATE : TBPF_NORMAL);
+    if (now >= 0)
+        bar->SetProgressValue(window, ULONGLONG(now), 100);
+#else
+    Q_UNUSED(runs) Q_UNUSED(fraction)
+#endif
+}
+
 void copy_text(const QString& text)
 {
     QGuiApplication::clipboard()->setText(text);
+}
+
+bool put_session_card(const QMap<QString, QVariant>& facts, bool device, const QString& file)
+{
+    const QImage card = sessionCard(facts, device);
+    if (!file.isEmpty())
+        return card.save(file, "PNG");
+    QGuiApplication::clipboard()->setImage(card);
+    return true;
+}
+
+// ---- FpsLine ----
+
+FpsLine::FpsLine(QQuickItem* parent) : QQuickPaintedItem(parent)
+{
+    setAntialiasing(true);
+    connect(this, &FpsLine::changed, this, [this] { update(); });
+}
+
+void FpsLine::paint(QPainter* p)
+{
+    p->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+    LineLook look;
+    look.grid = m_grid;
+    look.words = m_words;
+    look.line = m_line;
+    look.behind = m_behind;
+    look.family = m_family;
+    drawFps(*p, m_values, m_dip, QRectF(0, 7, width() - 26, height() - 9), 1, look);
 }
 
 // ---- Peanut ----
@@ -539,6 +770,36 @@ int draw_pictures(const QString& folder)
                                                                                   size.width() == 900 ? QStringLiteral("-900") : size.height() > 900 ? QStringLiteral("-tall") : QString());
                 w.window->grabWindow().save(file);
             }
+        }
+        // the two that need a click: kits that download, and a session's card
+        const QString dark = theme == QLatin1String("Dark") ? QStringLiteral("-dark") : QString();
+        w.window->resize(1440, 900);
+        w.window->setProperty("page", QStringLiteral("games"));
+        QObject* kits = w.backend->property("kits").value<QObject*>();
+        const QVariant idle = kits->property("work");
+        const QVariantList games = w.backend->property("profiles").toMap().value(QStringLiteral("games")).toList();
+        if (games.size() > 5) {
+            QVariantMap items;
+            for (int i : { 1, 3, 5 })
+                items.insert(games[i].toMap().value(QStringLiteral("app")).toString(), QVariantMap { { QStringLiteral("fraction"), i == 1 ? 0.62 : 0.0 }, { QStringLiteral("words"), i == 1 ? QStringLiteral("930 KB of 1.5 MB") : QStringLiteral("Waiting") } });
+            kits->setProperty("work", QVariantMap { { QStringLiteral("busy"), true }, { QStringLiteral("title"), QStringLiteral("Downloading build kit 2 of 4") }, { QStringLiteral("words"), games[1].toMap().value(QStringLiteral("name")).toString() + QStringLiteral(", 930 KB of 1.5 MB") }, { QStringLiteral("fraction"), 0.4 }, { QStringLiteral("items"), items } });
+            settle(700);
+            w.window->grabWindow().save(QStringLiteral("%1/builder-games-loading%2.png").arg(folder, dark));
+            kits->setProperty("work", idle);
+        }
+        const QVariantMap sessions = w.backend->property("reports").value<QObject*>()->property("sessions").toMap();
+        QObject* sheet = w.window->findChild<QObject*>(QStringLiteral("sessionCard"));
+        for (auto device = sessions.begin(); sheet && device != sessions.end(); ++device) {
+            const QVariantList played = device.value().toList();
+            if (played.isEmpty())
+                continue;
+            w.window->setProperty("page", QStringLiteral("devices"));
+            QMetaObject::invokeMethod(sheet, "show", Q_ARG(QVariant, device.key()), Q_ARG(QVariant, played.first()));
+            settle(900);
+            w.window->grabWindow().save(QStringLiteral("%1/builder-session-card%2.png").arg(folder, dark));
+            QMetaObject::invokeMethod(sheet, "close");
+            settle(300);
+            break;
         }
     }
     return 0;

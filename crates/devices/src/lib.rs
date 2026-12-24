@@ -11,6 +11,7 @@ pub mod inventory;
 pub mod pclink;
 pub mod reports;
 pub mod saves;
+pub mod sessions;
 pub mod setup;
 pub mod tasks;
 pub mod transfers;

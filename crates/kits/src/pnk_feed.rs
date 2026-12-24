@@ -327,6 +327,11 @@ impl PnkFeed {
             .unwrap_or_default()
     }
 
+    /// When the feed was fetched last, in ms since 1970; 0 for never.
+    pub fn fetched_ms(&self) -> u64 {
+        self.read_state().last_fetched_ms
+    }
+
     /// Synchronizes optional trust lists and the signed `feed.json` + `feed.json.sig`.
     /// Requires kit download consent. Leaves the cached feed untouched if verification or rollback checks fail.
     pub fn sync(&self) -> Result<FeedSnapshot, Error> {

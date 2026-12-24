@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::game::{Packer, clean_game_folder_name, is_picture, tag_number};
+use crate::game::{Kit, Packer, Tables, clean_game_folder_name, is_picture, tag_number};
 use crate::path_name;
 
 pub use base::Pack;
@@ -109,6 +109,7 @@ pub struct Built {
     pub finished: String,
     pub builder: String,
     pub peanuts: String,
+    pub kit: Option<Kit>,
 }
 
 fn new_record_id() -> String {
@@ -125,7 +126,7 @@ fn new_record_id() -> String {
 pub fn record_from(b: &Built, repo: &Path) -> Pack {
     let extra = json!({
         "app": b.app, "name": b.name, "version": b.version, "kind": b.kind, "inputs": b.inputs, "game": b.game,
-        "options": b.options, "took": b.took, "finished": b.finished, "builder": b.builder, "peanuts": b.peanuts, "dlc": b.dlc,
+        "options": b.options, "took": b.took, "finished": b.finished, "builder": b.builder, "peanuts": b.peanuts, "dlc": b.dlc, "kit": b.kit,
         "profile": profile_hash(repo, &b.app), "size": null, "stamp": null, "game_size": null, "game_stamp": null,
     });
     Pack {
@@ -155,8 +156,13 @@ pub fn add(packs: Vec<Pack>, record: Pack) -> Vec<Pack> {
     out
 }
 
-/// (state, why): ready, old (out of date) or missing.
-pub fn judge(record: &Pack, repo: &Path, peanuts: &str) -> (String, String) {
+/// The build kit a pack was built with; None for one built before 1.4.8 or without kits.
+pub fn kit(record: &Pack) -> Option<Kit> {
+    serde_json::from_value(record.extra.get("kit")?.clone()).ok()?
+}
+
+/// (state, why): ready, kit (a newer build kit is there), old (out of date) or missing.
+pub fn judge(record: &Pack, packer: &Packer, peanuts: &str) -> (String, String) {
     if !Path::new(&record.pack).is_dir() {
         return (
             "missing".into(),
@@ -164,9 +170,11 @@ pub fn judge(record: &Pack, repo: &Path, peanuts: &str) -> (String, String) {
         );
     }
     let app = text(record, "app");
-    if let Some(Value::String(profile)) = record.extra.get("profile")
+    // with kits the packer's own games folder holds the kit of the last build, or none after a new packer: only the kit tells
+    if packer.tables == Tables::Packer
+        && let Some(Value::String(profile)) = record.extra.get("profile")
         && !app.is_empty()
-        && profile_hash(repo, app) != *profile
+        && profile_hash(&packer.repo, app) != *profile
     {
         return ("old".into(), "New profile since you built it".into());
     }
@@ -175,6 +183,17 @@ pub fn judge(record: &Pack, repo: &Path, peanuts: &str) -> (String, String) {
         return (
             "old".into(),
             format!("Built for Peanuts Native {}", base::shown(built_for)),
+        );
+    }
+    if let (Some(had), Some(now)) = (kit(record), packer.next_kit(app))
+        && !had.sha256.eq_ignore_ascii_case(&now.sha256)
+    {
+        return (
+            "kit".into(),
+            format!(
+                "Kit {} is there, this pack has {}",
+                now.version, had.version
+            ),
         );
     }
     ("ready".into(), String::new())
@@ -398,6 +417,21 @@ pub fn when(finished: &str) -> String {
         .unwrap_or_default()
 }
 
+/// "2026-12-22" (or a longer time) as "22 Dec 2026"; anything else as it is.
+pub fn day(date: &str) -> String {
+    let part = date.get(..10).unwrap_or(date);
+    chrono::NaiveDate::parse_from_str(part, "%Y-%m-%d")
+        .map_or_else(|_| part.to_string(), |d| d.format("%-d %b %Y").to_string())
+}
+
+/// A time in ms since 1970 as "24 Dec 2026, 13:20" on this PC's clock.
+pub fn clock(ms: u64) -> String {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+    chrono::DateTime::<chrono::Local>::from(t)
+        .format("%-d %b %Y, %H:%M")
+        .to_string()
+}
+
 /// 75 s as "1 min 15 s".
 pub fn took_words(seconds: &Value) -> String {
     let Some(s) = seconds.as_f64() else {
@@ -430,7 +464,7 @@ pub struct Row {
     pub finished: String,
     pub when: String,
     pub took: String,
-    /// ready, old or missing.
+    /// ready, kit, old or missing.
     pub state: String,
     pub why: String,
     pub pack: String,
@@ -438,6 +472,8 @@ pub struct Row {
     pub builder: String,
     pub peanuts: String,
     pub before: bool,
+    /// The version of its build kit, or "".
+    pub kit: String,
     pub size: String,
     pub game_size: String,
     /// The kept cover (covers/<app>.png), or "".
@@ -525,6 +561,7 @@ impl Library {
                     game: text(r, "game").into(),
                     builder: text(r, "builder").into(),
                     peanuts: text(r, "peanuts").into(),
+                    kit: kit(r).map(|k| k.version).unwrap_or_default(),
                     before: r
                         .extra
                         .get("before")
@@ -571,11 +608,11 @@ impl Library {
     }
 
     /// Out of date, missing, and sizes, for records as they are now (on a thread).
-    pub fn measured(records: &[Pack], repo: &Path, peanuts: &str) -> Refresh {
+    pub fn measured(records: &[Pack], packer: &Packer, peanuts: &str) -> Refresh {
         let measured: Vec<Pack> = records.iter().map(measure).collect();
         let states = measured
             .iter()
-            .map(|r| (r.id.clone(), judge(r, repo, peanuts)))
+            .map(|r| (r.id.clone(), judge(r, packer, peanuts)))
             .collect();
         Refresh { measured, states }
     }
@@ -601,8 +638,8 @@ impl Library {
     }
 
     /// When the tab opens and after the game tables change.
-    pub fn refresh(&mut self, repo: &Path, peanuts: &str) {
-        let got = Self::measured(&self.records, repo, peanuts);
+    pub fn refresh(&mut self, packer: &Packer, peanuts: &str) {
+        let got = Self::measured(&self.records, packer, peanuts);
         self.apply(got);
     }
 

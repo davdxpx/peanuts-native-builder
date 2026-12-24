@@ -194,6 +194,9 @@ struct State {
     /// peanuts_apk of this builder's release.json, once read.
     apk: Option<devices::setup::ApkEntry>,
     after_kits: Option<AfterKits>,
+    /// The build kits and the packer that are fetched, one after another.
+    downloads: crate::games::Jobs,
+    download_stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Tools › Storage.
@@ -256,8 +259,11 @@ pub fn release() -> (String, Option<kits::PackerKit>) {
 /// bundle, or a copy run from source).
 fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
     let (peanuts, kit) = release();
-    let root = kit
-        .and_then(|k| kits::Packer::default().path(&k))
+    let packers = kits::Packer::default();
+    // the packer the last build ran, which may be newer than the release's
+    let root = followed_app()
+        .and_then(|_| followed_packer())
+        .or_else(|| kit.and_then(|k| packers.path(&k)))
         .unwrap_or_else(base::app_root);
     let python = if cfg!(windows) {
         root.join("env").join("python.exe")
@@ -312,19 +318,49 @@ fn game_tables() -> build::game::Tables {
         return build::game::Tables::Index(None);
     };
     let packer_repo = followed_packer_repo();
+    let mut next = feed.next_kits(Some(&snap));
     let mut games = std::collections::BTreeMap::new();
     for entry in snap.entries {
         if entry.title_id.eq_ignore_ascii_case("fixes") {
             continue;
         }
         let builds = entry_builds(&feed, &entry.title_id, packer_repo.as_deref());
+        let kit = next
+            .remove(&entry.title_id)
+            .map(|(version, sha256)| build::game::Kit { version, sha256 });
+        let waits = match &kit {
+            Some(_) => String::new(),
+            None => entry
+                .min_app_version
+                .as_deref()
+                .map_or("a newer version".into(), |v| base::shown(v).to_string()),
+        };
         games.insert(
             entry.title_id.clone(),
             build::game::Indexed {
                 name: entry.name,
                 builds,
+                kit,
+                waits,
             },
         );
+    }
+    // a kit from a file, of a game the feed does not have
+    for (id, (version, sha256)) in next {
+        if id.eq_ignore_ascii_case("fixes") {
+            continue;
+        }
+        if let Some(k) = feed.installed(&id) {
+            games.insert(
+                id,
+                build::game::Indexed {
+                    name: k.name,
+                    builds: k.builds.into_iter().collect(),
+                    kit: Some(build::game::Kit { version, sha256 }),
+                    waits: String::new(),
+                },
+            );
+        }
     }
     build::game::Tables::Index(Some(Arc::new(games)))
 }
@@ -345,11 +381,13 @@ fn entry_builds(
 }
 
 fn followed_packer_repo() -> Option<PathBuf> {
+    followed_packer().map(|dir| dir.join("upstream"))
+}
+
+fn followed_packer() -> Option<PathBuf> {
     let f = base::read_json::<kits::Follow>(&kits::Packer::default().dir.join("followed.json"))
         .and_then(Result::ok)?;
-    kits::Packer::default()
-        .path(&f.kit)
-        .map(|dir| dir.join("upstream"))
+    kits::Packer::default().path(&f.kit)
 }
 
 fn active_app() -> String {
@@ -366,7 +404,10 @@ fn active_app() -> String {
 /// page too.
 fn tables_changed() {
     let tables = game_tables();
-    on_builder(|b| b.set_tables(tables));
+    on_builder(|b| {
+        b.set_tables(tables);
+        b.library.refresh(&b.packer, &b.peanuts); // which packs have a newer kit now
+    });
     load_profiles();
 }
 
@@ -514,6 +555,8 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             app_updates: Default::default(),
             apk: None,
             after_kits: None,
+            downloads: Default::default(),
+            download_stop: Default::default(),
         })
     });
     let Some(mut b) = self::backend() else { return };
@@ -528,7 +571,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     b.as_mut()
         .set_tools(obj(serde_json::json!({ "state": "", "rows": [] })));
     b.as_mut().set_profiles(obj(serde_json::json!({
-        "state": "", "message": "", "sha": "", "games": [], "missing": false, "getting": ""
+        "state": "", "message": "", "sha": "", "asOf": "", "games": [], "missing": false
     })));
     b.as_mut()
         .set_devices(obj(serde_json::json!({ "state": "", "list": [] })));
@@ -555,8 +598,10 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
     }
     show_hub();
     show_reports();
+    show_downloads();
     load_profiles();
     show_kits();
+    look_for_kits();
     with(|s| {
         // the device rows of the Tasks list, run by devices
         let output = if s.settings.output.is_empty() {
@@ -585,6 +630,8 @@ pub fn window_closed(_backend: Pin<&mut Backend>) {
             .stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
         s.library_copy_stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        s.download_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
         (s.devices.adb.clone(), s.devices.thread.take())
     });
@@ -873,13 +920,13 @@ fn pc_device(s: &State, serial: &str) -> Option<devices::tasks::PlanDevice> {
 
 /// The offers for a device, from the library judged on a thread; written with the next look.
 fn pc_offers(serial: String) {
-    let Some((device, library, watched, repo, peanuts)) = with(|s| {
+    let Some((device, library, watched, packer, peanuts)) = with(|s| {
         let device = pc_device(s, &serial)?;
         Some((
             device,
             s.builder.library.records.clone(),
             s.builder.watched.records(),
-            s.builder.packer.repo.clone(),
+            s.builder.packer.clone(),
             s.builder.peanuts.clone(),
         ))
     })
@@ -888,8 +935,8 @@ fn pc_offers(serial: String) {
     };
     let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
-        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
-        let offers = devices::pclink::offers(&records, &device.games, device.free, &repo);
+        let records = crate::tasks::judged(&library, &watched, &packer, &peanuts);
+        let offers = devices::pclink::offers(&records, &device.games, device.free, &packer.repo);
         let _ = qt.queue(move |_| {
             with(|s| s.pclink.set_offers(&serial, offers));
         });
@@ -899,13 +946,13 @@ fn pc_offers(serial: String) {
 /// A new request becomes tasks for the device, once. Its id goes into handled once its tasks run (or at once when the PC cannot bring
 /// it, with the bar saying why), so the app drops it.
 fn pc_take(serial: String, request: devices::pclink::Request) {
-    let Some((device, library, watched, repo, peanuts)) = with(|s| {
+    let Some((device, library, watched, packer, peanuts)) = with(|s| {
         let device = pc_device(s, &serial)?;
         Some((
             device,
             s.builder.library.records.clone(),
             s.builder.watched.records(),
-            s.builder.packer.repo.clone(),
+            s.builder.packer.clone(),
             s.builder.peanuts.clone(),
         ))
     })
@@ -923,7 +970,7 @@ fn pc_take(serial: String, request: devices::pclink::Request) {
         .and_then(|g| g.get("version").and_then(Value::as_u64));
     let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
-        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let records = crate::tasks::judged(&library, &watched, &packer, &peanuts);
         let plan = devices::pclink::request_plan(&device, &request, &records, version);
         let records: std::collections::HashMap<String, Map<String, Value>> = records
             .into_iter()
@@ -1149,7 +1196,7 @@ static SHEET_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 /// Step 4's plan: the template's games, or the library's to pick by hand, judged as a plan needs them.
 fn setup_plan() {
-    let Some((library, watched, repo, peanuts, token)) = with(|s| {
+    let Some((library, watched, packer, peanuts, token)) = with(|s| {
         if let Some(sh) = s.sheet.as_mut() {
             sh.busy = true;
             sh.top = "Looking at what fits".into();
@@ -1157,7 +1204,7 @@ fn setup_plan() {
         (
             s.builder.library.records.clone(),
             s.builder.watched.records(),
-            s.builder.packer.repo.clone(),
+            s.builder.packer.clone(),
             s.builder.peanuts.clone(),
             s.sheet_token,
         )
@@ -1167,7 +1214,7 @@ fn setup_plan() {
     show_setup();
     let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
-        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let records = crate::tasks::judged(&library, &watched, &packer, &peanuts);
         let _ = qt.queue(move |_| {
             with(|s| {
                 if s.sheet_token != token {
@@ -1301,8 +1348,8 @@ pub fn kits_question(packer: Option<u64>) -> String {
 #[derive(Clone, Debug, PartialEq)]
 enum AfterKits {
     Profiles,
-    /// A game's Get kit on the Games page.
-    Kit(String),
+    /// Kits, or the packer, to fetch from the Games page or Settings.
+    Downloads(Vec<crate::games::Job>),
     /// The Build page's build.
     Build,
     /// The Tasks list's Start.
@@ -1335,8 +1382,8 @@ fn ask_kits(title_ids: Vec<String>, then: AfterKits) {
 
 fn go_on(then: AfterKits) {
     match then {
-        AfterKits::Profiles => refresh_kits(),
-        AfterKits::Kit(title_id) => fetch_kit(title_id),
+        AfterKits::Profiles => refresh_kits(false),
+        AfterKits::Downloads(jobs) => start_downloads(jobs),
         AfterKits::Build => on_builder(|b| {
             b.build("");
         }),
@@ -1355,29 +1402,53 @@ fn waiting_games(b: &Builder) -> Vec<String> {
         .collect()
 }
 
-/// The Games page's words for a refresh of the kits (1.2's words for its profile update): its state, the notice, a toast.
-/// `Ok(true)`: newer packers need a newer builder.
+/// The Games page's words after it looked for new kits: its state, the notice, a toast. `Ok((updates, needed))`: how many kits on
+/// this PC have an update, and whether newer packers need a newer builder.
 pub fn profiles_result(
-    got: &Result<bool, kits::Error>,
-) -> (&'static str, &'static str, Option<&'static str>) {
+    got: &Result<(usize, bool), kits::Error>,
+) -> (&'static str, String, Option<String>) {
     match got {
-        Ok(false) => ("done", "", Some("The profiles are up to date")),
-        Ok(true) => (
+        Ok((_, true)) => (
             "release",
-            "The new profiles need a newer builder. Install the latest release.",
+            "The newest packer needs a newer builder. Install the latest release.".into(),
             None,
         ),
-        Err(kits::Error::NotAllowed) => ("", "", None),
+        Ok((0, _)) => ("done", String::new(), Some("Every kit is up to date".into())),
+        Ok((1, _)) => ("done", String::new(), Some("1 kit has an update".into())),
+        Ok((n, _)) => ("done", String::new(), Some(format!("{n} kits have an update"))),
+        Err(kits::Error::NotAllowed) => ("", String::new(), None),
+        Err(kits::Error::Refused(why)) => (
+            "failed",
+            format!("The new list of kits was refused: {why}. The builder keeps the one it has."),
+            None,
+        ),
+        Err(kits::Error::Io(e)) => (
+            "failed",
+            format!("The new list of kits could not be saved: {e}"),
+            None,
+        ),
         Err(_) => (
             "failed",
-            "The update did not finish. The profiles are unchanged. Check the internet connection, then try again.",
+            "GitHub did not answer. The kits on this PC still build. Check the internet connection, then try again."
+                .into(),
             None,
         ),
     }
 }
 
-/// Syncs the signed `peanuts-kits` `.pnk` feed, updates installed `.pnk` kits, and checks `packers.json` in a release.
-fn refresh_kits() {
+/// At the start: a look for new kits when the last one is a while ago and kit downloads are allowed. It says nothing when it fails.
+fn look_for_kits() {
+    const EVERY: u64 = 6 * 60 * 60 * 1000;
+    let last = kits::PnkFeed::new(&active_app()).fetched_ms();
+    let old = kits::now_ms().saturating_sub(last) > EVERY;
+    if old && release().1.is_some() && kits::allowed(&base::settings_file()) == Some(true) {
+        refresh_kits(true);
+    }
+}
+
+/// Fetches the signed list of kits (`peanuts-kits`), and in a release the list of packers. No kit is fetched: the Games page says
+/// which have an update.
+fn refresh_kits(quiet: bool) {
     let Some(mut b) = backend() else { return };
     let mut profiles = from_qmap(&b.profiles().clone());
     profiles.insert("state".into(), Value::String("updating".into()));
@@ -1401,48 +1472,37 @@ fn refresh_kits() {
             }
             None => (source_app, false, String::new()),
         };
-        let feed = kits::PnkFeed::new(&app);
-        let (trust_note, got) = match feed.sync() {
+        let (trust_note, got) = match kits::PnkFeed::new(&app).sync() {
             Ok(snap) => {
-                let note = snap.trust_note;
-                let res = feed
-                    .update_installed(&mut |_, _| true)
-                    .map(|_| update_needed);
-                (note, res)
+                let updates = snap.entries.iter().filter(|e| e.has_update).count();
+                (snap.trust_note, Ok((updates, update_needed)))
             }
             Err(e) => (None, Err(e)),
         };
         let _ = qt.queue(move |_| {
-            let (state, message, said) = profiles_result(&got);
+            let (mut state, mut message, said) = profiles_result(&got);
+            if quiet && got.is_err() {
+                (state, message) = ("", String::new());
+            }
+            let mut lines = Vec::new();
             if !refused.is_empty() {
-                with(|s| {
-                    s.builder
-                        .log
-                        .add(&format!("[WARN] {}", refused_words(&refused)), "")
-                });
+                lines.push(format!("[WARN] {}", refused_words(&refused)));
             }
             if let Some(note) = trust_note {
-                with(|s| {
-                    s.builder
-                        .log
-                        .add(&format!("[WARN] Kit trust refresh: {note}"), "")
-                });
+                lines.push(format!("[WARN] Kit trust refresh: {note}"));
             }
             if let Err(e) = &got {
-                with(|s| {
-                    s.builder
-                        .log
-                        .add(&format!("[ERROR] The kits could not be refreshed: {e}"), "")
-                });
+                lines.push(format!("[ERROR] The kits could not be refreshed: {e}"));
             }
+            with(|s| lines.iter().for_each(|l| s.builder.log.add(l, "")));
             if let Some(mut b) = backend() {
                 let mut profiles = from_qmap(&b.profiles().clone());
                 profiles.insert("state".into(), Value::String(state.into()));
-                profiles.insert("message".into(), Value::String(message.into()));
+                profiles.insert("message".into(), Value::String(message));
                 b.as_mut().set_profiles(qmap(&profiles));
             }
-            if let Some(words) = said {
-                toast(words);
+            if let Some(words) = said.filter(|_| !quiet) {
+                toast(&words);
             }
             tables_changed();
             show_kits();
@@ -1450,52 +1510,137 @@ fn refresh_kits() {
     });
 }
 
-/// A game's build kit fetched for the Games page (kit downloads allowed), on a thread; one at a time.
-fn fetch_kit(title_id: String) {
-    let Some(mut b) = backend() else { return };
-    let mut profiles = from_qmap(&b.profiles().clone());
-    if profiles
-        .get("getting")
-        .and_then(Value::as_str)
-        .is_some_and(|g| !g.is_empty())
-    {
+// ---- Downloads: build kits and the packer, one after another ----
+
+/// Shows what is fetched (`kits.work`).
+fn show_downloads() {
+    let work = with(|s| s.downloads.show()).unwrap_or_default();
+    if let Some(k) = object!(kit_list) {
+        k.set_work(qmap(&work));
+    }
+}
+
+/// Fetches these, after the kit-download question when kit downloads are not allowed.
+fn want_downloads(jobs: Vec<crate::games::Job>) {
+    if jobs.is_empty() {
         return;
     }
-    profiles.insert("getting".into(), Value::String(title_id.clone()));
-    b.as_mut().set_profiles(qmap(&profiles));
+    if kits::allowed(&base::settings_file()) == Some(true) {
+        return start_downloads(jobs);
+    }
+    let packer = jobs
+        .iter()
+        .find(|j| j.want == crate::games::Want::Packer)
+        .map(|j| j.size);
+    let sizes: Vec<u64> = jobs
+        .iter()
+        .filter(|j| j.want != crate::games::Want::Packer)
+        .map(|j| j.size)
+        .collect();
+    let words = crate::prepare::question(packer, sizes.iter().sum(), sizes.len());
+    with(|s| s.after_kits = Some(AfterKits::Downloads(jobs)));
+    if let Some(b) = backend() {
+        b.set_kits_question(qs(&words));
+    }
+}
+
+fn start_downloads(jobs: Vec<crate::games::Job>) {
+    with(|s| jobs.into_iter().for_each(|j| s.downloads.add(j)));
+    next_download();
+}
+
+fn next_download() {
+    use crate::games::Want;
+    use std::sync::atomic::Ordering;
+    let next = with(|s| {
+        let job = s.downloads.next()?;
+        s.download_stop.store(false, Ordering::SeqCst);
+        Some((job, s.download_stop.clone()))
+    })
+    .flatten();
+    show_downloads();
+    let (Some((job, stop)), Some(qt)) = (next, qt()) else {
+        return;
+    };
     let app = active_app();
-    let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
-        let got = kits::PnkFeed::new(&app).get(&title_id, &mut |_, _| true);
+        let shown = std::cell::Cell::new(None::<std::time::Instant>);
+        let (qt2, halt) = (qt.clone(), stop.clone());
+        // a few times a second is enough for the bar
+        let progress = move |unpacking: bool, done: u64, total: u64| {
+            if done >= total || shown.get().is_none_or(|t| t.elapsed().as_millis() >= 80) {
+                shown.set(Some(std::time::Instant::now()));
+                let _ = qt2.queue(move |_| {
+                    with(|s| s.downloads.progress(unpacking, done, total));
+                    show_downloads();
+                });
+            }
+            !halt.load(Ordering::SeqCst)
+        };
+        let feed = kits::PnkFeed::new(&app);
+        let mut bytes = |done, total| progress(false, done, total);
+        let got = match &job.want {
+            Want::Newest => feed.update(&job.app, &mut bytes).map(|_| ()),
+            Want::Version(sha) => feed.switch_to(&job.app, sha, &mut bytes).map(|_| ()),
+            Want::Later(sha) => feed.get_for_later(&job.app, sha, &mut bytes),
+            Want::Packer => fetch_packer(&progress),
+        };
+        let stopped = stop.load(Ordering::SeqCst);
         let _ = qt.queue(move |_| {
-            if let Some(mut b) = backend() {
-                let mut profiles = from_qmap(&b.profiles().clone());
-                profiles.insert("getting".into(), Value::String(String::new()));
-                b.as_mut().set_profiles(qmap(&profiles));
+            let why = got.as_ref().err().filter(|_| !stopped);
+            if let Some(e) = why {
+                with(|s| {
+                    s.builder
+                        .log
+                        .add(&format!("[ERROR] {} was not fetched: {e}", job.name), "")
+                });
             }
-            match got {
-                Ok(_) => toast("Kit fetched"),
-                Err(kits::Error::Refused(why)) => {
-                    with(|s| {
-                        s.builder
-                            .log
-                            .add(&format!("[ERROR] The kit of {title_id} was refused: {why}"), "")
-                    });
-                    toast(&why);
-                }
-                Err(e) => {
-                    with(|s| {
-                        s.builder
-                            .log
-                            .add(&format!("[ERROR] The kit of {title_id} could not be fetched: {e}"), "")
-                    });
-                    toast("The kit could not be fetched. Check the internet connection, then try again");
-                }
+            let why = why.map(crate::games::why);
+            let last = with(|s| {
+                s.downloads.ended(why);
+                s.downloads.is_empty()
+            })
+            .unwrap_or(true);
+            if got.is_ok() {
+                toast(&crate::games::done_words(&job));
             }
-            tables_changed();
-            show_kits();
+            if last {
+                tables_changed();
+                show_kits();
+            } else {
+                load_profiles(); // the row says it at once, the rest follows with the last one
+            }
+            next_download();
         });
     });
+}
+
+/// The packers before the one the last build ran (over 100 MB each), while nothing builds.
+fn remove_old_packers() {
+    std::thread::spawn(|| {
+        let packers = kits::Packer::default();
+        let last = base::read_json::<kits::Follow>(&packers.dir.join("followed.json"))
+            .and_then(Result::ok)
+            .map(|f| f.kit)
+            .filter(|k| base::version_key(&k.peanuts) >= base::version_key(&release().0));
+        if let Some(kit) = last.filter(|k| packers.path(k).is_some()) {
+            packers.remove_old(&kit);
+        }
+    });
+}
+
+/// The packer the builder follows now, before a build needs it.
+fn fetch_packer(progress: &dyn Fn(bool, u64, u64) -> bool) -> Result<(), kits::Error> {
+    let source = kit_source();
+    let Some(follow) = source.packer_kit() else {
+        return Ok(());
+    };
+    source
+        .packers
+        .ensure(&follow.kit, &follow.url, &mut |stage, done, total| {
+            progress(matches!(stage, kits::Stage::Unpack), done, total)
+        })
+        .map(|_| ())
 }
 
 // ---- Settings › Kits ----
@@ -1511,6 +1656,8 @@ pub struct KitListRust {
     pub(crate) trust_status: QString,
     pub(crate) list: QList_QVariant,
     pub(crate) size: QString,
+    pub(crate) work: QMap_QString_QVariant,
+    pub(crate) packer_missing: bool,
 }
 
 /// What Settings › Kits and the log say when the list of newer packers was refused.
@@ -1521,6 +1668,8 @@ pub fn refused_words(why: &str) -> String {
 /// What Settings › Kits shows, worked out from what kits keeps on this PC.
 pub struct KitView {
     pub packer: String,
+    /// The packer is not on this PC yet.
+    pub packer_missing: bool,
     pub update_needed: bool,
     /// Why the list of newer packers was refused (docs/specs/signing.md); empty when it was not.
     pub refused: String,
@@ -1584,6 +1733,9 @@ fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
             active_app(),
         ),
     };
+    let packer_missing = follow
+        .as_ref()
+        .is_some_and(|f| source.packers.path(&f.kit).is_none());
     let refused = follow
         .map(|f| f.refused)
         .filter(|r| !r.is_empty())
@@ -1659,6 +1811,7 @@ fn kit_view(names: std::collections::HashMap<String, String>) -> KitView {
         .collect();
     KitView {
         packer,
+        packer_missing,
         update_needed,
         refused,
         feed_status,
@@ -1712,6 +1865,7 @@ fn show_kits() {
         let _ = qt.queue(move |_| {
             if let Some(mut k) = object!(kit_list) {
                 k.as_mut().set_packer(qs(&view.packer));
+                k.as_mut().set_packer_missing(view.packer_missing);
                 k.as_mut().set_update_needed(view.update_needed);
                 k.as_mut().set_refused(qs(&view.refused));
                 k.as_mut().set_feed_status(qs(&view.feed_status));
@@ -1754,15 +1908,94 @@ impl KitList {
         if files.is_empty() {
             return;
         }
-        let app = active_app();
-        let feed = kits::PnkFeed::new(&app);
-        let taken = files
-            .iter()
-            .filter(|f| feed.import(std::path::Path::new(f)).is_ok())
-            .count();
-        toast(&import_words(taken, files.len()));
+        let feed = kits::PnkFeed::new(&active_app());
+        let mut why = Vec::new();
+        for f in &files {
+            if let Err(e) = feed.import(std::path::Path::new(f)) {
+                let name = std::path::Path::new(f)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                with(|s| {
+                    s.builder
+                        .log
+                        .add(&format!("[ERROR] {name} was not imported: {e}"), "")
+                });
+                why.push(format!("{name}: {}", crate::games::why(&e)));
+            }
+        }
+        toast(&import_words(files.len() - why.len(), files.len(), &why));
         tables_changed();
         show_kits();
+    }
+    /// Games › Get kit, Update kit.
+    pub fn get(self: Pin<&mut Self>, title_id: QString) {
+        want_kits(vec![(title_id.to_string(), crate::games::Want::Newest)]);
+    }
+    /// Games › Update all.
+    pub fn update_all(self: Pin<&mut Self>) {
+        let ids = kits::PnkFeed::new(&active_app())
+            .cached_snapshot()
+            .map(|s| s.entries)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.has_update && !e.title_id.eq_ignore_ascii_case("fixes"))
+            .map(|e| (e.title_id, crate::games::Want::Newest))
+            .collect();
+        want_kits(ids);
+    }
+    /// A version in a game's details: builds use it from now on, or (`later`) it waits for its packer.
+    pub fn use_version(self: Pin<&mut Self>, title_id: QString, sha: QString, later: bool) {
+        let sha = sha.to_string();
+        let want = if later {
+            crate::games::Want::Later(sha)
+        } else {
+            crate::games::Want::Version(sha)
+        };
+        want_kits(vec![(title_id.to_string(), want)]);
+    }
+    /// Settings › Kits › Packer › Get it now.
+    pub fn packer_now(self: Pin<&mut Self>) {
+        // which one may be asked of GitHub first
+        let Some(qt) = qt() else { return };
+        std::thread::spawn(move || {
+            let kit = kit_source().packer_kit().map(|f| f.kit);
+            let _ = qt.queue(move |_| {
+                if let Some(kit) = kit {
+                    want_downloads(vec![crate::games::Job {
+                        app: "packer".into(),
+                        name: "packer".into(),
+                        size: kit.size,
+                        want: crate::games::Want::Packer,
+                    }]);
+                }
+            });
+        });
+    }
+    /// Stops one download, or all ("").
+    pub fn stop(self: Pin<&mut Self>, title_id: QString) {
+        let app = title_id.to_string();
+        with(|s| {
+            let runs = if app.is_empty() {
+                s.downloads.clear()
+            } else {
+                s.downloads.drop(&app)
+            };
+            if runs {
+                s.download_stop
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        show_downloads();
+    }
+    /// What was not fetched, again; or put away.
+    pub fn retry(self: Pin<&mut Self>, again: bool) {
+        let jobs = with(|s| std::mem::take(&mut s.downloads.failed)).unwrap_or_default();
+        show_downloads();
+        if again {
+            want_downloads(jobs.into_iter().map(|(j, _)| j).collect());
+        }
     }
 }
 
@@ -1787,117 +2020,196 @@ fn missing_packer(kit_size: Option<u64>) -> Value {
     serde_json::json!({ "name": "Packer", "ok": false, "later": true, "detail": detail })
 }
 
-/// Import kits' toast.
-pub fn import_words(taken: usize, picked: usize) -> String {
-    match (taken, picked) {
-        (n, m) if n == m && n == 1 => "Kit imported".into(),
-        (n, m) if n == m => format!("{n} kits imported"),
-        (0, _) => "No picked file is a valid signed .pnk kit.".into(),
-        (n, m) => format!("{n} of {m} kits imported. The others are not valid signed .pnk kits."),
+/// Import kits' toast; `why` has a line for each file that was refused.
+pub fn import_words(taken: usize, picked: usize, why: &[String]) -> String {
+    match (taken, picked, why) {
+        (_, _, [one]) if taken == 0 => one.clone(),
+        (1, 1, _) => "Kit imported. Builds use it from now on".into(),
+        (n, m, _) if n == m => format!("{n} kits imported. Builds use them from now on"),
+        (0, _, _) => "None of these files is a kit the builder can use. The log says why".into(),
+        (n, m, _) => format!("{n} of {m} kits imported. The log says why the others were not"),
     }
 }
 
 // ---- Games ----
 
-/// The Games page's rows from a verified `peanuts-kits` `.pnk` feed snapshot.
-pub fn feed_game_rows(
-    entries: &[kits::FeedEntry],
-    versions_for: impl Fn(&str) -> String,
-) -> Vec<Value> {
-    let mut rows: Vec<(String, Value)> = entries
-        .iter()
-        .filter(|e| !e.title_id.eq_ignore_ascii_case("fixes"))
-        .map(|e| {
-            let versions = {
-                let v = versions_for(&e.title_id);
-                if v.is_empty() {
-                    format!("Kit {}", e.kit_version)
-                } else {
-                    v
-                }
+/// Fetches build kits of the feed, by title ID.
+fn want_kits(wants: Vec<(String, crate::games::Want)>) {
+    use crate::games::{Job, Want};
+    let feed = kits::PnkFeed::new(&active_app());
+    let entries = feed
+        .cached_snapshot()
+        .map(|s| s.entries)
+        .unwrap_or_default();
+    let mut here = Vec::new(); // versions kept on this PC: nothing to ask, nothing to download
+    let jobs = wants
+        .into_iter()
+        .filter_map(|(id, want)| {
+            let id = id.to_uppercase();
+            let e = entries.iter().find(|e| e.title_id == id);
+            let kept = feed.kept(&id);
+            let sha = match &want {
+                Want::Version(s) | Want::Later(s) => s.clone(),
+                _ => e.map(|e| e.sha256.clone()).unwrap_or_default(),
             };
-            let badge = if !e.compatible {
-                e.min_app_version
-                    .as_deref()
-                    .map(|v| format!("Needs {v}"))
-                    .unwrap_or_else(|| "Needs newer app".into())
-            } else if e.has_update {
-                e.impact.badge_label().to_string()
+            let size = e
+                .and_then(|e| {
+                    e.versions
+                        .iter()
+                        .find(|v| v.sha256.eq_ignore_ascii_case(&sha))
+                        .map(|v| v.size.unwrap_or(0))
+                        .or(Some(e.size))
+                })
+                .unwrap_or(0);
+            let name = e
+                .map(|e| e.name.clone())
+                .or_else(|| feed.installed(&id).map(|k| k.name))
+                .unwrap_or_else(|| id.clone());
+            let job = Job {
+                app: id,
+                name,
+                size,
+                want,
+            };
+            if kept.iter().any(|k| k.sha256.eq_ignore_ascii_case(&sha)) {
+                here.push(job);
+                None
             } else {
-                String::new()
-            };
-            (
-                e.name.to_lowercase(),
-                serde_json::json!({
-                    "app": e.title_id,
-                    "name": e.name,
-                    "versions": versions,
-                    "kitVersion": e.kit_version,
-                    "kit": crate::prepare::size_words(e.size),
-                    "here": e.installed && !e.has_update,
-                    "installed": e.installed,
-                    "hasUpdate": e.has_update,
-                    "compatible": e.compatible,
-                    "badge": badge,
-                    "installedVersion": e.installed_version.clone().unwrap_or_default(),
-                }),
-            )
+                Some(job)
+            }
         })
         .collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    rows.into_iter().map(|(_, v)| v).collect()
+    if !here.is_empty() {
+        start_downloads(here);
+    }
+    want_downloads(jobs);
 }
 
-/// Fallback Games page rows from local packer tables when no `.pnk` feed snapshot is cached yet.
+/// Rows from the packer's own game folders, for a copy run from source without a feed.
 pub fn game_rows(games: &[build::game::ProfileGame]) -> Vec<Value> {
     games
         .iter()
         .map(|g| {
             serde_json::json!({
-                "app": g.app,
-                "name": g.name,
-                "versions": g.versions,
-                "kitVersion": "",
-                "kit": "",
-                "here": false,
-                "installed": false,
-                "hasUpdate": false,
-                "compatible": true,
-                "badge": "",
-                "installedVersion": "",
+                "app": g.app, "name": g.name, "versions": g.versions, "size": "", "bytes": 0, "state": "", "needs": "", "chip": "", "note": "",
+                "advice": "", "here": false, "update": false, "mine": false, "pack": "", "again": false, "cover": "", "kits": [], "news": [],
             })
         })
         .collect()
 }
 
-/// The Games page list, read on a thread: prefers the verified `peanuts-kits` `.pnk` feed snapshot,
-/// falls back to the local packer's game folders in source builds, or sets `missing` in a release without a feed.
+/// {title ID: why} of the games that only build on the device, asked of the packer once per packer folder.
+fn device_only(packer: &Packer, ids: &[&str]) -> std::collections::HashMap<String, String> {
+    type Known = Option<(PathBuf, std::collections::HashMap<String, String>)>;
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(None);
+    if !packer.script().is_file() {
+        return Default::default();
+    }
+    let mut known = KNOWN.lock().expect("device_only");
+    match &*known {
+        Some((repo, got)) if *repo == packer.repo => got.clone(),
+        _ => {
+            let got = packer.phone_only(ids);
+            *known = Some((packer.repo.clone(), got.clone()));
+            got
+        }
+    }
+}
+
+/// What the Games page knows beside the feed, but the kits themselves (which are read on a thread).
+fn game_facts(s: &State) -> crate::games::Facts {
+    let mut facts = crate::games::Facts::default();
+    for r in &s.builder.library.records {
+        let kit = build::library::kit(r).unwrap_or_default();
+        // newest first
+        facts
+            .packs
+            .entry(build::library::text(r, "app").to_uppercase())
+            .or_insert((r.id.clone(), kit.version, kit.sha256));
+    }
+    facts.on_devices = s
+        .devices
+        .hub
+        .records
+        .values()
+        .filter_map(|r| r.pointer("/inventory/games")?.as_array())
+        .flatten()
+        .filter_map(|g| g.get("title_id")?.as_str())
+        .map(str::to_uppercase)
+        .collect();
+    facts.covers = std::fs::read_dir(s.builder.library.covers())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".png")?.to_string()))
+        .collect();
+    facts
+}
+
+/// The Games page's list, read on a thread: the verified kit feed, else the packer's own game folders in a copy run from source, or
+/// `missing` in a release without a feed.
 fn load_profiles() {
-    let (Some(packer), Some(qt)) = (with(|s| s.builder.packer.clone()), qt()) else {
+    let (Some((packer, mut facts)), Some(qt)) =
+        (with(|s| (s.builder.packer.clone(), game_facts(s))), qt())
+    else {
         return;
     };
     let is_release = release().1.is_some();
     let app = active_app();
     std::thread::spawn(move || {
         let feed = kits::PnkFeed::new(&app);
-        let (sha, rows, missing) = if let Some(snap) = feed.cached_snapshot() {
-            let repo = packer.repo.clone();
-            let rows = feed_game_rows(&snap.entries, |id| {
-                let builds = entry_builds(&feed, id, Some(&repo));
-                builds.values().cloned().collect::<Vec<_>>().join(", ")
-            });
-            let sha = format!("peanuts-kits ({})", feed_date(&snap.generated_at));
-            (sha, rows, false)
+        let (sha, as_of, rows, missing) = if let Some(snap) = feed.cached_snapshot() {
+            facts.installed = feed
+                .list_installed()
+                .into_iter()
+                .map(|k| (k.title_id.clone(), k))
+                .collect();
+            let ids: Vec<&str> = snap
+                .entries
+                .iter()
+                .map(|e| e.title_id.as_str())
+                .chain(facts.installed.keys().map(String::as_str))
+                .collect();
+            for id in &ids {
+                let builds = entry_builds(&feed, id, Some(&packer.repo));
+                let words = builds.values().cloned().collect::<Vec<_>>().join(", ");
+                facts.builds.insert(id.to_string(), words);
+                if feed.held(id) {
+                    facts.held.insert(id.to_string());
+                }
+                let kept = feed.kept(id);
+                if !kept.is_empty() {
+                    facts.kept.insert(id.to_string(), kept);
+                }
+            }
+            facts.device_only = device_only(&packer, &ids);
+            let as_of = format!(
+                "Kits of {}, signed by peanuts-kits. Last looked {}",
+                build::library::day(&snap.generated_at),
+                build::library::clock(snap.fetched_at_ms)
+            );
+            (
+                format!("peanuts-kits ({})", feed_date(&snap.generated_at)),
+                as_of,
+                crate::games::rows(&snap.entries, &facts),
+                false,
+            )
         } else if is_release {
-            (String::new(), Vec::new(), true)
+            (String::new(), String::new(), Vec::new(), true)
         } else {
-            let games = packer.list_games();
-            (packer.profile_sha(), game_rows(&games), false)
+            let sha = packer.profile_sha();
+            let as_of = if sha.is_empty() {
+                String::new()
+            } else {
+                format!("Profiles as of {sha}")
+            };
+            (sha, as_of, game_rows(&packer.list_games()), false)
         };
         let _ = qt.queue(move |_| {
             if let Some(mut b) = backend() {
                 let mut profiles = from_qmap(&b.profiles().clone());
                 profiles.insert("sha".into(), Value::String(sha));
+                profiles.insert("asOf".into(), Value::String(as_of));
                 profiles.insert("games".into(), Value::Array(rows));
                 profiles.insert("missing".into(), Value::Bool(missing));
                 b.as_mut().set_profiles(qmap(&profiles));
@@ -2069,12 +2381,12 @@ fn make_plan(serials: Vec<String>, auto: bool) {
         "Bring all devices up to date".into()
     };
     let sheet = serde_json::json!({ "busy": true, "auto": auto, "title": title, "lines": [], "notes": [], "top": "Looking at what is needed" });
-    let Some((library, watched, repo, peanuts)) = with(|s| {
+    let Some((library, watched, packer, peanuts)) = with(|s| {
         s.plan.sheet = sheet.as_object().cloned().unwrap_or_default();
         (
             s.builder.library.records.clone(),
             s.builder.watched.records(),
-            s.builder.packer.repo.clone(),
+            s.builder.packer.clone(),
             s.builder.peanuts.clone(),
         )
     }) else {
@@ -2083,7 +2395,7 @@ fn make_plan(serials: Vec<String>, auto: bool) {
     show_plan();
     let Some(qt) = qt() else { return };
     std::thread::spawn(move || {
-        let records = crate::tasks::judged(&library, &watched, &repo, &peanuts);
+        let records = crate::tasks::judged(&library, &watched, &packer, &peanuts);
         let plan = devices::tasks::plan(&found, &records);
         let _ = qt.queue(move |_| {
             let start = with(|s| {
@@ -2143,8 +2455,14 @@ fn run_plan(
     plan: &devices::tasks::Plan,
     records: &std::collections::HashMap<String, Map<String, Value>>,
 ) -> Vec<String> {
+    let made =
+        with(|s| crate::tasks::plan_entries(plan, records, &s.builder.options)).unwrap_or_default();
+    run_entries(made)
+}
+
+/// Puts these on the list and starts it when it is idle.
+fn run_entries(made: Vec<build::queue::Entry>) -> Vec<String> {
     let ids = with(|s| {
-        let made = crate::tasks::plan_entries(plan, records, &s.builder.options);
         if made.is_empty() {
             return Vec::new();
         }
@@ -2303,12 +2621,21 @@ pub fn show_pages() {
     pc_link_moved();
     setup_tasks_changed();
     let now = got.state == "building" || got.running;
+    let overall = got
+        .progress
+        .get("overall")
+        .and_then(Value::as_f64)
+        .filter(|_| got.state == "building");
+    qobject::show_run(now, overall.unwrap_or(-1.0));
     let flipped =
         with(|s| s.busy.swap(now, std::sync::atomic::Ordering::SeqCst) != now).unwrap_or(false);
     if flipped {
         with_updates(|u| u.builds_changed());
         // a build may have fetched the packer or a kit
         show_kits();
+        if !now {
+            remove_old_packers();
+        }
         // and made a pack a device can be offered
         let linked: Vec<String> =
             with(|s| s.pclink.links.keys().cloned().collect()).unwrap_or_default();
@@ -2426,7 +2753,13 @@ fn after_hub() {
                 transport,
                 package,
             } => {
-                let look = with(|s| s.devices.watch.look(&serial, &transport, &package)).flatten();
+                let look = with(|s| {
+                    if s.devices.hub.on_connect == devices::devices::BRING {
+                        s.plan.auto.insert(serial.clone()); // its plan starts once it is read
+                    }
+                    s.devices.watch.look(&serial, &transport, &package)
+                })
+                .flatten();
                 if let Some(look) = look {
                     read_device(look);
                 }
@@ -2590,7 +2923,9 @@ fn fetch_logs(serial: String, transport: String, package: String) {
         return;
     };
     std::thread::spawn(move || {
-        let _ = devices::reports::fetch(&adb, &base::data_dir(), &serial, &transport, &package);
+        let data = base::data_dir();
+        let _ = devices::reports::fetch(&adb, &data, &serial, &transport, &package);
+        let _ = devices::sessions::fetch(&adb, &data, &serial, &transport, &package);
         let _ = qt.queue(move |_| {
             with(|s| s.reports.fetching.remove(&serial));
             show_reports();
@@ -2622,8 +2957,32 @@ fn show_reports() {
             )
         })
         .collect();
+    let sessions: Map<String, Value> = serials
+        .iter()
+        .map(|serial| {
+            let mut list = devices::sessions::list(&data, serial);
+            for one in &mut list {
+                let app = one["titleId"].as_str().unwrap_or_default().to_string();
+                let cover = with(|s| s.builder.library.covers().join(format!("{app}.png")))
+                    .filter(|f| f.is_file());
+                one.insert(
+                    "cover".into(),
+                    Value::String(
+                        cover.map_or(String::new(), |_| format!("image://shelf/{app}/0")),
+                    ),
+                );
+            }
+            (
+                serial.clone(),
+                Value::Array(list.into_iter().map(Value::Object).collect()),
+            )
+        })
+        .collect();
     if let Some(mut r) = object!(reports) {
         r.as_mut().set_stops(qmap(&stops));
+        if from_qmap(r.sessions()) != sessions {
+            r.as_mut().set_sessions(qmap(&sessions));
+        }
         r.as_mut().set_report(qmap(&report));
         let state =
             serde_json::json!({ "serial": live, "paused": paused, "following": !live.is_empty() });
@@ -2798,6 +3157,24 @@ pub fn cover_file(key: &QString) -> QString {
     qs(&file)
 }
 
+/// What the session card of `<serial>/<session>` says; empty for one that is gone.
+pub fn session_facts(key: &QString) -> QMap_QString_QVariant {
+    let key = key.to_string();
+    let Some((serial, id)) = key.rsplit_once('/') else {
+        return QMap_QString_QVariant::default();
+    };
+    let Some(mut facts) = devices::sessions::list(&base::data_dir(), serial)
+        .into_iter()
+        .find(|s| s["id"] == id)
+    else {
+        return QMap_QString_QVariant::default();
+    };
+    let app = facts["titleId"].as_str().unwrap_or_default().to_string();
+    let cover = cover_file(&qs(&format!("shelf:{app}"))).to_string();
+    facts.insert("coverFile".into(), Value::String(cover));
+    qmap(&facts)
+}
+
 pub fn picture_pages() -> QStringList {
     let mut pages = QStringList::default();
     for page in ["build", "library", "devices", "games", "tools", "settings"] {
@@ -2939,6 +3316,7 @@ impl qobject::Backend {
                 "keys" => s.builder.set_keys(&keys_file(&s.settings.keys)),
                 "output" => s.builder.set_output(&s.settings.output),
                 "jobs" => s.builder.jobs = s.settings.jobs.clone(),
+                "onConnect" => s.devices.hub.on_connect = s.settings.on_connect.clone(),
                 _ => {}
             }
         });
@@ -3070,25 +3448,7 @@ impl qobject::Backend {
             self.as_mut().set_kits_question(qs(&kits_question(packer)));
             return;
         }
-        refresh_kits();
-    }
-    /// Games › Get kit: the game's `.pnk` build kit, after the kit-download question when kit downloads are not allowed.
-    pub fn get_kit(mut self: Pin<&mut Self>, title_id: QString) {
-        let id = title_id.to_string();
-        if kits::allowed(&base::settings_file()) != Some(true) {
-            let app = active_app();
-            let upper = id.to_uppercase();
-            let size = kits::PnkFeed::new(&app)
-                .cached_snapshot()
-                .and_then(|s| s.entries.into_iter().find(|e| e.title_id == upper))
-                .map(|e| e.size)
-                .unwrap_or(0);
-            with(|s| s.after_kits = Some(AfterKits::Kit(id)));
-            self.as_mut()
-                .set_kits_question(qs(&crate::prepare::question(None, size, 1)));
-            return;
-        }
-        fetch_kit(id);
+        refresh_kits(false);
     }
     pub fn answer_kits(mut self: Pin<&mut Self>, allow: bool) {
         self.as_mut().set_kits_question(QString::default());
@@ -3407,8 +3767,7 @@ impl Library {
     pub fn refresh(self: Pin<&mut Self>) {
         // sizes and states: a walk of the pack folders, as 1.2's thread did; it is short and runs when the tab opens
         on_builder(|b| {
-            let (repo, peanuts) = (b.packer.repo.clone(), b.peanuts.clone());
-            b.library.refresh(&repo, &peanuts);
+            b.library.refresh(&b.packer, &b.peanuts);
         });
     }
     /// Copy to the phone: the pack and its game file to the phone picked (or the one connected), on a thread.
@@ -3555,6 +3914,42 @@ impl Library {
             Some(Err(gone)) => qlist(&gone.into_iter().map(Value::String).collect::<Vec<_>>()),
             None => QList_QVariant::default(),
         }
+    }
+    /// Builds these packs again, one after another in the Tasks list.
+    pub fn build_all(self: Pin<&mut Self>, ids: QList_QVariant) {
+        let ids: Vec<String> = ids
+            .iter()
+            .filter_map(|v| v.value::<QString>().map(|s| s.to_string()))
+            .collect();
+        let (made, gone) = with(|s| {
+            let (ok, gone): (Vec<base::Pack>, Vec<base::Pack>) = ids
+                .iter()
+                .filter_map(|id| s.builder.library.record(id).cloned())
+                .partition(|r| {
+                    !build::library::inputs(r).is_empty()
+                        && build::library::gone_inputs(r).is_empty()
+                });
+            // a collection's packs come from one build
+            let mut seen = std::collections::HashSet::new();
+            let ok: Vec<base::Pack> = ok
+                .into_iter()
+                .filter(|r| seen.insert(build::library::inputs(r)))
+                .collect();
+            (crate::tasks::rebuild_entries(&ok, &s.builder.options), gone)
+        })
+        .unwrap_or_default();
+        if !gone.is_empty() {
+            let names: Vec<&str> = gone
+                .iter()
+                .map(|r| build::library::text(r, "name"))
+                .collect();
+            toast(&format!(
+                "Not on the list, the game files are gone: {}",
+                names.join(", ")
+            ));
+        }
+        run_entries(made);
+        show_pages();
     }
     pub fn remove(self: Pin<&mut Self>, id: QString, delete_pack: bool) {
         let got = with(|s| s.builder.library.remove(&id.to_string(), delete_pack));
@@ -4207,6 +4602,7 @@ fn start_put(serial: String, title_id: String, ident: String) {
 pub struct ReportsRust {
     pub(crate) stops: QMap_QString_QVariant,
     pub(crate) report: QMap_QString_QVariant,
+    pub(crate) sessions: QMap_QString_QVariant,
     pub(crate) live: *mut QObject,
     pub(crate) live_state: QMap_QString_QVariant,
     pub(crate) watching: QString,
@@ -4236,7 +4632,7 @@ impl Reports {
             Some((
                 devices::reports::DeviceInfo::of(&record),
                 pc,
-                s.builder.packer.repo.clone(),
+                s.builder.packer.clone(),
             ))
         })
         .flatten() else {
@@ -4252,7 +4648,7 @@ impl Reports {
                 .and_then(Value::as_u64);
             let label = version
                 .and_then(|v| {
-                    devices::inventory::profile_builds(&repo, &tid)
+                    devices::inventory::profile_builds(&repo.repo, &tid)
                         .get(&v)
                         .cloned()
                 })
@@ -4316,6 +4712,19 @@ impl Reports {
         {
             qobject::open_url(&qs(&folder));
         }
+    }
+    /// The session card of `<serial>/<session>`: saved as a picture, or on the clipboard for no file.
+    pub fn put_card(self: Pin<&mut Self>, key: QString, device: bool, url: QVariant) {
+        let mut file = local_path(&url);
+        if !file.is_empty() && !file.to_lowercase().ends_with(".png") {
+            file.push_str(".png");
+        }
+        let done = qobject::put_session_card(&session_facts(&key), device, &qs(&file));
+        toast(match (done, file.is_empty()) {
+            (true, true) => "Picture copied. Paste it where you want it",
+            (true, false) => "Picture saved",
+            _ => "The picture was not saved. Choose another folder",
+        });
     }
     pub fn close_report(self: Pin<&mut Self>) {
         with(|s| s.reports.report.clear());
@@ -4578,10 +4987,12 @@ mod tests {
             "Version 2  ·  312 KB  ·  Shaders for 1.3.0."
         );
         assert_eq!(kit_words("", 286 << 10, &[]), "286 KB");
-        assert_eq!(import_words(1, 1), "Kit imported");
-        assert_eq!(import_words(3, 3), "3 kits imported");
-        assert!(import_words(0, 2).starts_with("No picked file is a valid signed .pnk kit"));
-        assert!(import_words(1, 2).starts_with("1 of 2 kits imported"));
+        assert!(import_words(1, 1, &[]).starts_with("Kit imported"));
+        assert!(import_words(3, 3, &[]).starts_with("3 kits imported"));
+        assert_eq!(import_words(0, 1, &["a.pnk: No.".into()]), "a.pnk: No.");
+        let two = ["a".to_string(), "b".to_string()];
+        assert!(import_words(0, 2, &two).starts_with("None of these files"));
+        assert!(import_words(1, 2, &two[..1]).starts_with("1 of 2 kits imported"));
     }
 
     #[test]
@@ -4597,112 +5008,30 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_of_the_kits_reads_as_the_profile_update_of_1_2() {
+    fn a_look_for_new_kits_says_what_it_found_and_why_it_failed() {
         assert_eq!(
-            profiles_result(&Ok(false)),
-            ("done", "", Some("The profiles are up to date"))
+            profiles_result(&Ok((0, false))),
+            (
+                "done",
+                String::new(),
+                Some("Every kit is up to date".into())
+            )
         );
-        assert_eq!(profiles_result(&Ok(true)).0, "release");
+        assert_eq!(
+            profiles_result(&Ok((3, false))).2.as_deref(),
+            Some("3 kits have an update")
+        );
+        assert_eq!(profiles_result(&Ok((3, true))).0, "release");
         let offline = profiles_result(&Err(kits::Error::Network("offline".into())));
         assert_eq!(offline.0, "failed");
         assert!(offline.1.contains("Check the internet connection"));
-        assert_eq!(
-            profiles_result(&Err(kits::Error::Refused("no signature".into()))).0,
-            "failed"
-        );
+        let refused = profiles_result(&Err(kits::Error::Refused("no signature".into())));
+        assert!(refused.1.contains("refused: no signature"));
         assert_eq!(
             profiles_result(&Err(kits::Error::NotAllowed)),
-            ("", "", None),
+            ("", String::new(), None),
             "nothing to say before the question"
         );
-    }
-
-    #[test]
-    fn the_games_page_says_each_kit_and_whether_it_is_on_this_pc() {
-        let entry = |app: &str,
-                     name: &str,
-                     installed: bool,
-                     has_update: bool,
-                     compatible: bool,
-                     impact: kits::UpdateImpact| kits::FeedEntry {
-            title_id: app.into(),
-            name: name.into(),
-            kit_version: "1.2.3".into(),
-            tier: "official".into(),
-            tier_level: 0,
-            engine_baseline: 0,
-            core_api: 2,
-            sha256: "a".repeat(64),
-            download_url: "https://example.invalid/k.pnk".into(),
-            min_app_version: (!compatible).then(|| "0.2.4".into()),
-            size: 458_777,
-            notes: None,
-            installed,
-            installed_version: installed.then(|| "1.2.2".into()),
-            has_update,
-            compatible,
-            impact,
-            action: kits::FeedActionKind::Install,
-            reason: None,
-            versions: vec![],
-            changes: vec![],
-        };
-        let rows = feed_game_rows(
-            &[
-                entry(
-                    "010051F0207B2000",
-                    "Tomodachi Life: Living the Dream",
-                    true,
-                    false,
-                    true,
-                    kits::UpdateImpact::None,
-                ),
-                entry(
-                    "0100000000010000",
-                    "Super Mario Odyssey",
-                    true,
-                    true,
-                    true,
-                    kits::UpdateImpact::PlayOnly,
-                ),
-                entry(
-                    "0100000000020000",
-                    "Future Game",
-                    false,
-                    false,
-                    false,
-                    kits::UpdateImpact::NeedsNewerApp,
-                ),
-                entry(
-                    "fixes",
-                    "Cross-game fixes",
-                    false,
-                    false,
-                    true,
-                    kits::UpdateImpact::FreshInstall,
-                ),
-            ],
-            |id| {
-                if id == "010051F0207B2000" {
-                    "1.0.4".into()
-                } else {
-                    String::new()
-                }
-            },
-        );
-        assert_eq!(rows.len(), 3, "fixes kit is hidden from the games table");
-        assert_eq!(rows[0]["name"], "Future Game");
-        assert_eq!(rows[0]["compatible"], false);
-        assert_eq!(rows[0]["badge"], "Needs 0.2.4");
-        assert_eq!(rows[1]["name"], "Super Mario Odyssey");
-        assert_eq!(rows[1]["versions"], "Kit 1.2.3");
-        assert_eq!(rows[1]["hasUpdate"], true);
-        assert_eq!(rows[1]["badge"], "Play update");
-        assert_eq!(rows[1]["here"], false);
-        assert_eq!(rows[2]["name"], "Tomodachi Life: Living the Dream");
-        assert_eq!(rows[2]["versions"], "1.0.4");
-        assert_eq!(rows[2]["kit"], "448 KB");
-        assert_eq!(rows[2]["here"], true);
     }
 
     #[test]

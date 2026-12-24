@@ -44,9 +44,21 @@ pub fn kit_words(e: &Error) -> (String, String) {
             missing,
             "Allow kit downloads to fetch them: build again and answer Allow.".into(),
         ),
-        Error::Network(_) | Error::Io(_) => (
+        Error::Network(_) => (
             missing,
             "Connect to the internet once, or import kits in Settings › Kits".into(),
+        ),
+        Error::Io(e) => (
+            "The kits could not be saved".into(),
+            format!(
+                "{e}. Check the free space on the drive with the builder's data, then build again."
+            ),
+        ),
+        Error::Refused(why) if why.contains("requires") => (
+            "The build kit needs a newer Peanuts Native".into(),
+            format!(
+                "{why}. The builder takes it as soon as its packer is of that version. Nothing was built."
+            ),
         ),
         Error::Refused(why) => (
             "The kits were refused".into(),
@@ -57,7 +69,7 @@ pub fn kit_words(e: &Error) -> (String, String) {
 
 impl KitsPrep {
     /// The packer kit to build with (no network without the user's yes).
-    fn packer_kit(&self) -> Option<kits::Follow> {
+    pub fn packer_kit(&self) -> Option<kits::Follow> {
         let floor = self.floor.clone()?;
         Some(self.packers.follow(floor, &self.floor_url, &|app: &str| {
             (self.feed)(app).sync().is_ok()
@@ -82,8 +94,10 @@ impl KitsPrep {
         let snap = feed.cached_snapshot();
         let mut size = 0;
         let mut count = 0;
-        for id in title_ids {
-            let upper = id.to_uppercase();
+        let ids = title_ids
+            .iter()
+            .flat_map(|id| members(&feed, snap.as_ref(), id));
+        for upper in ids {
             let entry = snap
                 .as_ref()
                 .and_then(|s| s.entries.iter().find(|e| e.title_id == upper));
@@ -100,6 +114,21 @@ impl KitsPrep {
         }
         (packer.is_some() || count > 0).then_some((packer, size, count))
     }
+}
+
+/// The build kits a game needs: its own, or for a collection without one those of the games in it.
+fn members(feed: &PnkFeed, snap: Option<&kits::FeedSnapshot>, id: &str) -> Vec<String> {
+    let id = id.to_uppercase();
+    let has = |id: &str| {
+        feed.installed(id).is_some()
+            || snap.is_some_and(|s| s.entries.iter().any(|e| e.title_id == id))
+    };
+    let inside: Vec<String> = if has(&id) {
+        Vec::new()
+    } else {
+        build::game::programs(&id).filter(|p| has(p)).collect()
+    };
+    if inside.is_empty() { vec![id] } else { inside }
 }
 
 /// The kit-download question with the real sizes.
@@ -174,18 +203,30 @@ impl KitSource for KitsPrep {
             follow.kit.peanuts.clone()
         };
         let feed = (self.feed)(&app);
-        let kit = feed
-            .get(&title_id.to_uppercase(), &mut |done, total| {
-                progress("kit", done, total);
-                !stop()
-            })
-            .map_err(|e| kit_words(&e))?;
+        let root = packer_in(&root);
+        let mut placed = std::collections::BTreeMap::new();
+        for id in members(&feed, feed.cached_snapshot().as_ref(), title_id) {
+            let kit = feed
+                .get(&id, &mut |done, total| {
+                    progress("kit", done, total);
+                    !stop()
+                })
+                .map_err(|e| kit_words(&e))?;
+            feed.place_for_pack(&kit.title_id, &root.repo, None)
+                .map_err(|e| kit_words(&e))?;
+            placed.insert(
+                kit.title_id,
+                build::game::Kit {
+                    version: kit.version,
+                    sha256: kit.archive_sha256,
+                },
+            );
+        }
         let packer = Packer {
             peanuts: app,
-            ..packer_in(&root)
+            kits: placed,
+            ..root
         };
-        feed.place_for_pack(&kit.title_id, &packer.repo, None)
-            .map_err(|e| kit_words(&e))?;
         progress("kit", 1, 1);
         Ok(packer)
     }

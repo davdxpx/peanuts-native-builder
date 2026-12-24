@@ -2,8 +2,10 @@
 // What Qt has no Rust binding for: the window's setup, the app's peanut and ring, and the pictures the QML asks for by URL.
 #pragma once
 
+#include <QtCore/QMap>
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QVariant>
 #include <QtGui/QPainterPath>
 #include <QtQuick/QQuickPaintedItem>
 
@@ -50,6 +52,32 @@ private:
     QColor m_colour = QColor(0xF2, 0xB7, 0x05), m_track = QColor(0, 0, 0, 0);
 };
 
+// A session's frame rate as one line over a soft fill, with its scale and a mark at a clear dip (the app's FpsLine).
+class FpsLine : public QQuickPaintedItem
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariantList values MEMBER m_values NOTIFY changed)
+    Q_PROPERTY(int dip MEMBER m_dip NOTIFY changed)
+    Q_PROPERTY(QColor grid MEMBER m_grid NOTIFY changed)
+    Q_PROPERTY(QColor words MEMBER m_words NOTIFY changed)
+    Q_PROPERTY(QColor line MEMBER m_line NOTIFY changed)
+    Q_PROPERTY(QColor behind MEMBER m_behind NOTIFY changed)
+    Q_PROPERTY(QString family MEMBER m_family NOTIFY changed)
+
+public:
+    explicit FpsLine(QQuickItem* parent = nullptr);
+    void paint(QPainter* p) override;
+
+Q_SIGNALS:
+    void changed();
+
+private:
+    QVariantList m_values;
+    int m_dip = -1;
+    QColor m_grid, m_words, m_line = QColor(0xFF, 0xD4, 0x3B), m_behind;
+    QString m_family;
+};
+
 // The window: Qt's application, the QML engine with `backend` and the image providers, Main.qml from the resources. Returns the exit code.
 int run_window();
 
@@ -61,4 +89,8 @@ void set_color_scheme(int scheme);
 bool system_animations();
 void open_url(const QString& url);
 void copy_text(const QString& text);
+// The session card (the app's SessionCard) as a PNG, or on the clipboard when `file` is empty; false when it was not written.
+bool put_session_card(const QMap<QString, QVariant>& facts, bool device, const QString& file);
 QString downloads_folder();
+// Work runs or not: its progress on the taskbar button (below 0: no count), and the PC stays awake meanwhile. Windows only.
+void show_run(bool runs, double fraction);

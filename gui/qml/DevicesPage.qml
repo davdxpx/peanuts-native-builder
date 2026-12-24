@@ -159,6 +159,13 @@ AppPage {
             }
         }
 
+        SessionsSection {
+            visible: page.wide && all.length > 0
+            width: parent.width
+            card: page.wide ? page.chosen : null
+            onCardWanted: one => sessionCard.show(card.serial, one)
+        }
+
         DeviceDetails {
             visible: page.alone
             width: parent.width
@@ -170,6 +177,12 @@ AppPage {
             onPairWanted: pair.open()
             onCleanUpWanted: cleanUp.ask()
             onSavesWanted: game => saves.ask(game)
+        }
+        SessionsSection {
+            visible: page.alone && all.length > 0
+            width: parent.width
+            card: page.alone ? page.chosen : null
+            onCardWanted: one => sessionCard.show(card.serial, one)
         }
 
         side: [
@@ -190,6 +203,8 @@ AppPage {
         const on = hub.cards.filter(c => c.connected).length, all = hub.cards.length
         return (on === 1 ? "1 device connected" : on + " devices connected") + (all > on ? ", " + (all - on) + " away" : "")
     }
+
+    SessionCardSheet { id: sessionCard }
 
     // ---- Rename ----
     Popup {

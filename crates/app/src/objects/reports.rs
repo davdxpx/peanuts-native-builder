@@ -32,6 +32,8 @@ pub mod qobject {
         #[qobject]
         #[qproperty(QMap_QString_QVariant, stops)]
         #[qproperty(QMap_QString_QVariant, report)]
+        /// {serial: the sessions played on it, newest first} (devices::sessions).
+        #[qproperty(QMap_QString_QVariant, sessions)]
         #[qproperty(*mut QObject, live)]
         #[qproperty(QMap_QString_QVariant, live_state)]
         #[qproperty(QString, watching)]
@@ -51,6 +53,9 @@ pub mod qobject {
         fn pause_live(self: Pin<&mut Reports>, paused: bool);
         #[qinvokable]
         fn clear_live(self: Pin<&mut Reports>);
+        /// The session card: saved as a picture, or copied for "".
+        #[qinvokable]
+        fn put_card(self: Pin<&mut Reports>, key: QString, device: bool, url: QVariant);
         #[qinvokable]
         fn save_live(self: Pin<&mut Reports>, url: QVariant);
     }
