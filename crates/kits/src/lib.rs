@@ -9,9 +9,9 @@
 pub mod pnk_feed;
 pub mod trust;
 
-pub use pnk::feed::FeedActionKind;
+pub use pnk::feed::{FeedActionKind, KitChanges, KitVersion};
 pub use pnk_feed::{
-    EPOCH_CURRENT, EPOCH_FLOOR, FeedEntry, FeedSnapshot, InstalledPnk, KITS_REPO_URL,
+    EPOCH_CURRENT, EPOCH_FLOOR, FeedEntry, FeedSnapshot, InstalledPnk, KITS_REPO_URL, KeptKit,
     PNK_FEED_BASE, PnkFeed, UpdateImpact, canonical_kit_id, normalize_signature_hex,
     parse_game_tsv_builds,
 };
