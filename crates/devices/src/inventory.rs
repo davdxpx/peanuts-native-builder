@@ -732,6 +732,7 @@ pub fn state_words(key: &str) -> (&'static str, &'static str) {
             "Update the app first",
             "Update Peanuts Native on the device",
         ),
+        "update_builder" => ("Update the builder first", "Update the builder on this PC"),
         "build" => ("Needs a build", "Build and copy"),
         "building" => ("Building on the device", ""),
         "update_pc" => ("Update on the PC", "Build and copy the update"),
@@ -857,8 +858,13 @@ pub fn state(game: &Game, inv: &Inventory, judge: &Judge, copying: bool) -> Game
             (a, b) if a == b => (version, judge.peanuts.as_str()),
             short => short,
         };
+        let newer = base::version_key(version) > base::version_key(&judge.peanuts);
         return say(
-            "update_app",
+            if newer {
+                "update_builder"
+            } else {
+                "update_app"
+            },
             &format!("The device has Peanuts Native {have}, the PC builds for {want}"),
         );
     }
@@ -1130,6 +1136,8 @@ pub fn describe(inv: &Inventory, judge: &Judge) -> Findings {
         },
         if n("update_app") > 0 {
             "Update Peanuts Native on the device first".into()
+        } else if n("update_builder") > 0 {
+            "The device has a newer Peanuts Native. Update the builder first".into()
         } else {
             String::new()
         },
@@ -1368,6 +1376,7 @@ impl Watch {
             let running = inv.running;
             self.last.insert(look.serial.clone(), inv);
             hub.set_findings(&look.serial, findings.to_map());
+            hub.set_game(&look.serial, running);
             if was_running && !running {
                 hub.settled(&look.serial, &look.transport, &look.package); // the game was closed
             }
@@ -1380,6 +1389,9 @@ impl Watch {
             (inv, Findings::stale())
         });
         let settled = !inv.running && inv.stale.is_empty();
+        if inv.stale.is_empty() {
+            hub.set_game(&look.serial, inv.running);
+        }
         self.last.insert(look.serial.clone(), inv);
         hub.set_findings(&look.serial, findings.to_map());
         if settled {

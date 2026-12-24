@@ -152,8 +152,6 @@ pub mod qobject {
         fn get_kit(self: Pin<&mut Backend>, title_id: QString);
         #[qinvokable]
         fn check_tools(self: Pin<&mut Backend>);
-        #[qinvokable]
-        fn find_devices(self: Pin<&mut Backend>);
         /// The answer to the kit-download question.
         #[qinvokable]
         fn answer_kits(self: Pin<&mut Backend>, allow: bool);

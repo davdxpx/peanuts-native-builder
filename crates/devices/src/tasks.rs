@@ -192,6 +192,11 @@ pub fn plan(devices: &[PlanDevice], records: &[Map<String, Value>]) -> Plan {
                 "Update Peanuts Native on the {} first. Until then the PC builds nothing for it.",
                 d.name
             ));
+        } else if games.iter().any(|g| s(g, "state") == "update_builder") {
+            notes.push(format!(
+                "The {} has a newer Peanuts Native. Update the builder first. Until then the PC builds nothing for it.",
+                d.name
+            ));
         }
         let picture = if d.picture.is_empty() {
             "phone".to_string()

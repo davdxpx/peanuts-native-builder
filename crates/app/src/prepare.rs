@@ -149,6 +149,13 @@ impl KitSource for KitsPrep {
         let Some(follow) = self.packer_kit() else {
             return Ok(self.fallback.clone());
         };
+        if title_id.is_empty() {
+            return Err((
+                "The game has no title ID".into(),
+                "Its build kit is found by that number. Put it in the name of the .nup or the dump folder, as in Game [0100000000010000]."
+                    .into(),
+            ));
+        }
         let root = self
             .packers
             .ensure(&follow.kit, &follow.url, &mut |stage, done, total| {
@@ -173,7 +180,10 @@ impl KitSource for KitsPrep {
                 !stop()
             })
             .map_err(|e| kit_words(&e))?;
-        let packer = packer_in(&root);
+        let packer = Packer {
+            peanuts: app,
+            ..packer_in(&root)
+        };
         feed.place_for_pack(&kit.title_id, &packer.repo, None)
             .map_err(|e| kit_words(&e))?;
         progress("kit", 1, 1);

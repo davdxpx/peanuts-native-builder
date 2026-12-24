@@ -197,6 +197,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(8)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_per_read(Some(Duration::from_secs(30))) // a stalled download ends, and Stop is heard
         .http_status_as_error(false)
         .user_agent("PeanutsNativeBuilder-kits")
         .build()

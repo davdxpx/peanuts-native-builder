@@ -807,7 +807,7 @@ pub fn copy_game(
         let (level, charging) = battery(adb, serial)?;
         if level < LOW && !charging {
             return Err(Error::LowBattery(format!(
-                "The battery of {} is at {level} % and it is not charging. Copy {} anyway?",
+                "The battery of {} is at {level} % and it is not charging. Plug it in to copy {}",
                 opts.name,
                 size_words(total)
             )));

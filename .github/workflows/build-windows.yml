@@ -208,6 +208,10 @@ jobs:
             exit 1
           fi
 
+      - name: nximport_cli.exe reads file names in UTF-8
+        shell: pwsh
+        run: python .github/scripts/utf8_manifest.py dist\PeanutsBuilder\tools\nximport_cli.exe dist\packer\tools\nximport_cli.exe
+
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
@@ -311,7 +315,9 @@ jobs:
           }
           # both layouts: VERSION and release\ since the restructure day of Peanuts Native 0.2.1, peanuts\ before it
           foreach ($f in @("dm\ios\tools\ios_metal.py", "VERSION", "release\games.tsv", "release\games.json", "release\release-titles.txt",
-                           "peanuts\VERSION", "peanuts\games.tsv", "peanuts\games.json", "peanuts\release-titles.txt")) {
+                           "peanuts\VERSION", "peanuts\games.tsv", "peanuts\games.json", "peanuts\release-titles.txt",
+                           # the epochs a kit with a baseline row is checked against
+                           "peanuts-docs\reference\env_switches.tsv", "peanuts-docs\reference\env_gates_retired.tsv")) {
             if (Test-Path "upstream\$f") {
               $dest = "dist\packer\upstream\$f"
               New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null

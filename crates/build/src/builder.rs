@@ -115,7 +115,12 @@ struct Snapshot {
 enum Work {
     Read(u64, Vec<Found>),
     QueueRead(String, Vec<String>, Options, Vec<Found>),
-    More(u64, Game, Vec<String>, BTreeMap<String, Vec<Title>>),
+    More(
+        u64,
+        Game,
+        Vec<String>,
+        (BTreeMap<String, Vec<Title>>, BTreeMap<String, String>),
+    ),
     Search(u64, Option<FoundUpdate>),
     Support(String, Support),
     Phones(String, bool),
@@ -346,11 +351,12 @@ impl Builder {
                 } else {
                     found
                 };
+                self.say_unread(&found);
                 self.queue.add_found(found, &options, &self.output);
                 self.changed();
             }
-            Work::More(number, game, new, read) if number == self.read_number => {
-                let (ok, refused) = judge_added(&read, &new, &game);
+            Work::More(number, game, new, (read, unread)) if number == self.read_number => {
+                let (ok, refused) = judge_added(&read, &unread, &new, &game);
                 if ok.is_empty() {
                     self.more = More {
                         checking: false,
@@ -510,7 +516,7 @@ impl Builder {
         self.changed();
         self.spawn(move || {
             let read = importer
-                .map(|i| crate::game::probe(i.as_ref(), &new, &keys))
+                .map(|i| crate::game::probe_told(i.as_ref(), &new, &keys))
                 .unwrap_or_default();
             Work::More(number, game, new, read)
         });
@@ -616,11 +622,20 @@ impl Builder {
         });
     }
 
+    /// Files that went on the list with their games and could not be read.
+    fn say_unread(&mut self, found: &[Found]) {
+        let unread: Vec<String> = found.iter().flat_map(|f| f.unread.clone()).collect();
+        if !unread.is_empty() {
+            self.toast(&unread.join("\n"));
+        }
+    }
+
     fn read_done(&mut self, mut found: Vec<Found>) {
         self.more.checking = false;
         if found.len() > 1 {
             // files of several games: one entry each
             let options = self.options.clone();
+            self.say_unread(&found);
             self.queue.add_found(found, &options, &self.output);
             self.clear_game();
             if std::mem::take(&mut self.go) && self.queue.waiting() > 0 {
@@ -641,6 +656,10 @@ impl Builder {
             return;
         }
         self.game = f.game;
+        if !f.unread.is_empty() {
+            self.go = false; // a file picked with the game is not in it: the player sees that before a build
+            self.more.refused = f.unread;
+        }
         self.refresh_space();
         self.set_state("ready");
         self.look_for_update();
@@ -730,6 +749,7 @@ impl Builder {
             any_version: o.any_version,
             force_nup: o.force_nup,
             dry_run: o.dry_run,
+            own_profile: self.packer.own_profile(&self.game.app),
             made_by: format!("Peanuts Native Builder {}", self.builder_version)
                 .trim()
                 .into(),
@@ -815,6 +835,9 @@ impl Builder {
         let stopped = self.stopping.load(Ordering::SeqCst);
         match got {
             Ok(packer) if !stopped => {
+                if !packer.peanuts.is_empty() {
+                    self.peanuts = packer.peanuts.clone(); // what the pack is recorded as built for
+                }
                 // the game tables stay where they came from (the kit index)
                 self.packer = Packer {
                     tables: std::mem::take(&mut self.packer.tables),
@@ -823,8 +846,22 @@ impl Builder {
                 self.kits_ready = true;
                 self.state = "ready";
                 if !self.build(entry) {
+                    // it said why; the list goes on with the next game
                     self.kits_ready = false;
+                    self.started = None;
                     self.set_state("ready");
+                    if !entry.is_empty() {
+                        self.problem = Problem {
+                            title: "The build did not start".into(),
+                            advice:
+                                "Look at Save to: the folder has to be there and allow writing."
+                                    .into(),
+                            ..Problem::default()
+                        };
+                        if !self.after_build(entry, Some(1)) {
+                            self.events.push(Event::Finished);
+                        }
+                    }
                 }
             }
             got => {
@@ -1546,6 +1583,6 @@ fn no_files(inputs: &[String]) -> Found {
         },
         inputs: inputs.to_vec(),
         problem: Some(("The game files could not be read".into(), String::new())),
-        need_keys: false,
+        ..Found::default()
     }
 }

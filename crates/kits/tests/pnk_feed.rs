@@ -700,3 +700,103 @@ fn update_installed_updates_only_kits_on_pc() {
     assert_eq!(feed.installed(ID).unwrap().version, "1.0.1");
     assert!(feed.installed(ID2).is_none());
 }
+
+#[test]
+fn an_older_packer_gets_the_kit_that_fits_it_and_a_kit_on_this_pc_builds_offline() {
+    let w = World::new("older", true);
+    w.server.put(
+        "delegations.toml",
+        &w.delegations(1, &w.ci_seed, DelegationRole::TrustedCi),
+    );
+    let tsv = game_tsv(ID, "Sample One");
+    let files: &[(&str, &[u8])] = &[("profile/game.tsv", tsv.as_bytes())];
+    let old = w.make_pnk(ID, "Sample One", "1.0.0", Some(&w.ci_seed), true, files);
+    let new = w.make_pnk(ID, "Sample One", "1.1.0", Some(&w.ci_seed), true, files);
+    w.server.put("one-1.0.0.pnk", &old);
+    w.server.put("one-1.1.0.pnk", &new);
+    let release = |version: &str, bytes: &[u8], app: &str, needs: &[&str]| {
+        serde_json::json!({
+            "title_id": ID,
+            "name": "Sample One",
+            "tier": "official",
+            "kit_version": version,
+            "engine_baseline": 0,
+            "core_api": 2,
+            "sha256": sha256_hex(bytes),
+            "download_url": format!("{}one-{version}.pnk", w.https_base()),
+            "min_app_version": app,
+            "size": bytes.len(),
+            "needs": needs,
+        })
+    };
+    let mut kit = release("1.1.0", &new, "0.2.4", &["kit.later"]);
+    kit["older"] = serde_json::json!([release("1.0.0", &old, "0.2.3", &[])]);
+    kit["changes"] = serde_json::json!([{ "version": "1.1.0", "date": "2026-12-24",
+        "lines": [{ "kind": "fixed", "text": "A picture", "authors": ["someone"] }] }]);
+    w.publish_feed(
+        &serde_json::json!({ "version": 1, "feed_serial": 1, "channel": "stable",
+            "generated_at": "2026-12-24T10:00:00Z", "kits": [kit] }),
+        &w.ci_seed,
+    );
+
+    let feed = w.feed("0.2.3");
+    let entry = feed.sync().unwrap().entries.remove(0);
+    assert!(entry.compatible);
+    assert_eq!(entry.kit_version, "1.0.0");
+    let versions: Vec<_> = entry
+        .versions
+        .iter()
+        .map(|v| (v.kit_version.as_str(), v.usable))
+        .collect();
+    assert_eq!(versions, [("1.1.0", false), ("1.0.0", true)]);
+    assert_eq!(entry.changes[0].lines[0].text, "A picture");
+    assert_eq!(feed.get(ID, &mut |_, _| true).unwrap().version, "1.0.0");
+
+    // a newer packer takes the newer kit, with the same builder; without the download it keeps the one it has
+    let later = w.feed("0.2.4");
+    assert_eq!(later.sync().unwrap().entries[0].kit_version, "1.1.0");
+    w.server.put("one-1.1.0.pnk", &[]);
+    assert!(later.get(ID, &mut |_, _| true).is_err()); // what came is not the kit: never used, never hidden
+    w.server.put("one-1.1.0.pnk", &new);
+    assert_eq!(later.get(ID, &mut |_, _| true).unwrap().version, "1.1.0");
+
+    // no kit fits an older packer than all of them: the one on this PC is still used
+    assert_eq!(
+        w.feed("0.2.2.1").get(ID, &mut |_, _| true).unwrap().version,
+        "1.1.0"
+    );
+}
+
+#[test]
+fn a_shader_map_in_parts_is_put_together_in_order() {
+    let w = World::new("parts", true);
+    let tsv = game_tsv(ID, "Sample One");
+    let kit = |parts: &[(&str, &[u8])]| {
+        let mut files: Vec<(&str, &[u8])> = vec![("profile/game.tsv", tsv.as_bytes())];
+        files.extend_from_slice(parts);
+        let bytes = w.make_pnk(ID, "Sample One", "1.0.0", Some(&w.ci_seed), true, &files);
+        let file = w.dir.join("parts.pnk");
+        std::fs::write(&file, bytes).unwrap();
+        file
+    };
+    let feed = w.feed("0.2.3");
+    let repo = w.dir.join("repo");
+    std::fs::create_dir_all(repo.join("games").join(ID)).unwrap();
+
+    feed.import(&kit(&[
+        ("shaders/base/shader_map.part1-of-2.tsv", b"a\t1\n"),
+        ("shaders/base/shader_map.part2-of-2.tsv", b"b\t2\n"),
+    ]))
+    .unwrap();
+    feed.place_for_pack(ID, &repo, None).unwrap();
+    let map = repo.join("games").join(ID).join("shader_map.tsv");
+    assert_eq!(std::fs::read(&map).unwrap(), b"a\t1\nb\t2\n");
+
+    // a part is missing: the build stops, it is not made without a map
+    feed.import(&kit(&[(
+        "shaders/base/shader_map.part2-of-2.tsv",
+        b"b\t2\n",
+    )]))
+    .unwrap();
+    assert!(feed.place_for_pack(ID, &repo, None).is_err());
+}

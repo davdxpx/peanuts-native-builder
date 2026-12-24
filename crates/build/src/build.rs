@@ -39,6 +39,8 @@ pub struct BuildArgs {
     pub push: bool,
     pub dest: String,
     pub serial: String,
+    /// The kit's settings go into the pack as its profile.bin ([`Packer::own_profile`]).
+    pub own_profile: bool,
     /// pack.tsv's made_by row: the inventory tells the PC's packs from the app's.
     pub made_by: String,
 }
@@ -115,6 +117,9 @@ pub fn build_command(packer: &Packer, a: &BuildArgs) -> Result<Vec<String>, Stri
     }
     if a.no_shaders {
         extra.push(s("--no-shaders"));
+    }
+    if a.own_profile {
+        extra.push(s("--own-profile"));
     }
     if !a.made_by.is_empty() {
         extra.extend([s("--made-by"), a.made_by.clone()]);

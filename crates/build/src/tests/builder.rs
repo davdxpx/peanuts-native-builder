@@ -1144,3 +1144,19 @@ fn a_check_that_could_not_start_never_calls_the_files_damaged() {
         "The file check could not start. The log says why".into()
     )));
 }
+
+#[test]
+fn a_list_build_that_cannot_start_after_its_kits_lets_the_list_go_on() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let nup = w.nup("First Game", ONE, 393216);
+    w.drop(&[&nup]);
+    w.b.kits = Some(kits(Ok(w.b.packer.clone()), false));
+    let file = w.file("queue", "not a folder");
+    w.b.set_output(&s(&file.join("packs"))); // as a drive that is gone: the folder cannot be made
+    w.b.start_list();
+    w.wait(|b| !b.queue.running);
+    let e = &w.b.queue.entries[0];
+    assert_ne!(e.state, "building");
+    assert_eq!(e.problem.title, "The build did not start");
+    assert_eq!(w.b.queue.current, "");
+}

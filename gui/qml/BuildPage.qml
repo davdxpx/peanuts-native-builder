@@ -546,7 +546,6 @@ AppPage {
                             picked: backend.options.serial
                             onPick: key => backend.setOption("serial", key)
                         }
-                        Push { text: "Look again"; kind: "quiet"; implicitHeight: 38; enabled: backend.devices.state !== "looking"; onClicked: backend.findDevices() }
                     }
                 }
                 Setting {
