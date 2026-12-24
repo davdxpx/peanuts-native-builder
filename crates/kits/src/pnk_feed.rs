@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pnk::feed::{
-    FIXES_KIT_ID, FeedActionKind, InstalledKitState, filter_and_diff_feed_for_app,
-    verify_and_filter_feed_for_app,
+    AppSupport, FIXES_KIT_ID, FeedActionKind, InstalledKitState, KitChanges, KitVersion,
+    filter_and_diff_feed_for_app, verify_and_evaluate_feed,
 };
 use pnk::ops::probe_kit_bytes;
 use pnk_format::{
@@ -134,6 +134,10 @@ pub struct FeedEntry {
     pub impact: UpdateImpact,
     pub action: FeedActionKind,
     pub reason: Option<String>,
+    /// Every version the feed has, newest first. The entry itself is the newest this packer can build with.
+    pub versions: Vec<KitVersion>,
+    /// What the versions changed, newest first.
+    pub changes: Vec<KitChanges>,
 }
 
 /// Verified snapshot of the `peanuts-kits` `.pnk` feed.
@@ -420,22 +424,29 @@ impl PnkFeed {
 
     /// Ensures the `.pnk` kit for `title_id` is installed: returns the local kit when its SHA-256 already
     /// matches the feed entry; otherwise downloads, verifies SHA-256 + Ed25519 signature + tier, and installs atomically.
+    /// A kit on this PC (downloaded or imported) is used when no other can be had: offline, downloads not allowed, not in the feed.
     pub fn get(
         &self,
         title_id: &str,
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<InstalledPnk, Error> {
         let id = canonical_kit_id(title_id)?;
-        let snapshot = match self.cached_snapshot() {
-            Some(s) => s,
-            None => self.sync()?,
+        let here = self.installed(&id);
+        let snapshot = match self.cached_snapshot().map_or_else(|| self.sync(), Ok) {
+            Ok(s) => s,
+            Err(e) => return here.ok_or(e),
         };
-        let entry = snapshot
+        let Some(entry) = snapshot
             .entries
             .iter()
             .find(|e| e.title_id.eq_ignore_ascii_case(&id))
-            .ok_or_else(|| refused(format!("no build kit is published for {id}")))?;
+        else {
+            return here.ok_or_else(|| refused(format!("no build kit is published for {id}")));
+        };
         if !entry.compatible {
+            if let Some(here) = here {
+                return Ok(here);
+            }
             let msg = entry.reason.clone().unwrap_or_else(|| {
                 entry
                     .min_app_version
@@ -443,15 +454,18 @@ impl PnkFeed {
                     .map(|v| format!("requires Peanuts Native {v}"))
                     .unwrap_or_else(|| "requires a newer Peanuts Native version".into())
             });
-            return Err(refused(format!("The kit of {id} {msg}")));
+            return Err(refused(format!("The kit of {} {msg}", entry.name)));
         }
-        if let Some(inst) = self.installed(&id)
-            && inst.archive_sha256.eq_ignore_ascii_case(&entry.sha256)
+        if let Some(here) = here
+            .as_ref()
+            .filter(|k| k.archive_sha256.eq_ignore_ascii_case(&entry.sha256))
         {
-            return Ok(inst);
+            return Ok(here.clone());
         }
 
-        consent(&self.settings)?;
+        if let Err(e) = consent(&self.settings) {
+            return here.ok_or(e);
+        }
         require_allowed_url(&entry.download_url, self.allow_http)?;
         if entry.size > MAX_KIT {
             return Err(refused(format!(
@@ -477,7 +491,10 @@ impl PnkFeed {
             }
             Err(e) => {
                 let _ = fs::remove_file(&part);
-                return Err(e);
+                return match (e, here) {
+                    (Error::Network(_), Some(here)) => Ok(here),
+                    (e, _) => Err(e),
+                };
             }
         };
 
@@ -683,6 +700,9 @@ impl PnkFeed {
             // Shaders in resolved layer order
             for shader_dir in &shader_dirs {
                 let prefix = format!("shaders/{shader_dir}/");
+                if let Some(map) = join_shader_map(&entries, &prefix)? {
+                    write_file(&tmp.join("shader_map.tsv"), &map)?;
+                }
                 for (name, buf) in &entries {
                     if let Some(rel) = name.strip_prefix(&prefix)
                         && !rel.contains('/')
@@ -858,6 +878,38 @@ impl PnkFeed {
         let _ = fs::remove_dir_all(&backup);
         Ok(installed)
     }
+}
+
+/// A shader map a kit brings in parts (`shader_map.part<i>-of-<n>.tsv`), joined in order, as `PnkStore.joinShaderMap`; None
+/// when it has none.
+fn join_shader_map(entries: &[(String, Vec<u8>)], prefix: &str) -> Result<Option<Vec<u8>>, Error> {
+    let find = |name: &str| {
+        entries
+            .iter()
+            .find(|(n, _)| n.strip_prefix(prefix) == Some(name))
+    };
+    let parts = entries
+        .iter()
+        .filter_map(|(n, _)| n.strip_prefix(prefix))
+        .filter(|n| n.starts_with("shader_map.part") && n.ends_with(".tsv"))
+        .count();
+    if parts == 0 {
+        return Ok(None);
+    }
+    if find("shader_map.tsv").is_some() {
+        return Err(refused(format!(
+            "{prefix} holds both shader_map.tsv and its parts"
+        )));
+    }
+    let mut map = Vec::new();
+    for i in 1..=parts {
+        let name = format!("shader_map.part{i}-of-{parts}.tsv");
+        match find(&name) {
+            Some((_, part)) if !part.is_empty() => map.extend_from_slice(part),
+            _ => return Err(refused(format!("{prefix}{name} is missing or empty"))),
+        }
+    }
+    Ok(Some(map))
 }
 
 /// Validates a kit ID: 16 hex digits (returned uppercase) or `"fixes"`.
@@ -1076,15 +1128,15 @@ fn verify_with_keys(
     }
     let mut last_err = "feed signature did not verify against any active trusted key".to_string();
     for key in keys {
-        let res = verify_and_filter_feed_for_app(
-            feed_json,
-            sig_hex,
-            key,
-            installed_json,
-            EPOCH_FLOOR,
-            EPOCH_CURRENT,
-            app_version,
-        );
+        // no `features`: a kit's min_app_version is the release its needs came with, and the packer is a release of that number,
+        // so a newer packer takes newer kits without a new builder
+        let app = AppSupport {
+            epoch_floor: EPOCH_FLOOR,
+            epoch_current: EPOCH_CURRENT,
+            version: app_version,
+            ..AppSupport::default()
+        };
+        let res = verify_and_evaluate_feed(feed_json, sig_hex, key, installed_json, &app);
         if res.ok && res.signature_verified {
             return Ok(res);
         }
@@ -1196,6 +1248,8 @@ fn build_entries(
                 impact,
                 action: a.action,
                 reason: a.reason.clone(),
+                versions: a.versions.clone(),
+                changes: a.changes.clone(),
             }
         })
         .collect()
@@ -1367,6 +1421,7 @@ fn pnk_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .max_redirects(0)
         .http_status_as_error(false)
         .user_agent("PeanutsNativeBuilder-pnk")

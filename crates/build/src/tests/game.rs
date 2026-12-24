@@ -721,6 +721,7 @@ fn indexed_game_without_builds_is_ready_until_pnk_is_downloaded() {
         python: "python".into(),
         repo: t.0.clone(),
         tables: Tables::Index(Some(std::sync::Arc::new(index))),
+        ..Packer::default()
     };
     assert_eq!(p.support(ONE, Some(0)).support, "ready");
     assert_eq!(p.support("0100000000000000", Some(0)).support, "profile");
@@ -747,6 +748,28 @@ impl Importer for Told {
     fn icon(&self, _keys: &str, _file: &str, _app: &str, _out: &Path) -> bool {
         false
     }
+}
+
+#[test]
+fn a_kits_settings_go_into_the_pack_when_the_packer_takes_them() {
+    let t = Temp::new();
+    let p = packer(&t.0);
+    put(&t.0.join("scripts/peanuts_build.py"), b"");
+    let pack = t.0.join("scripts/pack_android.py");
+    put(&pack, b"ap.add_argument('--own-profile')");
+    assert!(!p.own_profile(ONE), "no .pnk kit was placed");
+    std::fs::create_dir_all(t.0.join("games").join(format!("{ONE}.pnk-base"))).unwrap();
+    assert!(p.own_profile(ONE));
+    put(&pack, b"ap.add_argument('--made-by')"); // 0.2.2: it refuses the option
+    assert!(!p.own_profile(ONE));
+
+    let args = BuildArgs {
+        inputs: vec!["game.nsp".into()],
+        own_profile: true,
+        ..BuildArgs::default()
+    };
+    let cmd = build_command(&p, &args).unwrap();
+    assert_eq!(cmd[cmd.len() - 2..], ["--", "--own-profile"]);
 }
 
 #[test]

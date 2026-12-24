@@ -61,7 +61,8 @@ for dir in games engine/gfx/nvn engine/host engine/peanuts/profile engine/peanut
   fi
 done
 for f in dm/ios/tools/ios_metal.py VERSION release/games.tsv release/games.json release/release-titles.txt \
-         peanuts/VERSION peanuts/games.tsv peanuts/games.json peanuts/release-titles.txt; do
+         peanuts/VERSION peanuts/games.tsv peanuts/games.json peanuts/release-titles.txt \
+         peanuts-docs/reference/env_switches.tsv peanuts-docs/reference/env_gates_retired.tsv; do  # the epochs a kit with a baseline row is checked against
   if [ -f "$UP/$f" ]; then
     mkdir -p "$KIT/upstream/$(dirname "$f")"
     cp "$UP/$f" "$KIT/upstream/$f"

@@ -367,6 +367,8 @@ pub struct Packer {
     pub python: PathBuf,
     pub repo: PathBuf,
     pub tables: Tables,
+    /// The Peanuts Native version it is of; empty when it is the builder's own release.
+    pub peanuts: String,
 }
 
 // shortcut: one Python start per question, as 1.2 imports the script each time; cache per app when it is felt
@@ -397,6 +399,16 @@ pub fn oodle_blocks(decode: bool, windows: bool, ooz: &str) -> bool {
 }
 
 impl Packer {
+    /// Whether a .pnk kit lies over the game's folder and this packer writes its settings into the pack (Peanuts Native 0.2.3 on).
+    /// Without them the app plays the game with the settings it came with, and a game it does not know not at all.
+    pub fn own_profile(&self, app: &str) -> bool {
+        let base = base::upstream_games(&self.repo).join(format!("{app}.pnk-base")); // kits' place_for_pack leaves it
+        !app.is_empty()
+            && base.is_dir()
+            && std::fs::read_to_string(self.script().with_file_name("pack_android.py"))
+                .is_ok_and(|t| t.contains("--own-profile"))
+    }
+
     pub fn script(&self) -> PathBuf {
         base::upstream_file(
             &self.repo,
