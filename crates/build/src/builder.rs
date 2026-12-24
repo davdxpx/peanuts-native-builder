@@ -749,6 +749,7 @@ impl Builder {
             any_version: o.any_version,
             force_nup: o.force_nup,
             dry_run: o.dry_run,
+            own_profile: self.packer.own_profile(&self.game.app),
             made_by: format!("Peanuts Native Builder {}", self.builder_version)
                 .trim()
                 .into(),
@@ -834,6 +835,9 @@ impl Builder {
         let stopped = self.stopping.load(Ordering::SeqCst);
         match got {
             Ok(packer) if !stopped => {
+                if !packer.peanuts.is_empty() {
+                    self.peanuts = packer.peanuts.clone(); // what the pack is recorded as built for
+                }
                 // the game tables stay where they came from (the kit index)
                 self.packer = Packer {
                     tables: std::mem::take(&mut self.packer.tables),
@@ -842,8 +846,22 @@ impl Builder {
                 self.kits_ready = true;
                 self.state = "ready";
                 if !self.build(entry) {
+                    // it said why; the list goes on with the next game
                     self.kits_ready = false;
+                    self.started = None;
                     self.set_state("ready");
+                    if !entry.is_empty() {
+                        self.problem = Problem {
+                            title: "The build did not start".into(),
+                            advice:
+                                "Look at Save to: the folder has to be there and allow writing."
+                                    .into(),
+                            ..Problem::default()
+                        };
+                        if !self.after_build(entry, Some(1)) {
+                            self.events.push(Event::Finished);
+                        }
+                    }
                 }
             }
             got => {

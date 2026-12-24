@@ -108,8 +108,8 @@ Column {
                 required property var modelData
                 readonly property var stop: (backend.reports.stops[details.c.serial] || {})[modelData.title_id] || null   // its last run did not end normally
                 live: false
-                pic: stop || modelData.state === "update_app" || modelData.state === "build" ? "warning" : modelData.state === "ready" ? "check" : "game"
-                warn: !!stop || modelData.state === "update_app" || modelData.state === "build"
+                pic: stop || modelData.state === "update_app" || modelData.state === "update_builder" || modelData.state === "build" ? "warning" : modelData.state === "ready" ? "check" : "game"
+                warn: !!stop || modelData.state === "update_app" || modelData.state === "update_builder" || modelData.state === "build"
                 title: modelData.name || ""
                 value: (stop ? stop.words + " · " : "") + (modelData.line || "")
                        + (modelData.action && modelData.state !== "copying" ? (/\.$/.test(modelData.line) ? " " : ". ") + modelData.action : "")

@@ -18,8 +18,6 @@ Column {
 
     spacing: 12
 
-    onPackChanged: if (pack && backend.devices.state === "") backend.findDevices()
-
     Push { visible: details.back; text: "All packs"; kind: "soft"; pic: "library"; onClicked: details.backWanted() }
 
     Card {
@@ -71,7 +69,6 @@ Column {
                     picked: backend.options.serial
                     onPick: key => backend.setOption("serial", key)
                 }
-                Push { text: "Look again"; kind: "quiet"; implicitHeight: 38; enabled: backend.devices.state !== "looking"; onClicked: backend.findDevices() }
             }
         }
     }

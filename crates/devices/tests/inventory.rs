@@ -238,6 +238,10 @@ fn each_state() {
         .into_values()
         .collect();
     assert_eq!(older, BTreeSet::from(["update_app".to_string()]));
+    let newer: BTreeSet<String> = states(&inv, &judge(&[(C, 131072)], &[E], "0.1.10", CHAIN))
+        .into_values()
+        .collect();
+    assert_eq!(newer, BTreeSet::from(["update_builder".to_string()]));
     assert!(inventory::made_on_pc(a));
     assert!(!inventory::made_on_pc(game(&inv, C)));
     let mut j = judge(&[], &[], PEANUTS, CHAIN);

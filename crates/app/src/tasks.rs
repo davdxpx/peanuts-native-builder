@@ -41,9 +41,12 @@ pub struct DeviceWork {
 }
 
 pub fn to_task(e: &Entry) -> Option<base::Task> {
-    serde_json::to_value(e)
-        .ok()
-        .and_then(|v| serde_json::from_value(v).ok())
+    let mut v = serde_json::to_value(e).ok()?;
+    // queue.json keeps no result; a copy that waits for this build asks it for the pack
+    if !e.result.pack.is_empty() {
+        v["result"] = json!({ "pack": e.result.pack, "game": e.result.game });
+    }
+    serde_json::from_value(v).ok()
 }
 
 fn set(e: &mut Entry, key: &str, value: Value) {
@@ -436,6 +439,20 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_copy_takes_the_pack_of_the_build_it_waited_for() {
+        let mut build = entry("b", "build", "ready", json!({}));
+        build.result.pack = "D:/out/pack".into();
+        build.result.game = "D:/out/Game.nup".into();
+        assert_eq!(
+            tasks::built(&to_task(&build).unwrap()),
+            Ending::Takes {
+                pack: "D:/out/pack".into(),
+                nup: "D:/out/Game.nup".into()
+            }
+        );
     }
 
     #[test]

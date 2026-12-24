@@ -186,6 +186,9 @@ struct State {
     sheet: Option<devices::setup::Sheet>,
     sheet_token: u64,
     sheet_looked: Option<std::time::Instant>,
+    /// When the list looked last at what waits, and the devices' status was read last.
+    pumped: Option<std::time::Instant>,
+    status_read: Option<std::time::Instant>,
     /// The cards' Update Peanuts Native.
     app_updates: devices::setup::Updates,
     /// peanuts_apk of this builder's release.json, once read.
@@ -262,7 +265,8 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
         root.join("env").join("bin").join("python3")
     };
     let repo = root.join("upstream");
-    let peanuts = Some(peanuts)
+    let peanuts = followed_app()
+        .or(Some(peanuts))
         .filter(|v| !v.is_empty())
         .or_else(|| {
             std::fs::read_to_string(base::upstream_file(&repo, "VERSION", "peanuts/VERSION"))
@@ -276,8 +280,12 @@ fn engine(keys: &str, output: &str, jobs: &str) -> Builder {
             python,
             repo,
             tables: game_tables(),
+            ..Packer::default()
         },
-        importer: ImporterExe::find(&root).map(|i| Arc::new(i) as Arc<dyn build::game::Importer>),
+        // the program's own first: a packer kit on this PC may carry an older one
+        importer: ImporterExe::find(&base::app_root())
+            .or_else(|| ImporterExe::find(&root))
+            .map(|i| Arc::new(i) as Arc<dyn build::game::Importer>),
         tools: Some(root.join("tools")),
         covers: data.join("covers"),
         data,
@@ -501,6 +509,8 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             sheet: None,
             sheet_token: 0,
             sheet_looked: None,
+            pumped: None,
+            status_read: None,
             app_updates: Default::default(),
             apk: None,
             after_kits: None,
@@ -642,6 +652,39 @@ pub fn drain(_backend: Pin<&mut Backend>) {
     .unwrap_or(false);
     if due {
         setup_go();
+    }
+    look_at_devices();
+}
+
+/// A task that waits for a game to close is tried again, and connected devices say every 2 minutes whether a game runs, sooner
+/// while one does.
+fn look_at_devices() {
+    let since = |t: Option<std::time::Instant>| t.map_or(f64::MAX, |t| t.elapsed().as_secs_f64());
+    let (moved, looks) = with(|s| {
+        let moved = s.builder.queue.running && since(s.pumped) >= devices::tasks::RECHECK;
+        if moved {
+            s.pumped = Some(std::time::Instant::now());
+            s.builder.pump();
+        }
+        let d = &s.devices;
+        let every = if d.watch.last.values().any(|i| i.running) {
+            devices::tasks::RECHECK
+        } else {
+            120.0
+        };
+        if since(s.status_read) < every {
+            return (moved, Vec::new());
+        }
+        let looks = d.watch.status_due(&d.hub);
+        s.status_read = Some(std::time::Instant::now());
+        (moved, looks)
+    })
+    .unwrap_or_default();
+    for look in looks {
+        read_device(look);
+    }
+    if moved {
+        show_pages();
     }
 }
 
@@ -1727,7 +1770,8 @@ impl KitList {
 fn followed_app() -> Option<String> {
     let f = base::read_json::<kits::Follow>(&kits::Packer::default().dir.join("followed.json"))
         .and_then(Result::ok)?;
-    Some(f.kit.peanuts).filter(|p| !p.is_empty())
+    // a builder update can bring a newer one than the last that was followed
+    Some(f.kit.peanuts).filter(|p| base::version_key(p) > base::version_key(&release().0))
 }
 
 /// Tools' row for a packer that is not on this PC. A release fetches its packer kit (`kit_size`) before the first build, so that
@@ -3160,7 +3204,6 @@ impl qobject::Backend {
             });
         });
     }
-    pub fn find_devices(self: Pin<&mut Self>) {}
 }
 
 // ---- The models ----
@@ -4601,6 +4644,8 @@ mod tests {
             impact,
             action: kits::FeedActionKind::Install,
             reason: None,
+            versions: vec![],
+            changes: vec![],
         };
         let rows = feed_game_rows(
             &[
