@@ -207,12 +207,25 @@ fn out_of_date_after_a_profile_change_and_a_new_peanuts_native() {
 }
 
 #[test]
+fn a_pack_built_again_without_a_kit_names_none() {
+    let l = Lib::new();
+    let pack = l.t.0.join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    library::record_kit(&pack, "").unwrap();
+    library::record_kit(&pack, "peanuts/one 1.0.0 ab").unwrap();
+    assert!(pack.join("pnk.tsv").is_file());
+    library::record_kit(&pack, "").unwrap();
+    assert!(!pack.join("pnk.tsv").exists());
+}
+
+#[test]
 fn a_newer_build_kit_is_told_apart_from_a_new_packer() {
     let l = Lib::new();
     let mut lib = l.open();
     let kit = |v: &str| Kit {
         version: v.into(),
         sha256: format!("sha{v}"),
+        ..Kit::default()
     };
     let packer = |v: &str| {
         let game = Indexed {

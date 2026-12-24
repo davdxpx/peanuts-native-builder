@@ -317,6 +317,11 @@ fn game_tables() -> build::game::Tables {
     let Some(snap) = feed.cached_snapshot() else {
         return build::game::Tables::Index(None);
     };
+    let named = |version, sha256| build::game::Kit {
+        version,
+        sha256,
+        ..Default::default()
+    };
     let packer_repo = followed_packer_repo();
     let mut next = feed.next_kits(Some(&snap));
     let mut games = std::collections::BTreeMap::new();
@@ -327,7 +332,7 @@ fn game_tables() -> build::game::Tables {
         let builds = entry_builds(&feed, &entry.title_id, packer_repo.as_deref());
         let kit = next
             .remove(&entry.title_id)
-            .map(|(version, sha256)| build::game::Kit { version, sha256 });
+            .map(|(version, sha256)| named(version, sha256));
         let waits = match &kit {
             Some(_) => String::new(),
             None => entry
@@ -356,7 +361,7 @@ fn game_tables() -> build::game::Tables {
                 build::game::Indexed {
                     name: k.name,
                     builds: k.builds.into_iter().collect(),
-                    kit: Some(build::game::Kit { version, sha256 }),
+                    kit: Some(named(version, sha256)),
                     waits: String::new(),
                 },
             );

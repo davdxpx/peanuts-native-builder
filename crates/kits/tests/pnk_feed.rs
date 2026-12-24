@@ -11,6 +11,7 @@ use pnk_format::{
     canonical_tree_digest, format_delegations_toml, format_revocations_toml, key_id_hex,
     sha256_hex, sign_kit_cert, sign_kit_toml, sign_signed_toml,
 };
+use sha2::Digest as _;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -379,6 +380,30 @@ fn sync_verifies_delegated_feed_caches_and_reconciles() {
         reqs_before,
         "already installed kit hits no network"
     );
+
+    // What the app calls this kit on a device: every file of the kit and the profile compiled from it, in path order
+    let mut files = std::collections::BTreeMap::new();
+    let bytes = fs::read(feed.kit_path(ID)).unwrap();
+    for (name, data) in pnk_format::open_container(&bytes).unwrap().entries {
+        files.insert(name.to_string(), data.to_vec());
+    }
+    let named = feed.identity(ID).unwrap();
+    let words: Vec<&str> = named.split(' ').collect();
+    assert_eq!((words[0], words[1]), (inst.id.as_str(), &*inst.version));
+    let unpacked = w.dir.join("unpacked");
+    let policy = pnk_format::TrustPolicy::default();
+    pnk::install_kit_file(&feed.kit_path(ID), &unpacked, &policy, true).unwrap();
+    let profile = fs::read(unpacked.join("profile/profile.bin")).unwrap();
+    files.insert("profile/profile.bin".into(), profile);
+    let mut sha = sha2::Sha256::new();
+    for (name, data) in &files {
+        sha.update(name.as_bytes());
+        sha.update([0]);
+        sha.update(data);
+    }
+    let want: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(words[2], want);
+    assert!(feed.identity("0100FFFFFFFFF000").is_err());
 
     // Place for pack: base + delta shader resolution + upstream .py preserved
     let repo = w.dir.join("upstream");

@@ -214,11 +214,14 @@ impl KitSource for KitsPrep {
                 .map_err(|e| kit_words(&e))?;
             feed.place_for_pack(&kit.title_id, &root.repo, None)
                 .map_err(|e| kit_words(&e))?;
+            // only for the pack's own record: without it the pack is as good, so a build never stops here
+            let identity = feed.identity(&kit.title_id).unwrap_or_default();
             placed.insert(
                 kit.title_id,
                 build::game::Kit {
                     version: kit.version,
                     sha256: kit.archive_sha256,
+                    identity,
                 },
             );
         }

@@ -30,6 +30,7 @@ A new tab **Library**, second in the top bar (Build, Library, Games, Tools, Sett
 
 - Kept in `library.json` in `core.data_dir()`; covers as PNG in `covers/<app>.png` there (the Build page's covers live in a temporary folder that goes away).
 - A record is made from `Backend.packBuilt` and adds what the library needs to judge it later: the version and SHA-256 of its build kit (`kit`, since 1.4.8), and for a copy run from source the hash of the game's profile files.
+- A pack built with a kit names it in its `pnk.tsv`: `kit`, a tab, the kit's id, version and the SHA-256 the app works out for it (`PnkFeed::identity`), then the row `made`, `pc`. Peanuts Native 0.2.3 reads it, asks for another build only when the device has a newer or another kit for the game, and puts the kit's version in a test report. It is written before the pack is copied, and removed when the pack is built again without a kit.
 - A collection makes one record for each game in it.
 - Building the same game (same app, version and DLC) into the same pack folder again replaces its record; a different folder is a second record.
 - Size is worked out on a thread when the tab opens and kept until the pack changes.

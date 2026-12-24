@@ -112,6 +112,19 @@ pub struct Built {
     pub kit: Option<Kit>,
 }
 
+/// Writes the kit a pack was built with into the pack, as the app does for its own builds (`pnk.tsv`, PnkStore.recordBuilt). The row
+/// `made` says a PC built it, so the app does not ask for another build on a device that has no kit for the game.
+pub fn record_kit(pack: &Path, identity: &str) -> std::io::Result<()> {
+    let file = pack.join("pnk.tsv");
+    if !identity.is_empty() {
+        return std::fs::write(file, format!("kit\t{identity}\nmade\tpc\n"));
+    }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn new_record_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let a = std::collections::hash_map::RandomState::new()
