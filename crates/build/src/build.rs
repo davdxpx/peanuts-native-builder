@@ -99,10 +99,12 @@ pub fn build_command(packer: &Packer, a: &BuildArgs) -> Result<Vec<String>, Stri
     // a collection's packs would overwrite each other in one folder: they go beside the .nup, each in its own
     if let (false, true, false, Some(single)) = (out.is_empty(), direct, a.collection, single) {
         let name = path_name(single);
-        let work = match RE_TITLE_ID.captures(&name) {
-            Some(m) => format!("{}-work", m[1].to_uppercase()),
-            None => format!("{}-work", path_stem(single)),
-        };
+        // the title ID where it is known: storage, the watched folders and the devices know a work folder by it
+        let named = RE_TITLE_ID.captures(&name).map(|m| m[1].to_uppercase());
+        let work = named
+            .or_else(|| crate::game::nup_inside(single).map(|(id, _)| id))
+            .unwrap_or_else(|| path_stem(single));
+        let work = format!("{work}-work");
         extra.extend([
             s("--out"),
             Path::new(out)

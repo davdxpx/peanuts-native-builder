@@ -527,6 +527,17 @@ fn a_nup_says_its_game_inside_when_its_name_does_not() {
         nup_inside(&file),
         Some(("0100000000010000".to_string(), 393216))
     );
+    let args = BuildArgs {
+        inputs: vec![s(&file)],
+        output: s(&t.0.join("out")),
+        ..BuildArgs::default()
+    };
+    let cmd = build_command(&Packer::default(), &args).unwrap();
+    let pack = t.0.join("out/0100000000010000-work/android-pack");
+    assert_eq!(
+        PathBuf::from(&cmd[cmd.iter().position(|c| c == "--out").unwrap() + 1]),
+        pack
+    );
     nup.truncate(0x80 + 0x30 + 0x40); // a copy cut off
     assert_eq!(nup_inside(&put(&t.0.join("cut.nup"), &nup)), None);
     assert_eq!(nup_inside(&put(&t.0.join("other.nup"), b"NUP")), None);
