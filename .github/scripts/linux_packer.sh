@@ -82,6 +82,9 @@ for mod in nxyaz0 nxaes; do
     -o "$PYMOD/_${mod}${EXT}" "$UP/$ENGINE/peanuts/pack_worker/${mod}.c"
 done
 
+echo "=== the packer's slow parts in C (native/)"
+bash "$(dirname "$0")/native_passes.sh" "$KIT"
+
 echo "=== the Oodle worker ($BUILD/ooz/unoodle; its GPL source is in upstream/$TP/ooz)"
 sh "$UP/$TP/ooz/build.sh" "$KIT/upstream/$BUILD/ooz/unoodle" g++ -static-libstdc++ -static-libgcc
 

@@ -469,6 +469,20 @@ pub fn tool_env(
         env.insert("DOTNET_ROOT".into(), d.to_string_lossy().into_owned());
         env.insert("DOTNET_MULTILEVEL_LOOKUP".into(), "0".into());
     }
+    // what the packer kit brings ready made (.github/scripts/native_passes.sh): upstream's passes in C, which a PC without a compiler
+    // runs in Python, and on Windows the shader check as a library in place of one program start per shader
+    let native = packer.repo.with_file_name("native");
+    let ext = if cfg!(windows) { "dll" } else { "so" };
+    for (key, file) in [
+        ("DMSH_VK_SPVN", format!("libdmsh_spvn.{ext}")),
+        ("DM_REWRITE_NATIVE", format!("libdmsh_rwspin.{ext}")),
+        ("SPIRV_VAL", "libSPIRV-Tools-shared.so".to_string()),
+    ] {
+        let file = native.join(file);
+        if file.is_file() && !env.contains_key(key) {
+            env.insert(key.into(), file.to_string_lossy().into_owned());
+        }
+    }
     env.insert(
         "PEANUTS_REPO".into(),
         packer.repo.to_string_lossy().into_owned(),

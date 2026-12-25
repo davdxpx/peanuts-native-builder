@@ -277,7 +277,7 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
           if ((Get-FileHash micromamba.exe -Algorithm SHA256).Hash.ToLower() -ne "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a") { throw "micromamba.exe is not the pinned 2.10.0-0" }
           $envYml = if (Test-Path upstream\packer\environment.yml) { "upstream\packer\environment.yml" } else { "upstream\android\environment.yml" }
-          .\micromamba.exe create -y -p dist\packer\env -f $envYml
+          .\micromamba.exe create -y -p "$PWD\dist\packer\env" -f $envYml
 
       - name: Pre-compile _nxyaz0 and _nxaes Python C extensions
         shell: msys2 {0}
@@ -329,6 +329,10 @@ jobs:
             branch = "${{ needs.check-upstream.outputs.app_tag }}"
             sha = "${{ needs.check-upstream.outputs.upstream_sha }}"
           } | ConvertTo-Json | Set-Content -Encoding UTF8 dist\packer\upstream\.builder_upstream.json
+
+      - name: The packer's slow parts in C, and the shader check as a library
+        shell: msys2 {0}
+        run: bash .github/scripts/native_passes.sh dist/packer
 
       - name: Verify the packer environment and the importer
         shell: pwsh

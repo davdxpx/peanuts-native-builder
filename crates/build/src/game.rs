@@ -6,6 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -43,6 +44,34 @@ pub fn title_id(name: &str) -> String {
         .captures(name)
         .map(|m| m[1].to_uppercase())
         .unwrap_or_default()
+}
+
+/// The title ID and the newest version a .nup names inside, for one whose name says neither: the first package records after its
+/// superblock and TOC header (github.com/a55uka/nup SPEC.md). A program or update ID counts as its game's. None for any other file.
+pub fn nup_inside(nup: &Path) -> Option<(String, u64)> {
+    let mut f = std::fs::File::open(nup).ok()?;
+    let mut head = [0u8; 0x80];
+    f.read_exact(&mut head).ok()?;
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    if !head.starts_with(b"NUP\x01") {
+        return None;
+    }
+    f.seek(SeekFrom::Start(u64_at(&head, 0x08).checked_add(0x30)?))
+        .ok()?;
+    let mut found: Option<(String, u64)> = None;
+    for _ in 0..u32_at(&head, 0x48).min(1024) {
+        let mut package = [0u8; 0x40];
+        f.read_exact(&mut package).ok()?;
+        // 0 the base, 1 an update; the others are add-ons
+        if package[0x18] > 1 {
+            continue;
+        }
+        let version = u64::from(u32_at(&package, 0x14));
+        let newest = found.as_ref().map_or(0, |(_, v)| *v).max(version);
+        found = Some((format!("{:016X}", u64_at(&package, 0) & !0xFFF), newest));
+    }
+    found
 }
 
 /// A path as Windows compares it: case and separators do not matter there.
@@ -1236,8 +1265,15 @@ impl Reader<'_> {
 
     pub fn inspect_nup(&self, nup: &Path) -> Game {
         let stem = path_stem(nup);
-        let app = title_id(&stem);
-        let number = tag_number(&stem);
+        let (mut app, mut number) = (title_id(&stem), tag_number(&stem));
+        if (app.is_empty() || number.is_none())
+            && let Some((inside, version)) = nup_inside(nup)
+        {
+            if app.is_empty() {
+                app = inside;
+            }
+            number = number.or(Some(version));
+        }
         let picture = nup.with_extension("png");
         let builds = if app.is_empty() {
             Builds::new()
