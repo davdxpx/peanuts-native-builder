@@ -51,7 +51,10 @@ pub struct Options {
 /// How a build ended, for its result card.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BuildResult {
+    /// The game's pack; a collection's first.
     pub pack: String,
+    /// Every pack with the title ID it is of ("" for the game's own).
+    pub packs: Vec<(String, String)>,
     pub game: String,
     pub took: String,
     pub dry_run: bool,
@@ -163,6 +166,7 @@ impl Entry {
 pub fn skip_reason(game: &Game, options: &Options) -> &'static str {
     match game.support.support.as_str() {
         "profile" => "No profile for this game yet",
+        "newer" => "Its build kit needs a newer Peanuts Native",
         "phone" => "Has to be built on the device",
         "version" if !options.any_version => "This version is not supported yet",
         _ if game.tight == Some(true) => "Not enough space",
@@ -554,7 +558,7 @@ impl Queue {
             })
             .sum();
         let done = run.iter().filter(|e| e.finished()).count() as f64 + share + running;
-        (total > 0).then(|| done / total as f64)
+        (total > 0).then_some(done / total as f64)
     }
 
     // -- logs --

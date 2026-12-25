@@ -31,6 +31,8 @@ CI never publishes. Every build uploads the artifact `release-<version>`, which 
 
 The nightly run reads the base of the latest builder release from its `release.json` (below).
 
+Both this workflow and `packer-kit.yml` build for Peanuts Native's latest release, which is never a pre-release. Run by hand, the input `peanuts_tag` names another release (`v0.2.3-1`), so the files are ready before a pre-release becomes the latest.
+
 ## What a release carries
 
 - Title: `Peanuts Native Builder <builder>`. The Peanuts Native version it is based on is the text's first line.

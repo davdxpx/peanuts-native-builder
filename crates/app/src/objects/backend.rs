@@ -40,6 +40,10 @@ pub mod qobject {
         fn downloads_folder() -> QString;
         /// Puts text on the clipboard.
         fn copy_text(text: &QString);
+        /// Work runs or not: its progress on the taskbar button (below 0: no count); the PC stays awake meanwhile.
+        fn show_run(runs: bool, fraction: f64);
+        /// The session card as a PNG at `file`, on the clipboard for "".
+        fn put_session_card(facts: &QMap_QString_QVariant, device: bool, file: &QString) -> bool;
     }
     // ---- What Rust does for C++ ----
     extern "Rust" {
@@ -53,6 +57,8 @@ pub mod qobject {
         fn look_again(backend: Pin<&mut Backend>);
         /// The picture file a cover key names ("" for none): the chosen game's, a row of the list's, a title ID's, `shelf:<app>`.
         fn cover_file(key: &QString) -> QString;
+        /// What the session card of `<serial>/<session>` says.
+        fn session_facts(key: &QString) -> QMap_QString_QVariant;
         /// The pages the pictures show.
         fn picture_pages() -> QStringList;
     }
@@ -142,16 +148,13 @@ pub mod qobject {
         #[qinvokable]
         fn export_to(self: Pin<&mut Backend>, url: QVariant);
         #[qinvokable]
+        fn copy_to_phone(self: Pin<&mut Backend>);
+        #[qinvokable]
         fn open_output(self: Pin<&mut Backend>);
         #[qinvokable]
         fn update_profiles(self: Pin<&mut Backend>);
-        /// Games › Get kit: a game's build kit, asked first while kit downloads are not allowed.
-        #[qinvokable]
-        fn get_kit(self: Pin<&mut Backend>, title_id: QString);
         #[qinvokable]
         fn check_tools(self: Pin<&mut Backend>);
-        #[qinvokable]
-        fn find_devices(self: Pin<&mut Backend>);
         /// The answer to the kit-download question.
         #[qinvokable]
         fn answer_kits(self: Pin<&mut Backend>, allow: bool);
@@ -164,5 +167,6 @@ pub mod qobject {
 }
 
 use crate::window::{
-    BackendRust, cover_file, drain, look_again, picture_pages, window_closed, window_ready,
+    BackendRust, cover_file, drain, look_again, picture_pages, session_facts, window_closed,
+    window_ready,
 };

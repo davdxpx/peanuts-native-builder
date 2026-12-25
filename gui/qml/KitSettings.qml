@@ -12,6 +12,7 @@ Column {
     spacing: 12
 
     Section { text: "Kits" }
+    KitDownloads { width: parent.width }
     Card {
         width: parent.width
         pad: 6
@@ -20,7 +21,7 @@ Column {
             pic: "download"
             title: "Allow kit downloads"
             on: kits.k.allowed
-            onText: "The list of games, the packer and a game's build kit are fetched from GitHub when they are needed."
+            onText: "The list of games, build kits from peanuts-kits, and the packer are fetched from GitHub when they are needed."
             offText: kits.k.asked ? "Nothing is fetched. Builds use the kits on this PC, or kits you import." : "Asked the first time the list of games or a kit is needed. Nothing is fetched before that."
             onFlipped: to => kits.k.allow(to)
         }
@@ -29,6 +30,28 @@ Column {
             pic: "build"
             title: "Packer"
             value: kits.k.packer
+            trailing: Push {
+                visible: kits.k.packerMissing && !(kits.k.work.items || {}).packer
+                text: "Get it now"
+                kind: "soft"
+                pic: "download"
+                implicitHeight: 38
+                enabled: backend.state !== "building"
+                onClicked: kits.k.packerNow()
+            }
+        }
+        Setting {
+            live: false
+            pic: "download"
+            title: "Kit feed"
+            value: kits.k.feedStatus
+        }
+        Setting {
+            visible: kits.k.trustStatus !== ""
+            live: false
+            pic: "info"
+            title: "Trust keys"
+            value: kits.k.trustStatus
         }
         Setting {
             visible: kits.k.updateNeeded
@@ -52,7 +75,7 @@ Column {
             live: false
             pic: "layers"
             title: "Build kits"
-            value: kits.k.list.length === 0 ? "None yet. A game's kit comes before its first build."
+            value: kits.k.list.length === 0 ? "None yet. A game's kit comes before its first build, or get it on the Games page."
                  : (kits.k.list.length === 1 ? "1 kit, " : kits.k.list.length + " kits, ") + kits.k.size + ". Removing a kit never touches a pack you built."
             trailing: Push { text: "Import kits"; kind: "soft"; pic: "folder"; implicitHeight: 38; onClicked: picker.open() }
         }
@@ -81,7 +104,7 @@ Column {
         id: picker
         title: "Choose kit files"
         fileMode: FileDialog.OpenFiles
-        nameFilters: ["Build kits (kit-*.zip)", "All files (*)"]
+        nameFilters: ["Build kits (*.pnk)", "All files (*)"]
         onAccepted: kits.k.importKits(selectedFiles)
     }
 }

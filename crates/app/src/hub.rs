@@ -191,7 +191,12 @@ pub fn copy(
             note: c.note,
         }),
         Err(e) if stop() => Err(CopyError::Stopped(e.to_string())),
-        Err(devices::Error::Transfer(words)) => Err(CopyError::Transfer(words)),
+        Err(
+            e @ (devices::Error::Transfer(_)
+            | devices::Error::NoRoom { .. }
+            | devices::Error::LowBattery(_)),
+        ) => Err(CopyError::Transfer(e.text().into())),
+        Err(e) if e.game_running() => Err(CopyError::Transfer(e.text().into())),
         Err(e) => Err(CopyError::Other(e.to_string())),
     }
 }

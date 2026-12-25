@@ -2,7 +2,7 @@
 //! test_library.py and test_storage.py, and the queue.json and log parts of test_build_queue.py: the files the builder keeps.
 
 use super::*;
-use crate::game::{Game, Packer, Support};
+use crate::game::{Game, Indexed, Kit, Packer, Support, Tables};
 use crate::library::{self, Built, Library};
 use crate::queue::{self, Entry, Options, Queue};
 use crate::storage::{self, Places};
@@ -69,6 +69,7 @@ impl Lib {
             finished: "2026-12-04T10:00:00".into(),
             builder: "1.0.0".into(),
             peanuts: "0.1.11".into(),
+            kit: None,
         }
     }
 }
@@ -106,7 +107,7 @@ fn a_built_pack_becomes_a_record() {
     assert_eq!(library::text(&lib.records[0], "pack"), built.pack);
     assert_eq!(library::text(&lib.records[0], "id"), lib.records[0].id);
     assert_eq!(library::text(&lib.records[0], "game"), built.game);
-    lib.refresh(&l.repo, "0.1.11");
+    lib.refresh(&l.packer(), "0.1.11");
     assert_eq!(lib.rows()[0].size, "1 MB");
 }
 
@@ -120,7 +121,7 @@ fn game_size_is_measured_apart_from_the_pack() {
     let icon = Path::new(&built.game).with_extension("png");
     put(&icon, &vec![b'i'; 2 * 1024 * 1024]);
     lib.add(&built, &l.repo, None).unwrap();
-    lib.refresh(&l.repo, "0.1.11");
+    lib.refresh(&l.packer(), "0.1.11");
     assert_eq!(lib.rows()[0].size, "1 MB");
     assert_eq!(lib.rows()[0].game_size, "4 MB");
 
@@ -136,13 +137,13 @@ fn game_size_is_measured_apart_from_the_pack() {
         .unwrap()
         .set_modified(next_time)
         .unwrap();
-    lib.refresh(&l.repo, "0.1.11");
+    lib.refresh(&l.packer(), "0.1.11");
     assert_eq!(lib.records[0].extra.get("stamp"), saved_pack_stamp.as_ref());
     assert_eq!(lib.rows()[0].size, "1 MB");
     assert_eq!(lib.rows()[0].game_size, "0.1 GB");
 
     std::fs::remove_file(&built.game).unwrap();
-    lib.refresh(&l.repo, "0.1.11");
+    lib.refresh(&l.packer(), "0.1.11");
     assert_eq!(lib.rows()[0].size, "1 MB");
     assert_eq!(lib.rows()[0].game_size, "");
 }
@@ -191,18 +192,71 @@ fn out_of_date_after_a_profile_change_and_a_new_peanuts_native() {
     let profile = l.repo.join("dm/games").join(APP).join("game.tsv");
     let old = std::fs::read_to_string(&profile).unwrap();
     std::fs::write(&profile, format!("{old}build\tv458752\t1.5.0\tmain=00\n")).unwrap();
-    lib.refresh(&l.repo, "0.1.11");
+    lib.refresh(&l.packer(), "0.1.11");
     assert_eq!(
         (lib.rows()[0].state.as_str(), lib.rows()[0].why.as_str()),
         ("old", "New profile since you built it")
     );
     std::fs::write(&profile, old).unwrap();
-    lib.refresh(&l.repo, "0.1.11");
+    lib.refresh(&l.packer(), "0.1.11");
     assert_eq!(lib.rows()[0].state, "ready");
     assert_eq!(
-        library::judge(&lib.records[0], &l.repo, "0.1.12"),
+        library::judge(&lib.records[0], &l.packer(), "0.1.12"),
         ("old".into(), "Built for Peanuts Native 0.1.11".into())
     );
+}
+
+#[test]
+fn a_pack_built_again_without_a_kit_names_none() {
+    let l = Lib::new();
+    let pack = l.t.0.join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    library::record_kit(&pack, "").unwrap();
+    library::record_kit(&pack, "peanuts/one 1.0.0 ab").unwrap();
+    assert!(pack.join("pnk.tsv").is_file());
+    library::record_kit(&pack, "").unwrap();
+    assert!(!pack.join("pnk.tsv").exists());
+}
+
+#[test]
+fn a_newer_build_kit_is_told_apart_from_a_new_packer() {
+    let l = Lib::new();
+    let mut lib = l.open();
+    let kit = |v: &str| Kit {
+        version: v.into(),
+        sha256: format!("sha{v}"),
+        ..Kit::default()
+    };
+    let packer = |v: &str| {
+        let game = Indexed {
+            kit: Some(kit(v)),
+            ..Indexed::default()
+        };
+        Packer {
+            // a new packer's folder: no profile of the game in it, which says nothing about the pack
+            repo: l.t.0.join("new packer"),
+            tables: Tables::Index(Some(std::sync::Arc::new([(APP.to_string(), game)].into()))),
+            ..Packer::default()
+        }
+    };
+    let built = Built {
+        kit: Some(kit("1.2.3")),
+        ..l.built(&l.t.0.join("case"))
+    };
+    lib.add(&built, &l.repo, None).unwrap();
+    lib.refresh(&packer("1.2.3"), "0.1.11");
+    assert_eq!(
+        (lib.rows()[0].state.as_str(), lib.rows()[0].kit.as_str()),
+        ("ready", "1.2.3")
+    );
+    lib.refresh(&packer("1.2.4"), "0.1.11");
+    assert_eq!(
+        (lib.rows()[0].state.as_str(), lib.rows()[0].why.as_str()),
+        ("kit", "Kit 1.2.4 is there, this pack has 1.2.3")
+    );
+    // the kit is known after a restart
+    let again = l.open();
+    assert_eq!(library::kit(&again.records[0]), Some(kit("1.2.3")));
 }
 
 #[test]
@@ -212,7 +266,7 @@ fn a_pack_folder_that_is_gone_is_missing() {
     let built = l.built(&l.t.0.join("case"));
     lib.add(&built, &l.repo, None).unwrap();
     std::fs::rename(&built.pack, format!("{}-moved", built.pack)).unwrap();
-    lib.refresh(&l.repo, "0.1.11");
+    lib.refresh(&l.packer(), "0.1.11");
     assert_eq!(lib.rows()[0].state, "missing");
 }
 
@@ -287,7 +341,7 @@ fn packs_built_before_the_library_are_found() {
     assert_eq!(got, (APP, "Sample Game", "1.4.1", built.game.as_str()));
     assert_eq!(f.extra["before"], json!(true));
     assert_eq!(
-        library::judge(f, &l.repo, "0.1.12"),
+        library::judge(f, &l.packer(), "0.1.12"),
         ("ready".into(), String::new())
     );
     // the first start finds them once

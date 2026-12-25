@@ -132,5 +132,6 @@ fn main() {
             .expect("the icon and the version");
         println!("cargo::rustc-link-lib=dwmapi");
         println!("cargo::rustc-link-lib=shell32");
+        println!("cargo::rustc-link-lib=ole32");
     }
 }

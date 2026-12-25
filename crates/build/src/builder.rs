@@ -115,7 +115,12 @@ struct Snapshot {
 enum Work {
     Read(u64, Vec<Found>),
     QueueRead(String, Vec<String>, Options, Vec<Found>),
-    More(u64, Game, Vec<String>, BTreeMap<String, Vec<Title>>),
+    More(
+        u64,
+        Game,
+        Vec<String>,
+        (BTreeMap<String, Vec<Title>>, BTreeMap<String, String>),
+    ),
     Search(u64, Option<FoundUpdate>),
     Support(String, Support),
     Phones(String, bool),
@@ -188,6 +193,7 @@ pub struct Builder {
     job: Option<Job>,
     running: Running,
     copying: bool,
+    copy_only: bool,
     stopping: Arc<AtomicBool>,
     problems: Vec<String>,
     steps: Vec<&'static str>,
@@ -240,6 +246,7 @@ impl Builder {
             job: None,
             running: Running::Build,
             copying: false,
+            copy_only: false,
             stopping: Arc::new(AtomicBool::new(false)),
             problems: Vec::new(),
             steps: Vec::new(),
@@ -344,11 +351,12 @@ impl Builder {
                 } else {
                     found
                 };
+                self.say_unread(&found);
                 self.queue.add_found(found, &options, &self.output);
                 self.changed();
             }
-            Work::More(number, game, new, read) if number == self.read_number => {
-                let (ok, refused) = judge_added(&read, &new, &game);
+            Work::More(number, game, new, (read, unread)) if number == self.read_number => {
+                let (ok, refused) = judge_added(&read, &unread, &new, &game);
                 if ok.is_empty() {
                     self.more = More {
                         checking: false,
@@ -508,7 +516,7 @@ impl Builder {
         self.changed();
         self.spawn(move || {
             let read = importer
-                .map(|i| crate::game::probe(i.as_ref(), &new, &keys))
+                .map(|i| crate::game::probe_told(i.as_ref(), &new, &keys))
                 .unwrap_or_default();
             Work::More(number, game, new, read)
         });
@@ -614,11 +622,20 @@ impl Builder {
         });
     }
 
+    /// Files that went on the list with their games and could not be read.
+    fn say_unread(&mut self, found: &[Found]) {
+        let unread: Vec<String> = found.iter().flat_map(|f| f.unread.clone()).collect();
+        if !unread.is_empty() {
+            self.toast(&unread.join("\n"));
+        }
+    }
+
     fn read_done(&mut self, mut found: Vec<Found>) {
         self.more.checking = false;
         if found.len() > 1 {
             // files of several games: one entry each
             let options = self.options.clone();
+            self.say_unread(&found);
             self.queue.add_found(found, &options, &self.output);
             self.clear_game();
             if std::mem::take(&mut self.go) && self.queue.waiting() > 0 {
@@ -639,6 +656,10 @@ impl Builder {
             return;
         }
         self.game = f.game;
+        if !f.unread.is_empty() {
+            self.go = false; // a file picked with the game is not in it: the player sees that before a build
+            self.more.refused = f.unread;
+        }
         self.refresh_space();
         self.set_state("ready");
         self.look_for_update();
@@ -728,6 +749,8 @@ impl Builder {
             any_version: o.any_version,
             force_nup: o.force_nup,
             dry_run: o.dry_run,
+            own_profile: self.packer.own_profile(&self.game.app),
+            collection: !self.game.support.members.is_empty(),
             made_by: format!("Peanuts Native Builder {}", self.builder_version)
                 .trim()
                 .into(),
@@ -813,6 +836,9 @@ impl Builder {
         let stopped = self.stopping.load(Ordering::SeqCst);
         match got {
             Ok(packer) if !stopped => {
+                if !packer.peanuts.is_empty() {
+                    self.peanuts = packer.peanuts.clone(); // what the pack is recorded as built for
+                }
                 // the game tables stay where they came from (the kit index)
                 self.packer = Packer {
                     tables: std::mem::take(&mut self.packer.tables),
@@ -821,8 +847,22 @@ impl Builder {
                 self.kits_ready = true;
                 self.state = "ready";
                 if !self.build(entry) {
+                    // it said why; the list goes on with the next game
                     self.kits_ready = false;
+                    self.started = None;
                     self.set_state("ready");
+                    if !entry.is_empty() {
+                        self.problem = Problem {
+                            title: "The build did not start".into(),
+                            advice:
+                                "Look at Save to: the folder has to be there and allow writing."
+                                    .into(),
+                            ..Problem::default()
+                        };
+                        if !self.after_build(entry, Some(1)) {
+                            self.events.push(Event::Finished);
+                        }
+                    }
                 }
             }
             got => {
@@ -876,7 +916,12 @@ impl Builder {
             Some(Hint::Progress { step, done, total }) => self.show_step(step, done, total, ""),
             Some(Hint::Step(step)) if step != self.progress.step => self.show_step(step, 0, 0, ""),
             Some(Hint::Problem(text)) => self.problems.push(text),
-            Some(Hint::PackOut(path)) => self.result.pack = path,
+            Some(Hint::PackOut(path, of)) => {
+                if self.result.pack.is_empty() {
+                    self.result.pack = path.clone();
+                }
+                self.result.packs.push((of, path));
+            }
             Some(Hint::GameOut(path)) => self.result.game = path,
             _ => {
                 if let Some(nup) = line.strip_prefix("importing into ") {
@@ -894,6 +939,9 @@ impl Builder {
             .map(|b| b.options.clone())
             .unwrap_or_default();
         let pack = self.result.pack.clone();
+        if code == 0 && !o.dry_run {
+            self.record_kits();
+        }
         if code == 0
             && o.push
             && !o.dry_run
@@ -901,17 +949,58 @@ impl Builder {
             && Path::new(&pack).is_dir()
             && self.phone.is_some()
         {
-            self.copy_built(pack, self.result.game.clone(), o.serial);
+            self.copy_built(self.result.game.clone(), o.serial);
         } else {
             self.build_end(Some(code), None);
         }
     }
 
+    /// Each finished pack names the kit it was built with, before it is copied anywhere.
+    fn record_kits(&mut self) {
+        let Some(built) = &self.built else { return };
+        for (of, pack) in &self.result.packs {
+            let kit = self.packer.kit_of(of, &built.game.app);
+            let identity = kit.map_or("", |k| &k.identity);
+            if Path::new(pack).is_dir()
+                && let Err(e) = crate::library::record_kit(Path::new(pack), identity)
+            {
+                self.log.add(&format!("[ERROR] {pack}: {e}"), "");
+            }
+        }
+    }
+
+    /// Copies the finished pack to the connected device without running the build again.
+    pub fn copy_to_phone(&mut self) {
+        if self.state != "done"
+            || self.copying
+            || self.result.dry_run
+            || !self.result.ready
+            || self.phone.is_none()
+        {
+            return;
+        }
+        let pack = self.result.pack.clone();
+        if pack.is_empty() || !Path::new(&pack).is_dir() {
+            return;
+        }
+        self.copy_only = true;
+        self.stopping.store(false, Ordering::SeqCst);
+        self.steps = vec!["copy"];
+        self.progress = Progress::default();
+        self.set_state("building");
+        self.copy_built(self.result.game.clone(), self.options.serial.clone());
+        self.changed();
+    }
+
     /// Copy to the phone after the build: only what changed, never half a pack on the phone.
-    fn copy_built(&mut self, pack: String, game: String, serial: String) {
+    fn copy_built(&mut self, game: String, serial: String) {
         self.copying = true; // Stop works while it copies
         self.show_step("copy", 0, 0, "");
-        self.log.add(&format!("Copying to the phone: {pack}"), "");
+        let packs: Vec<PathBuf> = self.result.packs.iter().map(|(_, p)| p.into()).collect();
+        for pack in &packs {
+            self.log
+                .add(&format!("Copying to the phone: {}", pack.display()), "");
+        }
         let (phone, stopping, tx) = (
             self.phone.clone().expect("a phone"),
             self.stopping.clone(),
@@ -921,19 +1010,71 @@ impl Builder {
             let shown = |p: Copying| {
                 let _ = tx.send(Work::Copying(p));
             };
-            let game = (!game.is_empty()).then(|| PathBuf::from(&game));
-            Work::Copied(phone.to_phone(
-                &serial,
-                Path::new(&pack),
-                game.as_deref(),
-                &shown,
-                &|| stopping.load(Ordering::SeqCst),
-            ))
+            let mut game = (!game.is_empty()).then(|| PathBuf::from(&game));
+            let mut all: Option<Copied> = None;
+            for pack in &packs {
+                // the game goes once, with the first pack; a collection's other packs beside it
+                let got = phone.to_phone(&serial, pack, game.take().as_deref(), &shown, &|| {
+                    stopping.load(Ordering::SeqCst)
+                });
+                match got {
+                    Ok(c) => {
+                        all = Some(match all {
+                            None => c,
+                            Some(a) => Copied {
+                                files: a.files + c.files,
+                                sent: format!("{} and {}", a.sent, c.sent),
+                                took: a.took + c.took,
+                                note: if a.note.is_empty() { c.note } else { a.note },
+                            },
+                        });
+                    }
+                    Err(e) => return Work::Copied(Err(e)),
+                }
+            }
+            Work::Copied(all.ok_or(CopyError::Other("no pack".into())))
         });
     }
 
     fn copied(&mut self, got: Result<Copied, CopyError>) {
         self.copying = false;
+        if std::mem::take(&mut self.copy_only) {
+            match got {
+                Ok(c) => {
+                    self.log.add(
+                        &format!(
+                            "Copied {} changed files ({}) in {:.0} s.",
+                            c.files, c.sent, c.took
+                        ),
+                        "",
+                    );
+                    if !c.note.is_empty() {
+                        self.log.add(&format!("[YELLOW] {}.", c.note), "");
+                        self.toast(&c.note.clone());
+                    } else {
+                        self.toast("Copied to the phone");
+                    }
+                    self.result.pushed = true;
+                }
+                Err(CopyError::Stopped(_)) => {
+                    self.log.add("Stopped copying to the phone.", "");
+                    self.toast("Stopped copying to the phone");
+                }
+                Err(CopyError::Transfer(t)) => {
+                    self.log.add(&format!("[ERROR] {t}"), "");
+                    self.toast(&format!("The pack was not copied. {t}"));
+                }
+                Err(CopyError::Other(t)) => {
+                    self.log.add(&format!("[ERROR] {t}"), "");
+                    self.toast(
+                        "The pack was not copied. Check the cable and that USB debugging is allowed",
+                    );
+                }
+            }
+            self.set_state("done");
+            self.changed();
+            return;
+        }
         match got {
             Ok(c) => {
                 self.log.add(
@@ -1004,26 +1145,31 @@ impl Builder {
             self.set_state(if failed { "failed" } else { "done" });
             if self.result.ready && !o.dry_run {
                 let g = &built.game;
-                let made = Built {
-                    app: g.app.clone(),
-                    name: g.name.clone(),
-                    version: g.version.clone(),
-                    kind: g.kind.clone(),
-                    dlc: g.dlc,
-                    inputs: built.inputs.clone(),
-                    pack: self.result.pack.clone(),
-                    game: self.result.game.clone(),
-                    options: serde_json::to_value(o).unwrap_or_default(),
-                    took,
-                    finished: local_time("%Y-%m-%dT%H:%M:%S"),
-                    builder: self.builder_version.clone(),
-                    peanuts: self.peanuts.clone(),
-                };
-                let cover = self.covers.join(format!("{}.png", g.app));
-                if let Err(e) = self.library.add(&made, &self.packer.repo, Some(cover)) {
-                    self.log.add(&format!("[ERROR] {e}"), "");
+                for (of, pack) in self.result.packs.clone() {
+                    let member = g.support.members.iter().find(|m| m.app == of);
+                    let app = member.map_or(&g.app, |m| &m.app);
+                    let made = Built {
+                        app: app.clone(),
+                        name: member.map_or(&g.name, |m| &m.name).clone(),
+                        version: g.version.clone(),
+                        kind: g.kind.clone(),
+                        dlc: g.dlc,
+                        inputs: built.inputs.clone(),
+                        pack,
+                        game: self.result.game.clone(),
+                        options: serde_json::to_value(o).unwrap_or_default(),
+                        took,
+                        finished: local_time("%Y-%m-%dT%H:%M:%S"),
+                        builder: self.builder_version.clone(),
+                        peanuts: self.peanuts.clone(),
+                        kit: self.packer.kit_of(&of, &g.app).cloned(),
+                    };
+                    let cover = self.covers.join(format!("{}.png", g.app));
+                    if let Err(e) = self.library.add(&made, &self.packer.repo, Some(cover)) {
+                        self.log.add(&format!("[ERROR] {e}"), "");
+                    }
+                    self.events.push(Event::PackBuilt(Box::new(made)));
                 }
-                self.events.push(Event::PackBuilt(Box::new(made)));
             }
         } else {
             let stopping = self.stopping.load(Ordering::SeqCst);
@@ -1163,8 +1309,8 @@ impl Builder {
 
     /// Export the built pack, with its game file, into a folder of the user's.
     pub fn export_to(&mut self, target: &str) {
-        let (pack, game) = (self.result.pack.clone(), self.result.game.clone());
-        if target.is_empty() || pack.is_empty() || !self.busy.is_empty() {
+        let (packs, game) = (self.result.packs.clone(), self.result.game.clone());
+        if target.is_empty() || packs.is_empty() || !self.busy.is_empty() {
             return;
         }
         self.busy = "export";
@@ -1172,7 +1318,11 @@ impl Builder {
         let target = PathBuf::from(target);
         self.spawn(move || {
             Work::Exported(
-                build::export_for_phone(&game, Path::new(&pack), &target)
+                packs
+                    .iter()
+                    .map(|(_, pack)| build::export_for_phone(&game, Path::new(pack), &target))
+                    .collect::<std::io::Result<Vec<PathBuf>>>()
+                    .map(|made| made.into_iter().next().unwrap_or_default())
                     .map_err(|e| e.to_string()),
             )
         });
@@ -1484,6 +1634,6 @@ fn no_files(inputs: &[String]) -> Found {
         },
         inputs: inputs.to_vec(),
         problem: Some(("The game files could not be read".into(), String::new())),
-        need_keys: false,
+        ..Found::default()
     }
 }

@@ -11,6 +11,7 @@ A game chosen from its files often comes without the update its profile wants: t
 - When the files hold a newer update than the profile knows, the words add "The files have a newer one, v<number>."
 - When the profile supports only the base game, the words say so and ask to remove the update from the game's files.
 - A game from a `.nup` or a dump folder gets the same words, with "Build it from the game files with that update." instead of the button's name.
+- A `.nup` whose name has no `[title ID]` or `[v<number>]`, such as one the app saved on a device, is read for them: its first package records name the game and its newest update (`nup_inside`).
 - An update's title ID is the base game's title ID with 800 as its last three hex digits.
 
 ## Add update or DLC

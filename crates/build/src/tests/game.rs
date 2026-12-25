@@ -138,7 +138,10 @@ fn parse_progress_lines() {
     assert_eq!(parse_progress_line("probing the inputs"), None);
     assert_eq!(
         parse_progress_line("pack: C:\\games\\0100-work\\android-pack"),
-        Some(Hint::PackOut("C:\\games\\0100-work\\android-pack".into()))
+        Some(Hint::PackOut(
+            "C:\\games\\0100-work\\android-pack".into(),
+            String::new()
+        ))
     );
     assert_eq!(
         parse_progress_line("game:   C:\\g.nup (dry run: nothing written)"),
@@ -186,6 +189,19 @@ fn problems_in_words() {
         "prod.keys is missing"
     );
     assert_eq!(explain_problem(&[]).0, "The build did not finish");
+    let of = |line: &str| explain_problem(&["C: may be too small".into(), line.into()]);
+    assert_eq!(
+        of("D:/a.nsp: no ticket for its rights id 0100").0,
+        "A game file has no ticket"
+    );
+    assert_eq!(
+        of("[RED] pack_android.py failed (exit code 1)").0,
+        "The build did not finish",
+        "a warning is not why it stopped"
+    );
+    let kit = of("[RED] patch_nso.py ended with exit code 2 on main: no match for hook 3");
+    assert_eq!(kit.0, "The build kit does not fit this game");
+    assert!(kit.1.contains("did not go in: main: no match for hook 3."));
     let missing = "FileNotFoundError: [Errno 2] No such file or directory: 'C:\\B\\upstream\\dm\\gfx\\../ios/tools/ios_metal.py'";
     assert_eq!(
         explain_problem(&[
@@ -470,6 +486,64 @@ fn tool_env_finds_the_linux_kits_dotnet() {
 }
 
 #[test]
+fn tool_env_names_what_the_kit_brings_ready_made() {
+    let t = Temp::new();
+    let ext = if cfg!(windows) { "dll" } else { "so" };
+    let passes = put(&t.0.join("native").join(format!("libdmsh_spvn.{ext}")), b"");
+    put(&t.0.join("native").join("libSPIRV-Tools-shared.so"), b"");
+    let env = tool_env(
+        &Packer {
+            python: t.0.join("env").join("python.exe"),
+            repo: t.0.join("upstream"),
+            ..Packer::default()
+        },
+        None,
+        [("SPIRV_VAL".to_string(), "mine".to_string())],
+    );
+    assert_eq!(env["DMSH_VK_SPVN"], s(&passes));
+    assert_eq!(env["SPIRV_VAL"], "mine"); // the user's own stays
+    assert!(!env.contains_key("DM_REWRITE_NATIVE")); // an older kit without it
+}
+
+#[test]
+fn a_nup_says_its_game_inside_when_its_name_does_not() {
+    let t = Temp::new();
+    let package = |title: u64, version: u32, kind: u8| {
+        let mut p = [0u8; 0x40];
+        p[..8].copy_from_slice(&title.to_le_bytes());
+        p[0x14..0x18].copy_from_slice(&version.to_le_bytes());
+        p[0x18] = kind;
+        p
+    };
+    let mut nup = vec![0u8; 0x80 + 0x30];
+    nup[..4].copy_from_slice(b"NUP\x01");
+    nup[0x08] = 0x80;
+    nup[0x48] = 3;
+    nup.extend(package(0x0100000000010000, 0, 0));
+    nup.extend(package(0x0100000000010800, 393216, 1));
+    nup.extend(package(0x0100000000011001, 9, 2)); // an add-on
+    let file = put(&t.0.join("SUPER MARIO ODYSSEY.nup"), &nup);
+    assert_eq!(
+        nup_inside(&file),
+        Some(("0100000000010000".to_string(), 393216))
+    );
+    let args = BuildArgs {
+        inputs: vec![s(&file)],
+        output: s(&t.0.join("out")),
+        ..BuildArgs::default()
+    };
+    let cmd = build_command(&Packer::default(), &args).unwrap();
+    let pack = t.0.join("out/0100000000010000-work/android-pack");
+    assert_eq!(
+        PathBuf::from(&cmd[cmd.iter().position(|c| c == "--out").unwrap() + 1]),
+        pack
+    );
+    nup.truncate(0x80 + 0x30 + 0x40); // a copy cut off
+    assert_eq!(nup_inside(&put(&t.0.join("cut.nup"), &nup)), None);
+    assert_eq!(nup_inside(&put(&t.0.join("other.nup"), b"NUP")), None);
+}
+
+#[test]
 fn tool_env_ignores_latest_placeholder_sha() {
     let t = Temp::new();
     put(
@@ -704,4 +778,181 @@ fn profiles_and_games_are_read_in_either_layout() {
         hashes[0], hashes[1],
         "same profile files give the same hash in both layouts"
     );
+}
+
+#[test]
+fn indexed_game_without_builds_is_ready_until_pnk_is_downloaded() {
+    let t = Temp::new();
+    let mut index = std::collections::BTreeMap::new();
+    index.insert(
+        ONE.to_string(),
+        Indexed {
+            name: "SAMPLE".into(),
+            ..Indexed::default()
+        },
+    );
+    index.insert(
+        "0100000000030000".to_string(),
+        Indexed {
+            name: "LATER".into(),
+            waits: "0.2.4".into(),
+            ..Indexed::default()
+        },
+    );
+    let p = Packer {
+        python: "python".into(),
+        repo: t.0.clone(),
+        tables: Tables::Index(Some(std::sync::Arc::new(index))),
+        ..Packer::default()
+    };
+    assert_eq!(p.support(ONE, Some(0)).support, "ready");
+    assert_eq!(p.support("0100000000000000", Some(0)).support, "profile");
+    let later = p.support("0100000000030000", Some(0));
+    assert_eq!(
+        (later.support.as_str(), later.needs.as_str()),
+        ("newer", "0.2.4")
+    );
+}
+
+#[test]
+fn a_collection_builds_the_games_in_it() {
+    const APP: &str = "010090C022978000";
+    let t = Temp::new();
+    let game = |name: &str, builds: &[(u64, &str)], waits: &str| Indexed {
+        name: name.into(),
+        builds: builds.iter().map(|(n, v)| (*n, v.to_string())).collect(),
+        waits: waits.into(),
+        ..Indexed::default()
+    };
+    let packer = |waits: &str| {
+        let games = [
+            (
+                "010090C022978001".to_string(),
+                game("First", &[(0, "1.0.0")], ""),
+            ),
+            (
+                "010090C022978003".to_string(),
+                game("Third", &[(0, "1.0.0")], waits),
+            ),
+            (ONE.to_string(), game("Alone", &[(0, "1.0.0")], "")),
+        ];
+        Packer {
+            repo: t.0.clone(),
+            tables: Tables::Index(Some(std::sync::Arc::new(games.into()))),
+            ..Packer::default()
+        }
+    };
+    let s = packer("").support(APP, Some(0));
+    let names: Vec<&str> = s.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(
+        (s.support.as_str(), names),
+        ("ready", vec!["First", "Third"])
+    );
+    assert_eq!(packer("0.2.4").support(APP, Some(0)).support, "newer");
+    assert!(packer("").support(ONE, Some(0)).members.is_empty());
+    assert!(
+        packer("").members("010090C022978001").is_empty(),
+        "a program is no collection"
+    );
+
+    // each pack says which game it is of
+    assert_eq!(
+        parse_progress_line(
+            "pack:   D:/out/010090C022978003-work/android-pack  (010090C022978003)"
+        ),
+        Some(Hint::PackOut(
+            "D:/out/010090C022978003-work/android-pack".into(),
+            "010090C022978003".into()
+        ))
+    );
+}
+
+/// Says of the DLC what nximport_cli prints on stderr for it.
+struct Told(&'static str);
+
+impl Importer for Told {
+    fn probe(&self, _keys: &str, files: &[String]) -> String {
+        let mut text = probe_text(
+            &files
+                .iter()
+                .filter(|f| !f.contains("dlc"))
+                .map(|f| title(f, ONE, ONE, "base", 0, "Game"))
+                .collect::<Vec<_>>(),
+        );
+        for f in files.iter().filter(|f| f.contains("dlc")) {
+            text += &format!("{f}: {}\n", self.0.replace("{f}", f));
+        }
+        text
+    }
+
+    fn icon(&self, _keys: &str, _file: &str, _app: &str, _out: &Path) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_kits_settings_go_into_the_pack_when_the_packer_takes_them() {
+    let t = Temp::new();
+    let p = packer(&t.0);
+    put(&t.0.join("scripts/peanuts_build.py"), b"");
+    let pack = t.0.join("scripts/pack_android.py");
+    put(&pack, b"ap.add_argument('--own-profile')");
+    assert!(!p.own_profile(ONE), "no .pnk kit was placed");
+    std::fs::create_dir_all(t.0.join("games").join(format!("{ONE}.pnk-base"))).unwrap();
+    assert!(p.own_profile(ONE));
+    put(&pack, b"ap.add_argument('--made-by')"); // 0.2.2: it refuses the option
+    assert!(!p.own_profile(ONE));
+
+    let args = BuildArgs {
+        inputs: vec!["game.nsp".into()],
+        own_profile: true,
+        ..BuildArgs::default()
+    };
+    let cmd = build_command(&p, &args).unwrap();
+    assert_eq!(cmd[cmd.len() - 2..], ["--", "--own-profile"]);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_says_the_importers_reason() {
+    let t = Temp::new();
+    let dlc = s(&put(&t.0.join("dlc.nsp"), b""));
+    let base = s(&put(&t.0.join("base.nsp"), b""));
+    let game = Game {
+        app: ONE.into(),
+        ..Game::default()
+    };
+    let why = |told: &'static str| {
+        let (read, unread) = probe_told(&Told(told), std::slice::from_ref(&dlc), "prod.keys");
+        judge_added(&read, &unread, std::slice::from_ref(&dlc), &game).1
+    };
+    assert_eq!(
+        why("cannot open {f}: Permission denied"),
+        ["dlc.nsp could not be read: cannot open dlc.nsp: Permission denied."]
+    );
+    assert_eq!(
+        why("no titlekek_10 in your keys"),
+        ["dlc.nsp could not be read: no titlekek_10 in your keys. Check that prod.keys fits it."]
+    );
+
+    // picked together with its game: the game is there, and the DLC is not left out without a word
+    let packer = Packer::default();
+    let reader = Reader {
+        packer: &packer,
+        importer: Some(&Told("{f}: too small")),
+        keys: "prod.keys",
+        covers: &t.0,
+    };
+    let found = reader.inspect(&[base, dlc.clone()]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].problem, None);
+    assert_eq!(
+        found[0].unread,
+        ["dlc.nsp could not be read: dlc.nsp: too small."]
+    );
+    let alone = reader.inspect(std::slice::from_ref(&dlc));
+    assert_eq!(
+        alone[0].problem.as_ref().map(|p| p.1.as_str()),
+        Some("dlc.nsp could not be read: dlc.nsp: too small.")
+    );
+    assert!(!alone[0].need_keys); // other keys would not help
 }

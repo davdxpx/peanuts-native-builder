@@ -11,6 +11,11 @@ on:
   schedule:
     - cron: '30 4 * * *'
   workflow_dispatch:
+    inputs:
+      peanuts_tag:
+        description: The release tag of Peanuts Native to build for, such as a pre-release's (empty means its latest release)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -34,9 +39,11 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          WANT_TAG: ${{ inputs.peanuts_tag }}
         run: |
           set -euo pipefail
-          TAG=$(gh api repos/igawa6/peanuts-native/releases/latest --jq '.tag_name')
+          # a tag asked for must be a release's; else the latest release, which is never a pre-release
+          TAG=$(gh api "repos/igawa6/peanuts-native/releases/${WANT_TAG:+tags/}${WANT_TAG:-latest}" --jq '.tag_name')
           VER=$(echo "$TAG" | sed -E 's/^v//; s/-.*//')
           COMMIT=$(gh api "repos/igawa6/peanuts-native/commits/${TAG}" --jq '.sha[:8]')
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
@@ -58,17 +65,11 @@ jobs:
               WANT="$WANT $LIST"
             fi
           done
-          # each line of versions has its own kits release, as the app's Kits.tag reads it: kits for 0.1.x, kits-0.2 for every 0.2.x
-          KITS=$(echo "$VER" | awk -F. '{ print ($1 == 0 && $2 <= 1) ? "kits" : "kits-" $1 "." $2 }')
-          if [ -n "$WANT" ] && ! gh release download "$KITS" --repo igawa6/peanuts-native --pattern "kits-${VER}.tsv" --pattern "kits-${VER}.tsv.sig" 2>/dev/null; then
-            echo "The ${KITS} release has no kits-${VER}.tsv yet: a builder could not use the packer kit."
+          # Verify the rolling peanuts-kits feed is published before building a new packer kit.
+          if [ -n "$WANT" ] && ! gh release download --repo davdxpx/peanuts-kits --pattern "feed.json" --pattern "feed.json.sig" 2>/dev/null; then
+            echo "The latest davdxpx/peanuts-kits release has no feed.json and feed.json.sig yet: a builder could not use the packer kit."
             WANT=""
           elif [ -n "$WANT" ]; then
-            # kits/ since the restructure day of Peanuts Native 0.2.1, peanuts/kits/ before it
-            KEY=$(gh api "repos/igawa6/peanuts-native/contents/kits/signing-key.pub?ref=${TAG}" --jq '.content' 2>/dev/null) ||
-              KEY=$(gh api "repos/igawa6/peanuts-native/contents/peanuts/kits/signing-key.pub?ref=${TAG}" --jq '.content')
-            printf '%s' "$KEY" | base64 -d > signing-key.pub
-            openssl dgst -sha256 -verify signing-key.pub -signature "kits-${VER}.tsv.sig" "kits-${VER}.tsv"
             echo "Peanuts Native ${VER} (${COMMIT}): building the packer kits of:${WANT}"
           fi
           case "$WANT" in *"packers.json"*) echo "windows=true" >> "$GITHUB_OUTPUT";; *) echo "windows=false" >> "$GITHUB_OUTPUT";; esac
@@ -116,6 +117,10 @@ jobs:
             exit 1
           fi
 
+      - name: nximport_cli.exe reads file names in UTF-8
+        shell: pwsh
+        run: python .github/scripts/utf8_manifest.py dist\packer\tools\nximport_cli.exe
+
       - name: Packer environment (Python 3.14, .NET)
         shell: pwsh
         run: |
@@ -124,7 +129,7 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-win-64" -OutFile "micromamba.exe" -MaximumRetryCount 3 -RetryIntervalSec 5
           if ((Get-FileHash micromamba.exe -Algorithm SHA256).Hash.ToLower() -ne "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a") { throw "micromamba.exe is not the pinned 2.10.0-0" }
           $envYml = if (Test-Path upstream\packer\environment.yml) { "upstream\packer\environment.yml" } else { "upstream\android\environment.yml" }
-          .\micromamba.exe create -y -p dist\packer\env -f $envYml
+          .\micromamba.exe create -y -p "$PWD\dist\packer\env" -f $envYml
 
       - name: Pre-compile _nxyaz0 and _nxaes Python C extensions
         shell: msys2 {0}
@@ -157,7 +162,9 @@ jobs:
           }
           # both layouts: VERSION and release\ since the restructure day of Peanuts Native 0.2.1, peanuts\ before it
           foreach ($f in @("dm\ios\tools\ios_metal.py", "VERSION", "release\games.tsv", "release\games.json", "release\release-titles.txt",
-                           "peanuts\VERSION", "peanuts\games.tsv", "peanuts\games.json", "peanuts\release-titles.txt")) {
+                           "peanuts\VERSION", "peanuts\games.tsv", "peanuts\games.json", "peanuts\release-titles.txt",
+                           # the epochs a kit with a baseline row is checked against
+                           "peanuts-docs\reference\env_switches.tsv", "peanuts-docs\reference\env_gates_retired.tsv")) {
             if (Test-Path "upstream\$f") {
               $dest = "dist\packer\upstream\$f"
               New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
@@ -169,6 +176,10 @@ jobs:
             branch = "${{ needs.check.outputs.tag }}"
             sha = "${{ needs.check.outputs.commit }}"
           } | ConvertTo-Json | Set-Content -Encoding UTF8 dist\packer\upstream\.builder_upstream.json
+
+      - name: The packer's slow parts in C, and the shader check as a library
+        shell: msys2 {0}
+        run: bash .github/scripts/native_passes.sh dist/packer
 
       - name: Verify the packer environment and the importer
         shell: pwsh

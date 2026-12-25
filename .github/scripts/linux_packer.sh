@@ -61,7 +61,8 @@ for dir in games engine/gfx/nvn engine/host engine/peanuts/profile engine/peanut
   fi
 done
 for f in dm/ios/tools/ios_metal.py VERSION release/games.tsv release/games.json release/release-titles.txt \
-         peanuts/VERSION peanuts/games.tsv peanuts/games.json peanuts/release-titles.txt; do
+         peanuts/VERSION peanuts/games.tsv peanuts/games.json peanuts/release-titles.txt \
+         peanuts-docs/reference/env_switches.tsv peanuts-docs/reference/env_gates_retired.tsv; do  # the epochs a kit with a baseline row is checked against
   if [ -f "$UP/$f" ]; then
     mkdir -p "$KIT/upstream/$(dirname "$f")"
     cp "$UP/$f" "$KIT/upstream/$f"
@@ -80,6 +81,9 @@ for mod in nxyaz0 nxaes; do
   gcc -O2 -Wall -fPIC -shared "-ffile-prefix-map=$UP/$ENGINE/peanuts/pack_worker=$ENGINE/peanuts/pack_worker" -I "$INC" \
     -o "$PYMOD/_${mod}${EXT}" "$UP/$ENGINE/peanuts/pack_worker/${mod}.c"
 done
+
+echo "=== the packer's slow parts in C (native/)"
+bash "$(dirname "$0")/native_passes.sh" "$KIT"
 
 echo "=== the Oodle worker ($BUILD/ooz/unoodle; its GPL source is in upstream/$TP/ooz)"
 sh "$UP/$TP/ooz/build.sh" "$KIT/upstream/$BUILD/ooz/unoodle" g++ -static-libstdc++ -static-libgcc

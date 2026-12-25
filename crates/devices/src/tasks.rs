@@ -192,6 +192,11 @@ pub fn plan(devices: &[PlanDevice], records: &[Map<String, Value>]) -> Plan {
                 "Update Peanuts Native on the {} first. Until then the PC builds nothing for it.",
                 d.name
             ));
+        } else if games.iter().any(|g| s(g, "state") == "update_builder") {
+            notes.push(format!(
+                "The {} has a newer Peanuts Native. Update the builder first. Until then the PC builds nothing for it.",
+                d.name
+            ));
         }
         let picture = if d.picture.is_empty() {
             "phone".to_string()
@@ -563,10 +568,19 @@ fn after_of(t: &Task) -> Vec<String> {
 }
 
 /// What a build that ended means for a copy waiting for it.
-pub fn built(build: &Task) -> Ending {
+pub fn built(build: &Task, copy: &Task) -> Ending {
     let state = field(build, "state");
     let result = obj(&build.extra, "result");
-    let pack = s(result, "pack");
+    // a collection's build makes a pack for each game in it
+    let own = s(
+        obj(result, "packs"),
+        &field(copy, "title_id").to_uppercase(),
+    );
+    let pack = if own.is_empty() {
+        s(result, "pack")
+    } else {
+        own
+    };
     if (state == "ready" || state == "copied") && !pack.is_empty() {
         return Ending::Takes {
             pack: pack.into(),
@@ -625,7 +639,7 @@ pub fn next_steps(
                 waits.insert(r.id.clone(), "Waits for its build".to_string());
                 continue;
             }
-            let got = built(dep);
+            let got = built(dep, r);
             let ended = matches!(got, Ending::End(..));
             ends.insert(r.id.clone(), got);
             if ended {

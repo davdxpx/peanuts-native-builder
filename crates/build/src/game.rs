@@ -6,6 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -43,6 +44,34 @@ pub fn title_id(name: &str) -> String {
         .captures(name)
         .map(|m| m[1].to_uppercase())
         .unwrap_or_default()
+}
+
+/// The title ID and the newest version a .nup names inside, for one whose name says neither: the first package records after its
+/// superblock and TOC header (github.com/a55uka/nup SPEC.md). A program or update ID counts as its game's. None for any other file.
+pub fn nup_inside(nup: &Path) -> Option<(String, u64)> {
+    let mut f = std::fs::File::open(nup).ok()?;
+    let mut head = [0u8; 0x80];
+    f.read_exact(&mut head).ok()?;
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    if !head.starts_with(b"NUP\x01") {
+        return None;
+    }
+    f.seek(SeekFrom::Start(u64_at(&head, 0x08).checked_add(0x30)?))
+        .ok()?;
+    let mut found: Option<(String, u64)> = None;
+    for _ in 0..u32_at(&head, 0x48).min(1024) {
+        let mut package = [0u8; 0x40];
+        f.read_exact(&mut package).ok()?;
+        // 0 the base, 1 an update; the others are add-ons
+        if package[0x18] > 1 {
+            continue;
+        }
+        let version = u64::from(u32_at(&package, 0x14));
+        let newest = found.as_ref().map_or(0, |(_, v)| *v).max(version);
+        found = Some((format!("{:016X}", u64_at(&package, 0) & !0xFFF), newest));
+    }
+    found
 }
 
 /// A path as Windows compares it: case and separators do not matter there.
@@ -117,9 +146,43 @@ pub fn parse_probe(text: &str) -> Vec<Title> {
     titles
 }
 
+/// Why the probe could not read `path`, in the importer's own words; None when it said nothing about it.
+fn probe_why(text: &str, path: &str) -> Option<String> {
+    let of_file = format!("{path}: ");
+    let why = text.lines().find_map(|l| {
+        l.strip_prefix(&of_file)
+            .or_else(|| l.strip_prefix("keys: "))
+    })?;
+    // the importer names the file again in most of its errors
+    Some(why.trim().replace(path, &path_name(Path::new(path))))
+}
+
+/// What is said of a file that could not be read. Only an error about keys, or none at all, points at prod.keys.
+fn unread_words(path: &str, why: Option<&str>) -> String {
+    let file = path_name(Path::new(path));
+    match why {
+        Some(w) if about_keys(Some(w)) => {
+            format!("{file} could not be read: {w}. Check that prod.keys fits it.")
+        }
+        Some(w) => format!("{file} could not be read: {w}."),
+        None => {
+            format!(
+                "{file} could not be read. Check that it is complete and that prod.keys fits it."
+            )
+        }
+    }
+}
+
+fn about_keys(why: Option<&str>) -> bool {
+    why.is_none_or(|w| {
+        let w = w.to_lowercase();
+        w.contains("key") || w.contains("ticket")
+    })
+}
+
 /// The game importer (nximport_cli). Tests put a stand-in here.
 pub trait Importer: Send + Sync {
-    /// The probe's output for these files ("" when it cannot run).
+    /// The probe's output for these files, its errors (`<file>: <why>`) after it ("" when it cannot run).
     fn probe(&self, keys: &str, files: &[String]) -> String;
     /// Writes the game's icon to `out`; false when there is none.
     fn icon(&self, keys: &str, file: &str, app: &str, out: &Path) -> bool;
@@ -157,7 +220,12 @@ impl Importer for ImporterExe {
         let mut args = vec!["--keys", keys, "probe"];
         args.extend(files.iter().map(String::as_str));
         self.run(&args)
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .map(|o| {
+                let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+                text.push('\n');
+                text.push_str(&String::from_utf8_lossy(&o.stderr));
+                text
+            })
             .unwrap_or_default()
     }
 
@@ -182,14 +250,24 @@ pub fn probe(
     paths: &[String],
     keys: &str,
 ) -> BTreeMap<String, Vec<Title>> {
+    probe_told(importer, paths, keys).0
+}
+
+/// [`probe`], and what is said of each file it could not read.
+pub fn probe_told(
+    importer: &dyn Importer,
+    paths: &[String],
+    keys: &str,
+) -> (BTreeMap<String, Vec<Title>>, BTreeMap<String, String>) {
     if keys.is_empty() {
-        return BTreeMap::new();
+        return Default::default();
     }
-    let mut titles = Vec::new();
-    for chunk in paths.chunks(PROBE_AT_ONCE) {
-        titles.extend(parse_probe(&importer.probe(keys, chunk)));
-    }
-    paths
+    let text: String = paths
+        .chunks(PROBE_AT_ONCE)
+        .map(|chunk| importer.probe(keys, chunk) + "\n")
+        .collect();
+    let titles = parse_probe(&text);
+    let read: BTreeMap<String, Vec<Title>> = paths
         .iter()
         .map(|p| {
             let k = same_file(p);
@@ -200,7 +278,13 @@ pub fn probe(
                 .collect();
             (p.clone(), own)
         })
-        .collect()
+        .collect();
+    let unread = read
+        .iter()
+        .filter(|(_, own)| own.is_empty())
+        .map(|(p, _)| (p.clone(), unread_words(p, probe_why(&text, p).as_deref())))
+        .collect();
+    (read, unread)
 }
 
 // ---- Profiles ----
@@ -208,13 +292,10 @@ pub fn probe(
 /// The game versions a profile supports, in the profile's order: {update number: the version players see}.
 pub type Builds = IndexMap<u64, String>;
 
-/// The versions `<games>/<app>/game.tsv` builds (`games/` or `dm/games/`); empty without a profile.
-pub fn profile_builds(repo: &Path, app: &str) -> Builds {
+/// Parses `build\tv<num>\t<version>...` rows from a `game.tsv` file in order.
+pub fn parse_game_tsv_builds(text: &str) -> Builds {
     let mut builds = Builds::new();
-    let Ok(bytes) = std::fs::read(base::upstream_games(repo).join(app).join("game.tsv")) else {
-        return builds;
-    };
-    for line in String::from_utf8_lossy(&bytes).lines() {
+    for line in text.lines() {
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() >= 3
             && f[0] == "build"
@@ -229,6 +310,14 @@ pub fn profile_builds(repo: &Path, app: &str) -> Builds {
     builds
 }
 
+/// The versions `<games>/<app>/game.tsv` builds (`games/` or `dm/games/`); empty without a profile.
+pub fn profile_builds(repo: &Path, app: &str) -> Builds {
+    let Ok(bytes) = std::fs::read(base::upstream_games(repo).join(app).join("game.tsv")) else {
+        return Builds::new();
+    };
+    parse_game_tsv_builds(&String::from_utf8_lossy(&bytes))
+}
+
 fn label(builds: &Builds, v: u64) -> String {
     builds.get(&v).cloned().unwrap_or_else(|| format!("v{v}"))
 }
@@ -238,6 +327,20 @@ fn label(builds: &Builds, v: u64) -> String {
 pub struct Indexed {
     pub name: String,
     pub builds: Builds,
+    /// The build kit a build takes now; None when none fits this packer.
+    pub kit: Option<Kit>,
+    /// The Peanuts Native version all its kits wait for; "" when one fits.
+    pub waits: String,
+}
+
+/// A version of a game's build kit.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Kit {
+    pub version: String,
+    pub sha256: String,
+    /// What the app calls this kit once it is installed (`PnkFeed::identity`), for the pack's own record; "" when it is not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity: String,
 }
 
 /// Where the game tables come from.
@@ -294,6 +397,7 @@ pub fn parse_index(text: &str, app: &str) -> Option<BTreeMap<String, Indexed>> {
             Indexed {
                 name: c[1].trim().to_string(),
                 builds,
+                ..Indexed::default()
             },
         );
     }
@@ -307,6 +411,26 @@ pub struct Packer {
     pub python: PathBuf,
     pub repo: PathBuf,
     pub tables: Tables,
+    /// The Peanuts Native version it is of; empty when it is the builder's own release.
+    pub peanuts: String,
+    /// {title ID: the build kit placed for the build that runs}; empty for a copy run from source.
+    pub kits: BTreeMap<String, Kit>,
+}
+
+/// A game in a collection.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Member {
+    pub app: String,
+    pub name: String,
+}
+
+/// The title IDs the programs of an application can have; none for a program's own ID.
+pub fn programs(app: &str) -> impl Iterator<Item = String> + use<> {
+    let id = u64::from_str_radix(app, 16)
+        .ok()
+        .filter(|n| app.len() == 16 && n & 0xF == 0);
+    id.into_iter()
+        .flat_map(|a| (1..0x10).map(move |n| format!("{:016X}", a + n)))
 }
 
 // shortcut: one Python start per question, as 1.2 imports the script each time; cache per app when it is felt
@@ -316,18 +440,23 @@ spec = importlib.util.spec_from_file_location("peanuts_build_rules", sys.argv[1]
 try:
     rules = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rules)
-    rules.check_device_steps(sys.argv[2])
-    # Peanuts Native 0.2.0 on: the game's pc_build.tsv; before it the PC_DECODE table (True: Oodle, False: Unreal with LZ4)
-    if hasattr(rules, "pc_build"):
-        decode = rules.pc_build(sys.argv[2])[0] == "oodle"
+except (Exception, SystemExit):
+    sys.exit(0)
+for app in sys.argv[2:]:
+    try:
+        rules.check_device_steps(app)
+        # Peanuts Native 0.2.0 on: the game's pc_build.tsv; before it the PC_DECODE table (True: Oodle, False: Unreal with LZ4)
+        if hasattr(rules, "pc_build"):
+            decode = rules.pc_build(app)[0] == "oodle"
+        else:
+            decode = bool(rules.PC_DECODE.get(app))
+    except SystemExit as stop:
+        print(app, "STOP " + " ".join(str(stop).split()), sep="\t")
+    except Exception:
+        pass
     else:
-        decode = bool(rules.PC_DECODE.get(sys.argv[2]))
-except SystemExit as stop:
-    sys.stdout.write("STOP " + str(stop))
-    sys.exit(0)
-except Exception:
-    sys.exit(0)
-sys.stdout.write("DECODE" if decode else "")
+        if decode:
+            print(app, "DECODE", sep="\t")
 "#;
 
 /// Whether a game whose shaders the PC cannot unpack has to be built on the device: on Windows, unless an own worker
@@ -337,6 +466,39 @@ pub fn oodle_blocks(decode: bool, windows: bool, ooz: &str) -> bool {
 }
 
 impl Packer {
+    /// The kit a pack is built with: that of the game in it (`of`, "" for a single game), else the build's own.
+    pub fn kit_of(&self, of: &str, app: &str) -> Option<&Kit> {
+        self.kits.get(of).or_else(|| self.kits.get(app))
+    }
+
+    /// Whether a .pnk kit lies over the game's folder and this packer writes its settings into the pack (Peanuts Native 0.2.3 on).
+    /// Without them the app plays the game with the settings it came with, and a game it does not know not at all.
+    pub fn own_profile(&self, app: &str) -> bool {
+        let games = base::upstream_games(&self.repo);
+        let has = |id: &str| !id.is_empty() && games.join(format!("{id}.pnk-base")).is_dir(); // kits' place_for_pack leaves it
+        (has(app) || self.members(app).iter().any(|m| has(&m.app)))
+            && std::fs::read_to_string(self.script().with_file_name("pack_android.py"))
+                .is_ok_and(|t| t.contains("--own-profile"))
+    }
+
+    /// The games in a collection: the programs of an application that has no build kit of its own but whose programs have
+    /// (peanuts_build.py's members); empty for every other game.
+    pub fn members(&self, app: &str) -> Vec<Member> {
+        let app = app.to_uppercase();
+        let own = |id: &str| match &self.tables {
+            Tables::Index(Some(games)) => games.get(id).map(|g| g.name.clone()),
+            Tables::Index(None) => None,
+            Tables::Packer => (!profile_builds(&self.repo, id).is_empty()).then(String::new),
+        };
+        programs(&app)
+            .filter(|_| own(&app).is_none())
+            .filter_map(|id| {
+                let name = own(&id)?;
+                Some(Member { app: id, name })
+            })
+            .collect()
+    }
+
     pub fn script(&self) -> PathBuf {
         base::upstream_file(
             &self.repo,
@@ -347,33 +509,54 @@ impl Packer {
 
     /// Why the packer's build script refuses this game on this computer ("" = it builds here), in its own words.
     pub fn phone_only_reason(&self, app: &str) -> String {
+        self.phone_only(&[app]).remove(app).unwrap_or_default()
+    }
+
+    /// {title ID: why} for the games of these the packer's build script refuses on this computer.
+    pub fn phone_only(&self, apps: &[&str]) -> std::collections::HashMap<String, String> {
         let script = self.script();
         let out = no_window(
             Command::new(&self.python)
                 .arg("-c")
                 .arg(RULES)
                 .arg(&script)
-                .arg(app)
+                .args(apps)
                 .env("PYTHONIOENCODING", "utf-8"),
         )
         .output();
         let Ok(out) = out else {
-            return String::new(); // the build itself still says no
+            return Default::default(); // the build itself still says no
         };
         let text = String::from_utf8_lossy(&out.stdout);
-        if let Some(why) = text.strip_prefix("STOP ") {
-            return why.to_string();
-        }
         let ooz = std::env::var("DM_OODLE_OOZ").unwrap_or_default();
-        if oodle_blocks(text == "DECODE", cfg!(windows), &ooz) {
-            "Its shaders are packed in a way only the device can read.".into()
-        } else {
-            String::new()
+        text.lines()
+            .filter_map(|line| {
+                let (app, what) = line.split_once('\t')?;
+                let why = match what.strip_prefix("STOP ") {
+                    Some(why) => why.to_string(),
+                    None if oodle_blocks(what == "DECODE", cfg!(windows), &ooz) => {
+                        "Its shaders are packed in a way only the device can read.".into()
+                    }
+                    None => return None,
+                };
+                Some((app.to_string(), why))
+            })
+            .collect()
+    }
+
+    /// The build kit a build of this game takes now, in a release with the kit feed.
+    pub fn next_kit(&self, app: &str) -> Option<&Kit> {
+        match &self.tables {
+            Tables::Index(Some(games)) => games.get(&app.to_uppercase())?.kit.as_ref(),
+            _ => None,
         }
     }
 
     /// The versions a game builds: in a release the signed kit index's, else its `game.tsv`'s; empty without either.
     pub fn builds(&self, app: &str) -> Builds {
+        if let Some(first) = self.members(app).first() {
+            return self.builds(&first.app);
+        }
         match &self.tables {
             Tables::Packer => profile_builds(&self.repo, app),
             Tables::Index(Some(games)) => games
@@ -384,22 +567,60 @@ impl Packer {
         }
     }
 
-    /// Whether this version of a game can be built here (version None: not known). "kits" while a release has no kit index yet:
+    /// Whether this version of a game can be built here (version None: not known). "newer" when every kit of it waits for a
+    /// newer Peanuts Native (`needs`), "kits" while a release has no kit index yet:
     /// whether the game builds is not known before it is fetched.
     pub fn support(&self, app: &str, version: Option<u64>) -> Support {
+        let members = self.members(app);
+        if !members.is_empty() {
+            // a collection builds when each game in it does
+            let each: Vec<Support> = members
+                .iter()
+                .map(|m| self.support(&m.app, version))
+                .collect();
+            let bad = each.iter().find(|s| s.support != "ready");
+            return Support {
+                members,
+                ..bad.or(each.first()).cloned().unwrap_or_default()
+            };
+        }
         let builds = self.builds(app);
+        let in_index = matches!(
+            &self.tables,
+            Tables::Index(Some(games)) if games.contains_key(&app.to_uppercase())
+        );
+        if let Tables::Index(Some(games)) = &self.tables
+            && let Some(g) = games
+                .get(&app.to_uppercase())
+                .filter(|g| !g.waits.is_empty())
+        {
+            return Support {
+                support: "newer".into(),
+                needs: g.waits.clone(),
+                ..Support::default()
+            };
+        }
         let supported = builds.values().cloned().collect::<Vec<_>>().join(", ");
         let mut s = Support {
             supported,
             ..Support::default()
         };
         if builds.is_empty() {
-            s.support = if self.tables == Tables::Index(None) {
-                "kits"
+            if in_index {
+                s.support = if !self.phone_only_reason(app).is_empty() {
+                    "phone"
+                } else {
+                    "ready"
+                }
+                .into();
             } else {
-                "profile"
+                s.support = if self.tables == Tables::Index(None) {
+                    "kits"
+                } else {
+                    "profile"
+                }
+                .into();
             }
-            .into();
             s.supported.clear();
         } else if !self.phone_only_reason(app).is_empty() {
             s.support = "phone".into();
@@ -584,6 +805,9 @@ pub struct Support {
     pub wanted: Wanted,
     #[serde(default)]
     pub needs: String,
+    /// The games of a collection, each built into a pack of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<Member>,
 }
 
 /// The update a profile wants; `{}` when none.
@@ -806,6 +1030,8 @@ pub struct Found {
     pub problem: Option<(String, String)>,
     /// The problem goes away with (other) prod.keys.
     pub need_keys: bool,
+    /// Files picked with the game that could not be read, so they are not in it, each with why.
+    pub unread: Vec<String>,
 }
 
 pub fn is_dump(path: &Path) -> bool {
@@ -946,7 +1172,7 @@ impl Reader<'_> {
                     "No game files there".into(),
                     "Add .nsp, .xci, .nsz or .xcz files, a .nup, or a dump folder with exefs or base/exefs.".into(),
                 )),
-                need_keys: false,
+                ..Found::default()
             }];
         }
         games
@@ -962,6 +1188,7 @@ impl Reader<'_> {
             inputs: files.to_vec(),
             problem: Some(problem),
             need_keys,
+            ..Found::default()
         };
         let Some(importer) = self.importer else {
             return vec![stuck(
@@ -981,11 +1208,19 @@ impl Reader<'_> {
                 true,
             )];
         }
-        let titles = parse_probe(&importer.probe(self.keys, files));
+        let (read, unread) = probe_told(importer, files, self.keys);
+        let titles: Vec<Title> = files.iter().flat_map(|f| read[f].clone()).collect();
+        let unread: Vec<String> = files
+            .iter()
+            .filter_map(|f| unread.get(f).cloned())
+            .collect();
         if titles.is_empty() {
-            return vec![stuck(problem("probe failed").expect("words"), true)];
+            let (title, advice) = problem("probe failed").expect("words");
+            let advice = unread.first().cloned().unwrap_or(advice);
+            let need_keys = advice.contains("prod.keys");
+            return vec![stuck((title, advice), need_keys)];
         }
-        group_titles(&titles, files)
+        let mut games: Vec<Found> = group_titles(&titles, files)
             .into_iter()
             .map(|(group, own)| {
                 let mut game = self.packer.describe_game(&group);
@@ -997,7 +1232,7 @@ impl Reader<'_> {
                         },
                         inputs: own,
                         problem: problem("no base game"),
-                        need_keys: false,
+                        ..Found::default()
                     };
                 }
                 game.kind = "files".into();
@@ -1009,7 +1244,9 @@ impl Reader<'_> {
                     ..Found::default()
                 }
             })
-            .collect()
+            .collect();
+        games[0].unread = unread; // not in any game, so said once
+        games
     }
 
     /// The game's icon in the covers folder; "" when there is none.
@@ -1028,8 +1265,15 @@ impl Reader<'_> {
 
     pub fn inspect_nup(&self, nup: &Path) -> Game {
         let stem = path_stem(nup);
-        let app = title_id(&stem);
-        let number = tag_number(&stem);
+        let (mut app, mut number) = (title_id(&stem), tag_number(&stem));
+        if (app.is_empty() || number.is_none())
+            && let Some((inside, version)) = nup_inside(nup)
+        {
+            if app.is_empty() {
+                app = inside;
+            }
+            number = number.or(Some(version));
+        }
         let picture = nup.with_extension("png");
         let builds = if app.is_empty() {
             Builds::new()
@@ -1167,9 +1411,11 @@ pub fn where_words(place: &str) -> &'static str {
     }
 }
 
-/// Which picked files join the game: (the files, why each other one does not). read: the probe's titles of each file.
+/// Which picked files join the game: (the files, why each other one does not). read: the probe's titles of each file, unread:
+/// what is said of those it could not read.
 pub fn judge_added(
     read: &BTreeMap<String, Vec<Title>>,
+    unread: &BTreeMap<String, String>,
     paths: &[String],
     game: &Game,
 ) -> (Vec<String>, Vec<String>) {
@@ -1183,9 +1429,12 @@ pub fn judge_added(
         let titles = read.get(p).map(Vec::as_slice).unwrap_or_default();
         let file = path_name(Path::new(p));
         if titles.is_empty() {
-            refused.push(format!(
-                "{file} could not be read. Check that it is complete and that prod.keys fits it."
-            ));
+            refused.push(
+                unread
+                    .get(p)
+                    .cloned()
+                    .unwrap_or_else(|| unread_words(p, None)),
+            );
         } else if let Some(other) = titles.iter().find(|t| t.app != game.app) {
             let theirs = if other.name.is_empty() {
                 &other.app

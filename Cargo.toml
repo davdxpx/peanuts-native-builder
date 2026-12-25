@@ -10,6 +10,8 @@ license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+pnk = { git = "https://github.com/davdxpx/pnk-crates", rev = "093ee326a8871569bec8cc9a83b7e6d9f576a301" }
+pnk-format = { git = "https://github.com/davdxpx/pnk-crates", rev = "093ee326a8871569bec8cc9a83b7e6d9f576a301" }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: a file written back keeps its keys in the order it had
 serde_json = { version = "1", features = ["preserve_order"] }

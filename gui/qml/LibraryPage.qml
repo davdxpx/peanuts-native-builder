@@ -9,6 +9,7 @@ AppPage {
 
     signal buildWanted()   // to the Build page
     signal filesWanted()   // to the Build page, with the file picker open
+    signal kitWanted(string app)   // a game's build kit, on the Games page
 
     readonly property var lib: backend.library
     readonly property bool wide: usable >= 980
@@ -21,6 +22,8 @@ AppPage {
     }
     // on a wide window the first pack is shown until another is picked
     readonly property var chosen: lib.packs.find(p => p.id === picked) || (wide ? found[0] || null : null)
+    readonly property var newer: lib.packs.filter(p => p.state === "kit")   // a newer build kit is there
+    property string putAway: ""   // the packs the notice of newer kits was closed for
     readonly property bool alone: !wide && chosen !== null   // the details on their own at the smallest size
 
     onShownChanged: if (shown) lib.refresh()
@@ -96,6 +99,22 @@ AppPage {
     }
     Shortcut { sequences: [StandardKey.Find]; enabled: page.shown && !page.alone; onActivated: find.forceActiveFocus() }
     Strip { width: parent.width; visible: page.lib.busy !== ""; counted: false }
+    Notice {
+        id: newKits
+        readonly property string key: page.newer.map(p => p.id).join()
+        width: parent.width
+        visible: page.newer.length > 0 && !page.alone && page.putAway !== key
+        bad: false
+        title: page.newer.length === 1 ? "1 pack has a newer build kit" : page.newer.length + " packs have a newer build kit"
+        advice: page.newer.slice(0, 4).map(p => p.name).join(", ") + (page.newer.length > 4 ? " and " + (page.newer.length - 4) + " more" : "") + ". Nothing is built by itself."
+        Push {
+            text: page.newer.length === 1 ? "Build it again" : page.newer.length === 2 ? "Build both again" : "Build all again"
+            kind: "primary"
+            pic: "build"
+            onClicked: { const ids = page.newer.map(p => p.id); page.putAway = newKits.key; page.lib.buildAll(ids); page.buildWanted() }
+        }
+        Push { text: "Not now"; kind: "soft"; onClicked: page.putAway = newKits.key }
+    }
 
     Split {
         id: split
@@ -172,7 +191,8 @@ AppPage {
             onBackWanted: page.picked = ""
             onExportWanted: exportTo.open()
             onRemoveWanted: remove.ask()
-            onAgainWanted: page.again()
+            onAgainWanted: page.again(page.chosen.id)
+            onKitWanted: app => page.kitWanted(app)
         }
 
         Words {
@@ -191,19 +211,20 @@ AppPage {
                 pack: page.wide ? page.chosen : null
                 onExportWanted: exportTo.open()
                 onRemoveWanted: remove.ask()
-                onAgainWanted: page.again()
+                onAgainWanted: page.again(page.chosen.id)
+            onKitWanted: app => page.kitWanted(app)
             }
         ]
     }
 
     function stateWord(p) {
-        return p.state === "old" ? "Out of date" : p.state === "missing" ? "Missing" : "Ready"
+        return p.state === "kit" ? "New kit" : p.state === "old" ? "Out of date" : p.state === "missing" ? "Missing" : "Ready"
     }
     function facts(p) {
         return [p.version, p.when].filter(t => t).join(" · ")
     }
-    function again() {
-        const gone = page.lib.buildAgain(page.chosen.id)
+    function again(id) {
+        const gone = page.lib.buildAgain(id)
         if (gone.length > 0) {
             goneFiles.files = gone
             goneFiles.open()

@@ -158,7 +158,7 @@ fn agent() -> ureq::Agent {
         .timeout_global(None)
         .timeout_connect(Some(TIMEOUT))
         .timeout_recv_response(Some(TIMEOUT))
-        .timeout_recv_body(Some(TIMEOUT))
+        .timeout_per_read(Some(TIMEOUT)) // a stall, not the whole download: a slow line takes minutes for the setup
         .http_status_as_error(false)
         .user_agent("PeanutsNativeBuilder-update")
         .build()

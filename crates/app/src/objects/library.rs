@@ -51,6 +51,8 @@ pub mod qobject {
         #[qinvokable]
         fn build_again(self: Pin<&mut Library>, id: QString) -> QList_QVariant;
         #[qinvokable]
+        fn build_all(self: Pin<&mut Library>, ids: QList_QVariant);
+        #[qinvokable]
         fn remove(self: Pin<&mut Library>, id: QString, delete_pack: bool);
     }
 }

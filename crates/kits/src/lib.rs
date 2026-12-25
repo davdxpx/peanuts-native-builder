@@ -6,6 +6,20 @@
 //! against `release.json` › `packer` or against `packers.json`, which is signed with the builder's own update keys (docs/specs/signing.md). Nothing is fetched before the user allowed it; kits already on the PC and kit files the user picked need
 //! neither the network nor the yes.
 
+pub mod pnk_feed;
+pub mod tested;
+pub mod trust;
+
+pub use pnk::feed::{FeedActionKind, KitChanges, KitVersion};
+pub use pnk_feed::{
+    EPOCH_CURRENT, EPOCH_FLOOR, FeedEntry, FeedSnapshot, InstalledPnk, KITS_REPO_URL, KeptKit,
+    PNK_FEED_BASE, PnkFeed, UpdateImpact, canonical_kit_id, normalize_signature_hex,
+    parse_game_tsv_builds,
+};
+pub use trust::{
+    ROOT_KEYS_TOML, TrustManager, TrustStatus, TrustStore, civil_date, now_ms, today_utc,
+};
+
 use base::Settings;
 use base::signature::{self, Key};
 use serde::{Deserialize, Serialize};
@@ -186,6 +200,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(8)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_per_read(Some(Duration::from_secs(30))) // a stalled download ends, and Stop is heard
         .http_status_as_error(false)
         .user_agent("PeanutsNativeBuilder-kits")
         .build()
@@ -915,12 +930,16 @@ impl Default for Packer {
 }
 
 impl Packer {
-    /// Before a build: the newest packer kit this builder drives whose Peanuts Native version has a manifest signed with
-    /// upstream's key, so a new game needs no builder release. With downloads allowed this reads `packers.json`, signed with the
-    /// builder's update keys, and fetches that version's manifest, index and history (`kits(version)`); offline, not allowed or
-    /// with the list refused (`refused` says why), the one followed last while its kit is on this PC, else `floor`
-    /// (`release.json` › `packer` with its `peanuts` set, at `floor_url`).
-    pub fn follow(&self, floor: PackerKit, floor_url: &str, kits: &dyn Fn(&str) -> Kits) -> Follow {
+    /// Before a build: the newest packer kit this builder drives whose Peanuts Native version has a verified kit feed
+    /// (`ready(version)`), so a new game needs no builder release. With downloads allowed this reads `packers.json`, signed with the
+    /// builder's update keys; offline, not allowed or with the list refused (`refused` says why), the one followed last while its
+    /// kit is on this PC, else `floor` (`release.json` › `packer` with its `peanuts` set, at `floor_url`).
+    pub fn follow(
+        &self,
+        floor: PackerKit,
+        floor_url: &str,
+        ready: &dyn Fn(&str) -> bool,
+    ) -> Follow {
         let file = self.dir.join("followed.json");
         let last = base::read_json::<Follow>(&file)
             .and_then(Result::ok)
@@ -944,7 +963,7 @@ impl Packer {
         if allowed(&self.settings) != Some(true) {
             return offline;
         }
-        let (found, update_needed) = match self.published(kits) {
+        let (found, update_needed) = match self.published(ready) {
             Ok(got) => got,
             Err(Error::Refused(why)) => {
                 return Follow {
@@ -960,9 +979,9 @@ impl Packer {
         chosen
     }
 
-    /// The newest entry of `packers.json` this builder drives and whose manifest checks out, and whether a newer one needs a
+    /// The newest entry of `packers.json` this builder drives and whose kit feed checks out, and whether a newer one needs a
     /// newer builder.
-    fn published(&self, kits: &dyn Fn(&str) -> Kits) -> Result<(Option<Follow>, bool), Error> {
+    fn published(&self, ready: &dyn Fn(&str) -> bool) -> Result<(Option<Follow>, bool), Error> {
         let raw = self.signed_list()?;
         let mut all: Vec<PackerKit> =
             serde_json::from_slice(&raw).map_err(|_| refused(LIST_UNREADABLE))?;
@@ -972,7 +991,7 @@ impl Packer {
         for kit in all {
             if kit.format > PACKER_FORMAT {
                 update_needed = true;
-            } else if kit.format == PACKER_FORMAT && kits(&kit.peanuts).refresh().is_ok() {
+            } else if kit.format == PACKER_FORMAT && ready(&kit.peanuts) {
                 let url = format!("{}{}", self.base, kit.name);
                 return Ok((
                     Some(Follow {

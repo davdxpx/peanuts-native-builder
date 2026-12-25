@@ -1049,8 +1049,11 @@ impl Hub {
 
     /// Records that a game runs on a device, or no longer does.
     pub fn set_game(&mut self, serial: &str, game: bool) {
-        self.extra.entry(serial.into()).or_default().game = game;
-        self.changed();
+        let was = &mut self.extra.entry(serial.into()).or_default().game;
+        if *was != game {
+            *was = game;
+            self.changed();
+        }
     }
 
     /// Words for the window's toast.

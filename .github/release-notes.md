@@ -2,13 +2,40 @@
 <!-- The text of every release. "What's new" is written fresh for each release; earlier releases keep their own text on GitHub. The workflow fills in the builder version, the Peanuts Native version, the upstream commit, whether the files are signed and the checksums. -->
 **Peanuts Native Builder {builder}** builds Peanuts Native packs on a Windows or Linux PC and looks after the phones and handhelds that play them. It is based on **Peanuts Native {version}**. You bring your own `prod.keys` and your own game files.
 
-## What's new in 1.4.7
+## What's new in 1.4.8
 
-### Reliability fixes for ADB transfers and the Library
+This builder goes with Peanuts Native 0.2.3 and its new build kits from [peanuts-kits](https://github.com/davdxpx/peanuts-kits).
 
-- **Copying games larger than 4 GiB works properly.** The builder now uses 64-bit ADB sync (`LST2` and `LIS2`) when the device offers it, gives slow SD cards more time to finish writing a large file, and records the device's actual file time so copying again does not re-hash an unchanged `.nup`.
-- **Portable builds let go of their folder on exit.** When the builder started the bundled `adb` server itself, closing the window stops it cleanly so the unpacked folder can be deleted right away. Any `adb` server that was already running before the builder opened is left alone, and reconnecting after a server restart refreshes cached device state.
-- **Library actions and disk size.** Copy to the phone, Export, and Show in folder now open the pack folder shown in the Library instead of an empty path. Size on disk shows the pack and the game file separately (for example `35 MB pack, 5.8 GB game`), while Remove still shows only the pack folder size that gets deleted. Ongoing Library copies can now be stopped, and closing the window asks before cutting off a running Library copy or export.
+### Games: build kits with their versions
+
+- **Every version of a game's build kit**, what changed in it and who made it. You can go back to an earlier one, and builds stay on it until you update.
+- **Downloads you can follow.** They run one after another, with a bar for each and for all of them. Stop works, and when one fails you see why and can try again.
+- **How far a game was tried on your device.** Test reports from players say whether a game was tested, played, only started or does not run, by GPU and driver. **All tests** lists them by game version.
+- **Games that only build on the device** say so in the list.
+
+### Devices: your sessions
+
+- **The sessions you played**, with the frame rate over time, 1% low, stutters, power, energy and heat.
+- **The session card**, the same one as in the app, to save or copy as a picture.
+- **Report how it runs** fills in a test report from a session. You look at it and send it yourself.
+
+### Library and builds
+
+- **A pack knows its build kit.** A new kit shows on the pack, and you can build all of them again at once. Peanuts Native 0.2.3 reads it too: it asks for another build only when the device has a newer or a different kit for the game.
+- **Collections** build every game in them, each with its own pack.
+- **Bring it up to date without asking** works again.
+- **Builds are faster on Windows**, most of all for games with many shaders. The packs are the same.
+- **The taskbar shows how far a build is**, the PC stays awake while something runs, and packers you no longer need are removed.
+
+### Fixed
+
+- Files with ™, é, ü or Japanese in their name can be read ([#88](https://github.com/davdxpx/peanuts-native-builder/issues/88)). Before, the builder blamed `prod.keys`.
+- A `.nup` without the title ID in its name builds. The builder reads it from the file.
+- A DLC that cannot be read is named. Before, it was missing from the pack without a word.
+- **Build and copy** copies. Before, it always ended with "the build failed".
+- A task that waits for a game to close goes on by itself.
+- The builder's update no longer gives up on a slow connection.
+- A missing ticket, a damaged compressed file and a kit that does not fit are explained in words.
 
 Builder 1.5.0 will follow alongside Peanuts Native 0.3.0.
 
@@ -36,7 +63,7 @@ Windows 10 or 11, 64-bit, or Linux on 64-bit x86 with glibc 2.35 or newer (Ubunt
 2. Check what it says about the game, then **Build**. The builder asks once before it fetches the kits.
 3. Copy the pack to your device, or export it. Later, find it again in **Library**.
 
-What came before 1.4.7 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
+What came before 1.4.8 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
 
 Built from [igawa6/peanuts-native@{sha}](https://github.com/igawa6/peanuts-native/commit/{sha}), the Peanuts Native {version} release.
 

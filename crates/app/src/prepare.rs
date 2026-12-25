@@ -5,19 +5,19 @@
 
 use build::builder::KitSource;
 use build::game::Packer;
-use kits::{Error, Kits, PackerKit, Stage};
-use std::path::{Path, PathBuf};
+use kits::{Error, PackerKit, PnkFeed, Stage};
+use std::path::Path;
 
 /// Where the kits come from: the builder release's floor and the folders `kits` keeps them in.
 pub struct KitsPrep {
     /// release.json › packer, None for a copy run from source (it runs the packer of its own folder, without kits).
     pub floor: Option<PackerKit>,
     pub floor_url: String,
-    /// release.json › peanuts: the build kits of the floor.
+    /// release.json › peanuts: the Peanuts Native version of the floor.
     pub peanuts: String,
     pub packers: kits::Packer,
-    /// The build kits of a Peanuts Native version.
-    pub kits: Box<dyn Fn(&str) -> Kits + Send + Sync>,
+    /// The `.pnk` kit feed for a Peanuts Native version.
+    pub feed: Box<dyn Fn(&str) -> PnkFeed + Send + Sync>,
     /// The packer of the program's folder, for a copy run from source.
     pub fallback: Packer,
 }
@@ -44,9 +44,21 @@ pub fn kit_words(e: &Error) -> (String, String) {
             missing,
             "Allow kit downloads to fetch them: build again and answer Allow.".into(),
         ),
-        Error::Network(_) | Error::Io(_) => (
+        Error::Network(_) => (
             missing,
             "Connect to the internet once, or import kits in Settings › Kits".into(),
+        ),
+        Error::Io(e) => (
+            "The kits could not be saved".into(),
+            format!(
+                "{e}. Check the free space on the drive with the builder's data, then build again."
+            ),
+        ),
+        Error::Refused(why) if why.contains("requires") => (
+            "The build kit needs a newer Peanuts Native".into(),
+            format!(
+                "{why}. The builder takes it as soon as its packer is of that version. Nothing was built."
+            ),
         ),
         Error::Refused(why) => (
             "The kits were refused".into(),
@@ -57,12 +69,11 @@ pub fn kit_words(e: &Error) -> (String, String) {
 
 impl KitsPrep {
     /// The packer kit to build with (no network without the user's yes).
-    fn packer_kit(&self) -> Option<kits::Follow> {
+    pub fn packer_kit(&self) -> Option<kits::Follow> {
         let floor = self.floor.clone()?;
-        Some(
-            self.packers
-                .follow(floor, &self.floor_url, &|app: &str| (self.kits)(app)),
-        )
+        Some(self.packers.follow(floor, &self.floor_url, &|app: &str| {
+            (self.feed)(app).sync().is_ok()
+        }))
     }
 
     /// What is missing on this PC before a build of these games, with its size, for the question: (packer bytes, build kits'
@@ -79,25 +90,45 @@ impl KitsPrep {
         } else {
             follow.kit.peanuts.clone()
         };
-        let kits = (self.kits)(&app);
-        let manifest = kits.manifest().unwrap_or_default();
-        let on_pc: Vec<PathBuf> = kits.list().into_iter().map(|l| l.path).collect();
+        let feed = (self.feed)(&app);
+        let snap = feed.cached_snapshot();
         let mut size = 0;
         let mut count = 0;
-        for id in title_ids {
-            let row = manifest.get(&id.to_uppercase());
-            let there = row.is_some_and(|r| {
-                on_pc
-                    .iter()
-                    .any(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == r.file))
-            });
+        let ids = title_ids
+            .iter()
+            .flat_map(|id| members(&feed, snap.as_ref(), id));
+        for upper in ids {
+            let entry = snap
+                .as_ref()
+                .and_then(|s| s.entries.iter().find(|e| e.title_id == upper));
+            let inst = feed.installed(&upper);
+            let there = match (inst, entry) {
+                (Some(i), Some(e)) => i.archive_sha256.eq_ignore_ascii_case(&e.sha256),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
             if !there {
                 count += 1;
-                size += row.map(|r| r.size).unwrap_or(0);
+                size += entry.map(|e| e.size).unwrap_or(0);
             }
         }
         (packer.is_some() || count > 0).then_some((packer, size, count))
     }
+}
+
+/// The build kits a game needs: its own, or for a collection without one those of the games in it.
+fn members(feed: &PnkFeed, snap: Option<&kits::FeedSnapshot>, id: &str) -> Vec<String> {
+    let id = id.to_uppercase();
+    let has = |id: &str| {
+        feed.installed(id).is_some()
+            || snap.is_some_and(|s| s.entries.iter().any(|e| e.title_id == id))
+    };
+    let inside: Vec<String> = if has(&id) {
+        Vec::new()
+    } else {
+        build::game::programs(&id).filter(|p| has(p)).collect()
+    };
+    if inside.is_empty() { vec![id] } else { inside }
 }
 
 /// The kit-download question with the real sizes.
@@ -147,6 +178,13 @@ impl KitSource for KitsPrep {
         let Some(follow) = self.packer_kit() else {
             return Ok(self.fallback.clone());
         };
+        if title_id.is_empty() {
+            return Err((
+                "The game has no title ID".into(),
+                "Its build kit is found by that number. Put it in the name of the .nup or the dump folder, as in Game [0100000000010000]."
+                    .into(),
+            ));
+        }
         let root = self
             .packers
             .ensure(&follow.kit, &follow.url, &mut |stage, done, total| {
@@ -164,15 +202,34 @@ impl KitSource for KitsPrep {
         } else {
             follow.kit.peanuts.clone()
         };
-        let kits = (self.kits)(&app);
-        let kit = kits
-            .get(&title_id.to_uppercase(), &mut |done, total| {
-                progress("kit", done, total);
-                !stop()
-            })
-            .map_err(|e| kit_words(&e))?;
-        let packer = packer_in(&root);
-        kits.place(&kit, &packer.repo).map_err(|e| kit_words(&e))?;
+        let feed = (self.feed)(&app);
+        let root = packer_in(&root);
+        let mut placed = std::collections::BTreeMap::new();
+        for id in members(&feed, feed.cached_snapshot().as_ref(), title_id) {
+            let kit = feed
+                .get(&id, &mut |done, total| {
+                    progress("kit", done, total);
+                    !stop()
+                })
+                .map_err(|e| kit_words(&e))?;
+            feed.place_for_pack(&kit.title_id, &root.repo, None)
+                .map_err(|e| kit_words(&e))?;
+            // only for the pack's own record: without it the pack is as good, so a build never stops here
+            let identity = feed.identity(&kit.title_id).unwrap_or_default();
+            placed.insert(
+                kit.title_id,
+                build::game::Kit {
+                    version: kit.version,
+                    sha256: kit.archive_sha256,
+                    identity,
+                },
+            );
+        }
+        let packer = Packer {
+            peanuts: app,
+            kits: placed,
+            ..root
+        };
         progress("kit", 1, 1);
         Ok(packer)
     }
@@ -181,6 +238,7 @@ impl KitSource for KitsPrep {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     struct Tmp(PathBuf);
     impl Drop for Tmp {
@@ -209,26 +267,40 @@ mod tests {
         if let Some(on) = allowed {
             kits::set_allowed(&settings, on).unwrap();
         }
-        let (dir, s2) = (t.0.join("kits"), settings.clone());
+        let (pnk_dir, feed_dir, trust_dir, s2) = (
+            t.0.join("pnk"),
+            t.0.join("pnk-feed"),
+            t.0.join("pnk-trust"),
+            settings.clone(),
+        );
         KitsPrep {
             floor: Some(PackerKit {
                 name: floor_name(),
                 sha256: "0".repeat(64),
                 size: 108 << 20,
                 format: 1,
-                peanuts: "0.1.12".into(),
+                peanuts: "0.2.3".into(),
                 upstream: String::new(),
             }),
             floor_url: format!("{NOWHERE}{}", floor_name()),
-            peanuts: "0.1.12".into(),
+            peanuts: "0.2.3".into(),
             packers: kits::Packer {
                 dir: t.0.join("packer"),
                 settings: settings.clone(),
                 base: NOWHERE.into(),
                 keys: base::signature::update_keys(),
             },
-            kits: Box::new(move |app| {
-                Kits::with(dir.clone(), s2.clone(), NOWHERE, app, kits::KEY).unwrap()
+            feed: Box::new(move |app| {
+                PnkFeed::with(
+                    pnk_dir.clone(),
+                    feed_dir.clone(),
+                    trust_dir.clone(),
+                    s2.clone(),
+                    NOWHERE,
+                    Some(app),
+                    kits::ROOT_KEYS_TOML.as_bytes(),
+                    true,
+                )
             }),
             fallback: packer_in(&t.0.join("app")),
         }

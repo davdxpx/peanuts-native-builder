@@ -226,7 +226,7 @@ fn a_game_is_recognised_and_built() {
     w.wait(|b| b.state != "building");
     assert_eq!(
         (w.b.state, w.b.problem.title.as_str()),
-        ("failed", "This game has no profile yet")
+        ("failed", "This game has no build kit yet")
     );
     assert_eq!(w.b.log.lines.last().unwrap(), "Exited with code 1.");
 }
@@ -326,6 +326,7 @@ fn export_copies_the_pack_and_its_game() {
     let pack = w.t.0.join(format!("{ONE}-work")).join("android-pack");
     put(&pack.join("pack.tsv"), b"x");
     w.b.result.pack = s(&pack);
+    w.b.result.packs = vec![(String::new(), s(&pack))];
     w.b.result.game = s(&nup);
     w.b.export_to(&s(&w.t.0.join("export")));
     assert_eq!(w.b.busy, "export");
@@ -478,7 +479,7 @@ fn a_failed_build_moves_on_and_each_build_has_its_log() {
     w.wait(|b| !b.queue.running);
     assert_eq!(w.rows(), [pair("Broken", "failed"), pair("Fine", "ready")]);
     let first = w.b.queue.entries[0].clone();
-    assert_eq!(first.reason, "This game has no profile yet");
+    assert_eq!(first.reason, "This game has no build kit yet");
     assert_eq!(
         w.b.queue.summary.as_ref().unwrap().words,
         "1 ready, 1 failed"
@@ -599,6 +600,11 @@ fn copy_to_the_phone_runs_after_the_build() {
             calls: Mutex::new(Vec::new()),
         });
         w.b.phone = Some(phone.clone());
+        let kit = crate::game::Kit {
+            identity: "peanuts/first 1.2.3 ab12".into(),
+            ..Default::default()
+        };
+        w.b.packer.kits = [(ONE.to_string(), kit)].into();
         let nup = w.nup(&format!("Copied {i}"), ONE, 393216);
         w.drop(&[&nup]);
         w.b.set_options(Options {
@@ -608,6 +614,12 @@ fn copy_to_the_phone_runs_after_the_build() {
         w.b.build("");
         w.wait(|b| b.progress.count == "31 MB/s · 30 s left");
         assert_eq!(w.b.progress.step, "copy");
+        let record = Path::new(&w.b.result.packs[0].1).join("pnk.tsv");
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap(),
+            "kit\tpeanuts/first 1.2.3 ab12\nmade\tpc\n",
+            "the pack names its kit before it goes to the device"
+        );
         w.wait(|b| matches!(b.state, "done" | "failed"));
         if outcome.is_ok() {
             assert_eq!((w.b.state, w.b.result.pushed), ("done", true));
@@ -621,6 +633,45 @@ fn copy_to_the_phone_runs_after_the_build() {
         assert_eq!(phone.calls.lock().unwrap().len(), 1);
         assert_eq!(w.built().len(), 1); // the pack is in the library even when the copy failed
         assert!(!w.b.log.lines.iter().any(|l| l.contains("--push")));
+    }
+}
+
+#[test]
+fn copy_to_phone_from_done_card_keeps_build_result_and_handles_failure() {
+    let outcomes = [
+        Ok(Copied {
+            files: 2,
+            sent: "20 B".into(),
+            took: 1.0,
+            note: String::new(),
+        }),
+        Err(CopyError::Transfer("No phone found".into())),
+    ];
+    for outcome in outcomes {
+        let ok = outcome.is_ok();
+        let mut w = Bench::new(QUEUE_PROFILE, 393216);
+        let phone = Arc::new(FakePhone {
+            outcome,
+            calls: Mutex::new(Vec::new()),
+        });
+        w.b.phone = Some(phone.clone());
+        let nup = w.nup("Done Game", ONE, 393216);
+        w.drop(&[&nup]);
+        w.b.build("");
+        w.wait(|b| b.state == "done");
+        let took_before = w.b.result.took.clone();
+        assert!(!w.b.result.pushed);
+        assert_eq!(w.built().len(), 1);
+
+        w.b.copy_to_phone();
+        assert_eq!(w.b.state, "building");
+        w.wait(|b| b.state != "building");
+
+        assert_eq!(w.b.state, "done");
+        assert_eq!(w.b.result.pushed, ok);
+        assert_eq!(w.b.result.took, took_before);
+        assert_eq!(w.built().len(), 1);
+        assert_eq!(phone.calls.lock().unwrap().len(), 1);
     }
 }
 
@@ -1104,4 +1155,20 @@ fn a_check_that_could_not_start_never_calls_the_files_damaged() {
     assert!(w.events.contains(&Event::Toast(
         "The file check could not start. The log says why".into()
     )));
+}
+
+#[test]
+fn a_list_build_that_cannot_start_after_its_kits_lets_the_list_go_on() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let nup = w.nup("First Game", ONE, 393216);
+    w.drop(&[&nup]);
+    w.b.kits = Some(kits(Ok(w.b.packer.clone()), false));
+    let file = w.file("queue", "not a folder");
+    w.b.set_output(&s(&file.join("packs"))); // as a drive that is gone: the folder cannot be made
+    w.b.start_list();
+    w.wait(|b| !b.queue.running);
+    let e = &w.b.queue.entries[0];
+    assert_ne!(e.state, "building");
+    assert_eq!(e.problem.title, "The build did not start");
+    assert_eq!(w.b.queue.current, "");
 }

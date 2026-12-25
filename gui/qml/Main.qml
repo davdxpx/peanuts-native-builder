@@ -71,16 +71,26 @@ Window {
             onOutputWanted: output.open()
             onExportWanted: exportTo.open()
             onStorageWanted: window.page = "tools"
+            onKitWanted: app => { window.page = "games"; gamesPage.show(app) }
         }
         LibraryPage {
+            id: libraryPage
             objectName: "library"
             anchors.fill: parent
             shown: window.page === "library"
             onBuildWanted: window.page = "build"
             onFilesWanted: { window.page = "build"; files.open() }
+            onKitWanted: app => { window.page = "games"; gamesPage.show(app) }
         }
         DevicesPage { id: devicesPage; objectName: "devices"; anchors.fill: parent; shown: window.page === "devices" }
-        GamesPage { anchors.fill: parent; shown: window.page === "games" }
+        GamesPage {
+            id: gamesPage
+            objectName: "games"
+            anchors.fill: parent
+            shown: window.page === "games"
+            onAgainWanted: pack => { window.page = "library"; libraryPage.picked = pack; libraryPage.again(pack) }
+            onLibraryWanted: pack => { window.page = "library"; libraryPage.picked = pack }
+        }
         ToolsPage { anchors.fill: parent; shown: window.page === "tools"; onLibraryWanted: window.page = "library" }
         SettingsPage {
             anchors.fill: parent
