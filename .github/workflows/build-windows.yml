@@ -14,6 +14,10 @@ on:
         description: Make the release files even if build-linux fails (a Windows hotfix); the release then has no Linux files and Linux builders see no update
         type: boolean
         default: false
+      peanuts_tag:
+        description: The release tag of Peanuts Native to build for, such as a pre-release's (empty means its latest release)
+        type: string
+        default: ''
   schedule:
     - cron: '0 3 * * *'
 
@@ -108,9 +112,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           WANT_RELEASE: ${{ inputs.release }}
+          WANT_TAG: ${{ inputs.peanuts_tag }}
         run: |
           set -euo pipefail
-          APP_TAG=$(gh api repos/igawa6/peanuts-native/releases/latest --jq '.tag_name')
+          # a tag asked for must be a release's; else the latest release, which is never a pre-release
+          APP_TAG=$(gh api "repos/igawa6/peanuts-native/releases/${WANT_TAG:+tags/}${WANT_TAG:-latest}" --jq '.tag_name')
           APP_VER=$(echo "$APP_TAG" | sed -E 's/^v//; s/-.*//')
           # the packer and the importer come from that release: the app players have, and the one its build kits are signed for
           SHA=$(gh api "repos/igawa6/peanuts-native/commits/${APP_TAG}" --jq '.sha[:8]')

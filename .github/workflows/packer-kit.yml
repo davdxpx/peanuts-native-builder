@@ -11,6 +11,11 @@ on:
   schedule:
     - cron: '30 4 * * *'
   workflow_dispatch:
+    inputs:
+      peanuts_tag:
+        description: The release tag of Peanuts Native to build for, such as a pre-release's (empty means its latest release)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -34,9 +39,11 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          WANT_TAG: ${{ inputs.peanuts_tag }}
         run: |
           set -euo pipefail
-          TAG=$(gh api repos/igawa6/peanuts-native/releases/latest --jq '.tag_name')
+          # a tag asked for must be a release's; else the latest release, which is never a pre-release
+          TAG=$(gh api "repos/igawa6/peanuts-native/releases/${WANT_TAG:+tags/}${WANT_TAG:-latest}" --jq '.tag_name')
           VER=$(echo "$TAG" | sed -E 's/^v//; s/-.*//')
           COMMIT=$(gh api "repos/igawa6/peanuts-native/commits/${TAG}" --jq '.sha[:8]')
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
