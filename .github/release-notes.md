@@ -24,11 +24,13 @@ This builder goes with Peanuts Native 0.2.3 and its new build kits from [peanuts
 - **A pack knows its build kit.** A new kit shows on the pack, and you can build all of them again at once. Peanuts Native 0.2.3 reads it too: it asks for another build only when the device has a newer or a different kit for the game.
 - **Collections** build every game in them, each with its own pack.
 - **Bring it up to date without asking** works again.
+- **Builds are faster on Windows**, most of all for games with many shaders. The packs are the same.
 - **The taskbar shows how far a build is**, the PC stays awake while something runs, and packers you no longer need are removed.
 
 ### Fixed
 
 - Files with ™, é, ü or Japanese in their name can be read ([#88](https://github.com/davdxpx/peanuts-native-builder/issues/88)). Before, the builder blamed `prod.keys`.
+- A `.nup` without the title ID in its name builds. The builder reads it from the file.
 - A DLC that cannot be read is named. Before, it was missing from the pack without a word.
 - **Build and copy** copies. Before, it always ended with "the build failed".
 - A task that waits for a game to close goes on by itself.

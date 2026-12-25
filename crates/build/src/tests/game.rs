@@ -486,6 +486,64 @@ fn tool_env_finds_the_linux_kits_dotnet() {
 }
 
 #[test]
+fn tool_env_names_what_the_kit_brings_ready_made() {
+    let t = Temp::new();
+    let ext = if cfg!(windows) { "dll" } else { "so" };
+    let passes = put(&t.0.join("native").join(format!("libdmsh_spvn.{ext}")), b"");
+    put(&t.0.join("native").join("libSPIRV-Tools-shared.so"), b"");
+    let env = tool_env(
+        &Packer {
+            python: t.0.join("env").join("python.exe"),
+            repo: t.0.join("upstream"),
+            ..Packer::default()
+        },
+        None,
+        [("SPIRV_VAL".to_string(), "mine".to_string())],
+    );
+    assert_eq!(env["DMSH_VK_SPVN"], s(&passes));
+    assert_eq!(env["SPIRV_VAL"], "mine"); // the user's own stays
+    assert!(!env.contains_key("DM_REWRITE_NATIVE")); // an older kit without it
+}
+
+#[test]
+fn a_nup_says_its_game_inside_when_its_name_does_not() {
+    let t = Temp::new();
+    let package = |title: u64, version: u32, kind: u8| {
+        let mut p = [0u8; 0x40];
+        p[..8].copy_from_slice(&title.to_le_bytes());
+        p[0x14..0x18].copy_from_slice(&version.to_le_bytes());
+        p[0x18] = kind;
+        p
+    };
+    let mut nup = vec![0u8; 0x80 + 0x30];
+    nup[..4].copy_from_slice(b"NUP\x01");
+    nup[0x08] = 0x80;
+    nup[0x48] = 3;
+    nup.extend(package(0x0100000000010000, 0, 0));
+    nup.extend(package(0x0100000000010800, 393216, 1));
+    nup.extend(package(0x0100000000011001, 9, 2)); // an add-on
+    let file = put(&t.0.join("SUPER MARIO ODYSSEY.nup"), &nup);
+    assert_eq!(
+        nup_inside(&file),
+        Some(("0100000000010000".to_string(), 393216))
+    );
+    let args = BuildArgs {
+        inputs: vec![s(&file)],
+        output: s(&t.0.join("out")),
+        ..BuildArgs::default()
+    };
+    let cmd = build_command(&Packer::default(), &args).unwrap();
+    let pack = t.0.join("out/0100000000010000-work/android-pack");
+    assert_eq!(
+        PathBuf::from(&cmd[cmd.iter().position(|c| c == "--out").unwrap() + 1]),
+        pack
+    );
+    nup.truncate(0x80 + 0x30 + 0x40); // a copy cut off
+    assert_eq!(nup_inside(&put(&t.0.join("cut.nup"), &nup)), None);
+    assert_eq!(nup_inside(&put(&t.0.join("other.nup"), b"NUP")), None);
+}
+
+#[test]
 fn tool_env_ignores_latest_placeholder_sha() {
     let t = Temp::new();
     put(

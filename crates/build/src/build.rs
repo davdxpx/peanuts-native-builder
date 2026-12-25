@@ -99,10 +99,12 @@ pub fn build_command(packer: &Packer, a: &BuildArgs) -> Result<Vec<String>, Stri
     // a collection's packs would overwrite each other in one folder: they go beside the .nup, each in its own
     if let (false, true, false, Some(single)) = (out.is_empty(), direct, a.collection, single) {
         let name = path_name(single);
-        let work = match RE_TITLE_ID.captures(&name) {
-            Some(m) => format!("{}-work", m[1].to_uppercase()),
-            None => format!("{}-work", path_stem(single)),
-        };
+        // the title ID where it is known: storage, the watched folders and the devices know a work folder by it
+        let named = RE_TITLE_ID.captures(&name).map(|m| m[1].to_uppercase());
+        let work = named
+            .or_else(|| crate::game::nup_inside(single).map(|(id, _)| id))
+            .unwrap_or_else(|| path_stem(single));
+        let work = format!("{work}-work");
         extra.extend([
             s("--out"),
             Path::new(out)
@@ -468,6 +470,20 @@ pub fn tool_env(
     if let Some(d) = dotnet {
         env.insert("DOTNET_ROOT".into(), d.to_string_lossy().into_owned());
         env.insert("DOTNET_MULTILEVEL_LOOKUP".into(), "0".into());
+    }
+    // what the packer kit brings ready made (.github/scripts/native_passes.sh): upstream's passes in C, which a PC without a compiler
+    // runs in Python, and on Windows the shader check as a library in place of one program start per shader
+    let native = packer.repo.with_file_name("native");
+    let ext = if cfg!(windows) { "dll" } else { "so" };
+    for (key, file) in [
+        ("DMSH_VK_SPVN", format!("libdmsh_spvn.{ext}")),
+        ("DM_REWRITE_NATIVE", format!("libdmsh_rwspin.{ext}")),
+        ("SPIRV_VAL", "libSPIRV-Tools-shared.so".to_string()),
+    ] {
+        let file = native.join(file);
+        if file.is_file() && !env.contains_key(key) {
+            env.insert(key.into(), file.to_string_lossy().into_owned());
+        }
     }
     env.insert(
         "PEANUTS_REPO".into(),
