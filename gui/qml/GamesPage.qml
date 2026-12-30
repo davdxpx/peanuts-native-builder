@@ -107,7 +107,7 @@ AppPage {
             Push { height: 48; text: "Import kits"; pic: "folder"; enabled: page.free; onClicked: picker.open() }
         }
     }
-    Shortcut { sequences: [StandardKey.Find]; enabled: page.shown && !page.alone; onActivated: find.forceActiveFocus() }
+    Shortcut { sequences: [StandardKey.Find]; enabled: page.shown && !page.alone; onActivated: if (!window.hasModal()) find.forceActiveFocus() }
 
     Strip { width: parent.width; visible: page.looking; counted: false }
     // no list on this PC yet: the question is asked here, nothing is fetched before the answer
@@ -171,6 +171,9 @@ AppPage {
                 height: 40
                 Words {
                     x: 61
+                    width: Math.max(80, (table.roomy ? table.versionsX : table.tried ? table.triedX : table.kitX) - 61 - 12)
+                    elide: Text.ElideRight
+                    wrapMode: Text.NoWrap
                     anchors.verticalCenter: parent.verticalCenter
                     style: "section"
                     text: (page.found.length === page.profiles.games.length ? "" : page.found.length + " of ") + page.profiles.games.length + " games"

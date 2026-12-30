@@ -34,7 +34,7 @@ AppPage {
 
     onAtChanged: flick.contentY = 0
 
-    Shortcut { sequences: ["Ctrl+B"]; enabled: page.shown && page.at === "ready" && page.buildable && !page.checking && !page.queueing && !page.rereading; onActivated: backend.build() }
+    Shortcut { sequences: ["Ctrl+B"]; enabled: page.shown && page.at === "ready" && page.buildable && !page.checking && !page.queueing && !page.rereading; onActivated: if (!window.hasModal()) backend.build() }
 
     UpdateNotice { id: updateNotice; width: parent.width }
     MenuNotice { id: menuNotice; width: parent.width }

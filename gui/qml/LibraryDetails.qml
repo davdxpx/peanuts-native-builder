@@ -94,7 +94,7 @@ Column {
             onClicked: backend.library.copyToPhone(details.p.id)
         }
         Push { text: "Export"; pic: "download"; enabled: details.free && !details.gone; onClicked: details.exportWanted() }
-        Push { text: "Show in folder"; pic: "folder"; onClicked: backend.library.showFolder(details.p.id) }
+        Push { text: "Show in folder"; pic: "folder"; enabled: !details.gone; onClicked: backend.library.showFolder(details.p.id) }
         Push {
             text: "Build again"
             pic: "build"
@@ -102,7 +102,7 @@ Column {
             tip: enabled ? "" : "A build runs. Build it again when that one is done."
             onClicked: details.againWanted()
         }
-        Push { text: "Remove"; kind: "danger"; enabled: backend.library.busy === ""; onClicked: details.removeWanted() }
+        Push { text: "Remove"; kind: "danger"; enabled: details.free && !backend.upNext.isRunning; onClicked: details.removeWanted() }
     }
 
     Column {

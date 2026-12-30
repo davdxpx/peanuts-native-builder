@@ -10,8 +10,26 @@ Window {
     property string page: "build"
     readonly property bool building: backend.state === "building"
     readonly property bool libraryBusy: backend.library.busy !== ""
+    readonly property bool busyExport: backend.busy === "export"
+    readonly property bool busyCheck: backend.busy === "check"
+    readonly property bool busyKits: backend.kits.work.busy === true
+    readonly property bool busyStorage: backend.storage.state === "deleting"
+    readonly property bool busySaves: backend.saves.busy !== ""
+    readonly property bool busyMoves: !!backend.library.moves.state.busy
+    readonly property bool busyUpdate: backend.updates.state === "downloading" || backend.updates.state === "unpacking"
     readonly property int waiting: backend.upNext.waiting
     property size normal: Qt.size(width, height)   // the size it has when it is not maximized, kept for the next start
+
+    function hasModal() {
+        if (!Overlay.overlay)
+            return false
+        for (let i = 0; i < Overlay.overlay.children.length; i++) {
+            const c = Overlay.overlay.children[i]
+            if (c && c.visible && c !== note)
+                return true
+        }
+        return false
+    }
 
     // the last size is taken once at the start, never bound: the window keeps the size it is given while it is open
     width: 1280
@@ -35,7 +53,7 @@ Window {
     onHeightChanged: if (visibility === Window.Windowed) normal = Qt.size(width, height)
 
     onClosing: close => {
-        if (building || backend.upNext.isRunning || libraryBusy) {
+        if (building || backend.upNext.isRunning || libraryBusy || busyExport || busyCheck || busyKits || busyStorage || busySaves || busyMoves || busyUpdate) {
             close.accepted = false
             leave.open()
             return
@@ -89,7 +107,7 @@ Window {
             anchors.fill: parent
             shown: window.page === "games"
             onAgainWanted: pack => { window.page = "library"; libraryPage.picked = pack; libraryPage.again(pack) }
-            onLibraryWanted: pack => { window.page = "library"; libraryPage.picked = pack }
+            onLibraryWanted: pack => { window.page = "library"; libraryPage.show(pack) }
         }
         ToolsPage { anchors.fill: parent; shown: window.page === "tools"; onLibraryWanted: window.page = "library" }
         SettingsPage {
@@ -132,16 +150,18 @@ Window {
     // ---- A short word about what happened ----
     Rectangle {
         id: note
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
+        parent: Overlay.overlay
+        z: 100
+        anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
+        anchors.bottom: parent ? parent.bottom : undefined
         anchors.bottomMargin: 24
-        width: noteText.implicitWidth + 40
+        width: Math.min(noteText.implicitWidth + 40, window.width - 48)
         height: 44
         radius: 22
         color: Look.text
         opacity: 0
         visible: opacity > 0
-        Words { id: noteText; anchors.centerIn: parent; style: "label"; font.pixelSize: 14; color: Look.bg; wrapMode: Text.NoWrap }
+        Words { id: noteText; anchors.centerIn: parent; width: parent.width - 40; horizontalAlignment: Text.AlignHCenter; style: "label"; font.pixelSize: 14; color: Look.bg; wrapMode: Text.NoWrap; elide: Text.ElideRight }
         Behavior on opacity { NumberAnimation { duration: Look.enter } }
         Timer { id: noteTimer; interval: 2600; onTriggered: note.opacity = 0 }
     }
@@ -182,7 +202,15 @@ Window {
                 text: {
                     if (window.building || backend.upNext.isRunning)
                         return (window.building ? "A build runs" : "Tasks run") + (window.waiting > 0 ? " and " + (window.waiting === 1 ? "1 task waits" : window.waiting + " tasks wait") : "") + ". Stop and close?"
-                    return backend.library.busy === "copy" ? "Copying to the phone. Stop and close?" : "Exporting files. Stop and close?"
+                    if (backend.library.busy === "copy" || window.busyMoves || window.busySaves)
+                        return "Copying files. Stop and close?"
+                    if (window.busyKits || window.busyUpdate)
+                        return "Downloading files. Stop and close?"
+                    if (window.busyStorage)
+                        return "Deleting files. Stop and close?"
+                    if (window.busyCheck)
+                        return "Checking game files. Stop and close?"
+                    return "Exporting files. Stop and close?"
                 }
             }
             Words {
@@ -192,7 +220,17 @@ Window {
                 text: {
                     if (window.building || backend.upNext.isRunning)
                         return "Finished parts are kept. The next build goes on from there." + (window.waiting > 0 ? " The tasks that wait are still on the list next time." : "")
-                    return backend.library.busy === "copy" ? "What is already on the device stays and the next copy goes on from there." : "The export may be incomplete if you close now."
+                    if (backend.library.busy === "copy")
+                        return "What is already on the device stays and the next copy goes on from there."
+                    if (window.busySaves)
+                        return "Wait for the save transfer to finish so the device keeps a complete save."
+                    if (window.busyKits || window.busyUpdate)
+                        return "The download stops and can be started again next time."
+                    if (window.busyStorage)
+                        return "Some files may remain on disk until you delete them again."
+                    if (window.busyCheck)
+                        return "Your game files are only read and stay unchanged."
+                    return "The export may be incomplete if you close now."
                 }
             }
             Row {
@@ -205,7 +243,15 @@ Window {
                     text: {
                         if (window.building || backend.upNext.isRunning)
                             return "Keep building"
-                        return backend.library.busy === "copy" ? "Keep copying" : "Keep exporting"
+                        if (backend.library.busy === "copy" || window.busyMoves || window.busySaves)
+                            return "Keep copying"
+                        if (window.busyKits || window.busyUpdate)
+                            return "Keep downloading"
+                        if (window.busyStorage)
+                            return "Keep deleting"
+                        if (window.busyCheck)
+                            return "Keep checking"
+                        return "Keep exporting"
                     }
                     kind: "primary"
                     onClicked: leave.close()
@@ -266,5 +312,6 @@ Window {
     FolderDialog { id: exportTo; title: "Choose a folder on the phone, an SD card or this PC"; onAccepted: backend.exportTo(selectedFolder) }
     FolderDialog { id: watchFolder; title: "Choose a folder to watch for game files"; onAccepted: backend.watched.addFolder(selectedFolder) }
 
-    Shortcut { sequences: [StandardKey.Open]; onActivated: { window.page = "build"; files.open() } }
+    Shortcut { sequence: "Escape"; enabled: moved.opened; onActivated: backend.library.moves.answer(false) }
+    Shortcut { sequences: [StandardKey.Open]; onActivated: if (!window.hasModal()) { window.page = "build"; files.open() } }
 }

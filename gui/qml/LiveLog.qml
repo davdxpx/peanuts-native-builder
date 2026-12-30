@@ -19,12 +19,15 @@ Card {
         value: card.follows.paused ? "Paused. New lines wait until you go on."
              : card.follows.following ? "What Peanuts Native and its game write on the " + card.name + ", as it comes."
              : "Not following. Plug the device in again."
-        trailing: Row {
-            spacing: 6
-            Push { text: card.follows.paused ? "Go on" : "Pause"; kind: "soft"; pic: card.follows.paused ? "play" : "stop"; implicitHeight: 38; onClicked: backend.reports.pauseLive(!card.follows.paused) }
-            Push { text: "Clear"; kind: "soft"; implicitHeight: 38; onClicked: backend.reports.clearLive() }
-            Push { text: "Save"; kind: "soft"; pic: "download"; implicitHeight: 38; enabled: backend.reports.live.count > 0; onClicked: saveAs.open() }
-        }
+    }
+    Flow {
+        x: 10
+        width: parent.width - 20
+        bottomPadding: 4
+        spacing: 6
+        Push { text: card.follows.paused ? "Go on" : "Pause"; kind: "soft"; pic: card.follows.paused ? "play" : "stop"; implicitHeight: 38; onClicked: backend.reports.pauseLive(!card.follows.paused) }
+        Push { text: "Clear"; kind: "soft"; implicitHeight: 38; onClicked: backend.reports.clearLive() }
+        Push { text: "Save"; kind: "soft"; pic: "download"; implicitHeight: 38; enabled: backend.reports.live.count > 0; onClicked: saveAs.open() }
     }
     Rectangle {
         width: parent.width

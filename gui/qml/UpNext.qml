@@ -10,6 +10,15 @@ Column {
     readonly property bool idle: !queue.isRunning && backend.state !== "building" && backend.state !== "reading" && backend.busy === ""
     readonly property var waitButtons: [["Move up", "chevron-down", 180], ["Move down", "chevron-down", 0], ["Remove", "close", 0]]
     readonly property var stopButtons: [["Stop", "close", 0]]
+    readonly property bool showStart: queue.waiting > 0 && !queue.isRunning && queue.restoredCount === 0
+    readonly property bool showClear: queue.finishedCount > 0
+    property int modelRev: 0
+
+    Connections {
+        target: queue.model
+        function onDataChanged() { list.modelRev++ }
+        function onModelReset() { list.modelRev++ }
+    }
 
     spacing: 12
     visible: queue.model.count > 0 || queue.summaryCard.words !== undefined
@@ -159,7 +168,7 @@ Column {
                                 implicitHeight: 38
                                 radius: 19
                                 text: modelData[0]
-                                enabled: modelData[0] === "Remove" || modelData[0] === "Stop" || list.canMove(row.index, modelData[0] === "Move up" ? -1 : 1, queue.waiting + queue.finishedCount)
+                                enabled: modelData[0] === "Remove" || modelData[0] === "Stop" || list.canMove(row.index, modelData[0] === "Move up" ? -1 : 1, list.modelRev)
                                 opacity: enabled ? 1 : 0.35
                                 onClicked: modelData[0] === "Stop" ? queue.stopTask(row.entry.id) : modelData[0] === "Remove" ? queue.remove(row.entry.id) : modelData[0] === "Move up" ? queue.moveUp(row.entry.id) : queue.moveDown(row.entry.id)
                                 ToolTip.visible: hovered
@@ -184,9 +193,9 @@ Column {
             width: parent.width
             padding: 8
             spacing: 10
-            visible: start.visible || clear.visible
-            Push { id: start; visible: queue.waiting > 0 && !queue.isRunning && queue.restoredCount === 0; enabled: list.idle; text: "Start"; kind: "primary"; pic: "build"; onClicked: queue.start() }
-            Push { id: clear; visible: queue.finishedCount > 0; text: "Clear finished"; kind: "soft"; onClicked: queue.clearFinished() }
+            visible: list.showStart || list.showClear
+            Push { id: start; visible: list.showStart; enabled: list.idle; text: "Start"; kind: "primary"; pic: "build"; onClicked: queue.start() }
+            Push { id: clear; visible: list.showClear; text: "Clear finished"; kind: "soft"; onClicked: queue.clearFinished() }
         }
     }
 

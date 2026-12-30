@@ -15,7 +15,8 @@ Popup {
 
     objectName: "tests"
     anchors.centerIn: Overlay.overlay
-    width: Math.min(600, (parent ? parent.width : 600) - 40)
+    width: Math.min(600, (Overlay.overlay ? Overlay.overlay.width : 600) - 40)
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 600) - 60)
     padding: 24
     modal: true
     Overlay.modal: Rectangle { color: "#8C000000" }
@@ -26,6 +27,7 @@ Popup {
     contentItem: Column {
         spacing: 12
         Column {
+            id: testsHeader
             width: parent.width
             spacing: 2
             Words { width: parent.width; text: "Tests"; style: "heading"; Accessible.role: Accessible.Heading }
@@ -34,7 +36,7 @@ Popup {
         Flickable {
             id: flick
             width: parent.width
-            height: Math.min(contentHeight, Math.max(200, (sheet.parent ? sheet.parent.height : 700) - 260))
+            height: Math.min(contentHeight, Math.max(160, (Overlay.overlay ? Overlay.overlay.height : 600) - 60 - 2 * sheet.padding - testsHeader.height - testsFooter.height - close_.height - 36))
             contentHeight: all.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -89,11 +91,13 @@ Popup {
                                         Column {
                                             id: runWords
                                             x: 14
+                                            anchors.right: runWord.left
+                                            anchors.rightMargin: 12
                                             anchors.verticalCenter: parent.verticalCenter
-                                            Words { style: "small"; color: Look.text; text: run.modelData.where }
-                                            Words { visible: text !== ""; style: "small"; font.pixelSize: 12; text: run.modelData.when }
+                                            Words { width: parent.width; style: "small"; color: Look.text; text: run.modelData.where }
+                                            Words { width: parent.width; visible: text !== ""; style: "small"; font.pixelSize: 12; text: run.modelData.when }
                                         }
-                                        Words { anchors.right: parent.right; anchors.rightMargin: 38; anchors.verticalCenter: parent.verticalCenter; style: "small"; font.weight: Font.DemiBold; text: run.modelData.word; color: Look.tone(run.modelData.tone) }
+                                        Words { id: runWord; anchors.right: parent.right; anchors.rightMargin: 38; anchors.verticalCenter: parent.verticalCenter; style: "small"; font.weight: Font.DemiBold; text: run.modelData.word; color: Look.tone(run.modelData.tone) }
                                     }
                                 }
                             }
@@ -103,7 +107,7 @@ Popup {
                 }
             }
         }
-        Words { width: parent.width; style: "small"; text: "You played it? A session on the Devices tab has Report how it runs, which adds your device." }
+        Words { id: testsFooter; width: parent.width; style: "small"; text: "You played it? A session on the Devices tab has Report how it runs, which adds your device." }
         Push { id: close_; anchors.right: parent.right; text: "Close"; kind: "soft"; onClicked: sheet.close() }
     }
 }
