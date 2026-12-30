@@ -21,8 +21,8 @@ Rectangle {
         id: words
         anchors.left: pic.right
         anchors.leftMargin: 14
-        anchors.right: end.left
-        anchors.rightMargin: 14
+        anchors.right: end.children.length > 0 ? end.left : parent.right
+        anchors.rightMargin: end.children.length > 0 ? 14 : 18
         anchors.verticalCenter: parent.verticalCenter
         spacing: 1
         Words { width: parent.width; style: "label"; text: notice.title; Accessible.ignored: true }
@@ -30,6 +30,7 @@ Rectangle {
     }
     Row {
         id: end
+        visible: children.length > 0
         anchors.right: parent.right
         anchors.rightMargin: 14
         anchors.verticalCenter: parent.verticalCenter

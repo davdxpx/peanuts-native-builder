@@ -15,17 +15,19 @@ AppPage {
 
     Item {
         width: parent.width
-        height: 48
+        height: Math.max(48, wordsCol.implicitHeight)
         Column {
+            id: wordsCol
             anchors.left: parent.left
             anchors.right: again.left
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             Words {
+                width: parent.width
                 style: "heading"
                 text: page.tools.state !== "done" ? "Checking the tools" : page.broken.length === 0 ? "Everything is in place" : page.broken.length === 1 ? "One tool needs attention" : page.broken.length + " tools need attention"
             }
-            Words { style: "small"; text: "Everything comes with the builder or as a kit it fetches. Nothing has to be installed." }
+            Words { width: parent.width; style: "small"; text: "Everything comes with the builder or as a kit it fetches. Nothing has to be installed." }
         }
         Push {
             id: again

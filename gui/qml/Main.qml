@@ -123,9 +123,14 @@ Window {
     DropArea {
         id: drop
         anchors.fill: parent
+        enabled: !window.hasModal()
         keys: ["text/uri-list"]
         onDropped: event => {
-            window.page = "build"
+            if (event.urls.some(u => {
+                const s = u.toString().toLowerCase()
+                return s.startsWith("file://") && !s.endsWith(".keys")
+            }))
+                window.page = "build"
             backend.addFiles(event.urls)
         }
     }
@@ -237,7 +242,13 @@ Window {
                 topPadding: 10
                 spacing: 10
                 anchors.right: parent.right
-                Push { text: "Stop and close"; kind: "danger"; onClicked: { backend.stopNow(); Qt.quit() } }
+                Push {
+                    text: !window.building && !backend.upNext.isRunning && backend.library.busy !== "copy" && !window.busyMoves && !window.busyKits && !window.busyUpdate && !window.busyStorage && !window.busyCheck && (window.busySaves || window.busyExport || backend.library.busy === "export")
+                        ? "Close anyway"
+                        : "Stop and close"
+                    kind: "danger"
+                    onClicked: { backend.stopNow(); Qt.quit() }
+                }
                 Push {
                     id: stay
                     text: {

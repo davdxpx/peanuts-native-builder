@@ -72,10 +72,11 @@ AppPage {
             TextField {
                 id: find
                 anchors.left: lens.right
-                anchors.right: clearFind.left
+                anchors.right: clearFind.visible ? clearFind.left : parent.right
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 leftPadding: 12
+                rightPadding: clearFind.visible ? 4 : 14
                 placeholderText: "Find a pack by name"
                 placeholderTextColor: Look.text2
                 color: Look.text

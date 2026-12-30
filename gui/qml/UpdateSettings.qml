@@ -14,16 +14,25 @@ Card {
         pic: "update"
         title: "Version " + (backend.builderVersion || "unknown")
         warn: card.up.state === "" && card.up.message !== ""
-        value: card.up.state === "checking" ? "Looking for updates…"
+        value: card.up.state === "checking" ? "Looking for updates"
             : card.up.state === "ready" || card.up.state === "waiting" ? "Builder " + (card.up.release.builder || "") + " is ready. Update it on the Build page."
             : card.up.message !== "" && card.up.state !== "failed" ? card.up.message
             : card.up.last
-        trailing: Push {
-            text: "Look for updates"
-            kind: "soft"
-            implicitHeight: 38
-            enabled: card.up.state !== "checking" && card.up.state !== "downloading" && card.up.state !== "unpacking" && card.up.state !== "starting"
-            onClicked: card.up.check()
+        trailing: Row {
+            spacing: 10
+            Mark {
+                visible: card.up.state === "checking"
+                size: 22
+                state_: "now"
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Push {
+                text: "Look for updates"
+                kind: "soft"
+                implicitHeight: 38
+                enabled: card.up.state !== "checking" && card.up.state !== "downloading" && card.up.state !== "unpacking" && card.up.state !== "starting"
+                onClicked: card.up.check()
+            }
         }
     }
     Toggle {

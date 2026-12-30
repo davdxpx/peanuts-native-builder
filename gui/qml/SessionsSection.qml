@@ -62,14 +62,14 @@ Column {
                 dip: section.one ? section.one.dip : -1
                 grid: Look.cardStroke
                 words: Look.text2
-                line: Look.dark ? Look.banana : Look.bananaDeep
+                line: Look.dark ? Look.banana : Look.accent
                 behind: Look.card
                 family: Look.sans
                 Accessible.role: Accessible.Graphic
                 Accessible.name: "Frame rate over the session" + (section.one && section.one.dipWords ? ", lowest " + section.one.dipWords : "")
             }
             Item {
-                width: parent.width - 26
+                width: parent.width - 32
                 height: 18
                 Words { style: "small"; font.pixelSize: 12; text: "Start" }
                 Words { anchors.right: parent.right; style: "small"; font.pixelSize: 12; text: "End" }

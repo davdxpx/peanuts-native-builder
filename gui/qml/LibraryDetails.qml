@@ -1,5 +1,6 @@
 // Developed by @davdxpx
 import QtQuick
+import QtQuick.Controls.Basic
 
 // One pack of the library: what it is, what made it, where it is, and what can be done with it.
 Column {
@@ -93,16 +94,40 @@ Column {
             enabled: details.free && !details.gone && backend.devices.list.some(d => d.ready)
             onClicked: backend.library.copyToPhone(details.p.id)
         }
-        Push { text: "Export"; pic: "download"; enabled: details.free && !details.gone; onClicked: details.exportWanted() }
+        Push { text: backend.library.busy === "export" ? "Exporting" : "Export"; pic: "download"; enabled: details.free && !details.gone; onClicked: details.exportWanted() }
         Push { text: "Show in folder"; pic: "folder"; enabled: !details.gone; onClicked: backend.library.showFolder(details.p.id) }
-        Push {
-            text: "Build again"
-            pic: "build"
-            enabled: backend.state !== "building" && backend.state !== "reading" && backend.busy === ""
-            tip: enabled ? "" : "A build runs. Build it again when that one is done."
-            onClicked: details.againWanted()
+        Item {
+            width: buildAgainBtn.implicitWidth
+            height: buildAgainBtn.implicitHeight
+            HoverHandler { id: buildAgainTip }
+            ToolTip.visible: !buildAgainBtn.enabled && buildAgainBtn.tip !== "" && buildAgainTip.hovered
+            ToolTip.delay: 600
+            ToolTip.text: buildAgainBtn.tip
+            Push {
+                id: buildAgainBtn
+                text: "Build again"
+                pic: "build"
+                enabled: backend.state !== "building" && backend.state !== "reading" && backend.busy === ""
+                tip: enabled ? "" : "A build runs. Build it again when that one is done."
+                onClicked: details.againWanted()
+            }
         }
         Push { text: "Remove"; kind: "danger"; enabled: details.free && !backend.upNext.isRunning; onClicked: details.removeWanted() }
+    }
+
+    Column {
+        visible: backend.library.busy === "export"
+        width: parent.width
+        spacing: 8
+        Strip {
+            width: parent.width
+            counted: false
+        }
+        Words {
+            width: parent.width
+            style: "small"
+            text: "Exporting pack"
+        }
     }
 
     Column {

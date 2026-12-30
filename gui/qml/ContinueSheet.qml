@@ -50,6 +50,7 @@ Popup {
                 Setting {
                     required property var modelData
                     pic: sheet.chosen === modelData.id ? "check" : "copies"
+                    fill: sheet.chosen === modelData.id ? Look.tint : "transparent"
                     title: modelData.title
                     value: modelData.value
                     Accessible.role: Accessible.RadioButton

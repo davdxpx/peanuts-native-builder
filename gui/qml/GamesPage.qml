@@ -51,10 +51,11 @@ AppPage {
             TextField {
                 id: find
                 anchors.left: lens.right
-                anchors.right: clear.left
+                anchors.right: clear.visible ? clear.left : parent.right
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 leftPadding: 12
+                rightPadding: clear.visible ? 4 : 14
                 placeholderText: "Find a game by name or title ID"
                 placeholderTextColor: Look.text2
                 color: Look.text
@@ -346,7 +347,7 @@ AppPage {
         find.text = ""
         shows = "All games"
         picked = app
-        list.positionViewAtIndex(Math.max(0, found.findIndex(g => g.app === app)), ListView.Center)
+        Qt.callLater(() => list.positionViewAtIndex(Math.max(0, found.findIndex(g => g.app === app)), ListView.Center))
     }
 
     FileDialog {

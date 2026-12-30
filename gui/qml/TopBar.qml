@@ -135,7 +135,7 @@ Rectangle {
                 id: running
                 anchors.centerIn: parent
                 spacing: buildPill.compact ? 8 : 10
-                Nut { width: 30; height: 30; border.width: 2; open: backend.progress.overall || 0; knocks: true; anchors.verticalCenter: parent.verticalCenter }
+                Nut { width: 30; height: 30; border.width: 2; open: backend.progress.overall || 0; knocks: !backend.progress.stopping; anchors.verticalCenter: parent.verticalCenter }
                 Words { visible: !buildPill.compact; text: "Building"; style: "label"; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter; Accessible.ignored: true }
                 Strip { visible: !buildPill.compact; width: 90; fraction: backend.progress.overall || 0; anchors.verticalCenter: parent.verticalCenter }
                 Words { text: (backend.progress.percent || 0) + " %"; style: "label"; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter; Accessible.ignored: true }

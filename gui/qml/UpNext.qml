@@ -107,7 +107,7 @@ Column {
                 width: parent.width
                 implicitHeight: 64
                 radius: 14
-                live: waits || over && !device
+                live: waits || (over && !device && list.idle)
                 text: entry.name + ", " + (device ? entry.doing + ", " : "") + list.stateWords(entry, now)
                 onClicked: if (over && !device && list.idle) queue.openEntry(entry.id)
                 Keys.onPressed: event => {
@@ -184,7 +184,7 @@ Column {
                                   : row.entry.state === "ready" || row.entry.state === "copied" || row.entry.state === "done" ? (row.entry.note && !row.device ? "warn" : "done")
                                   : row.entry.state === "failed" ? "bad" : "warn"
                         }
-                        Pic { visible: row.over && !row.device; name: "chevron-right"; size: 18; ink: Look.text2; anchors.verticalCenter: parent.verticalCenter }
+                        Pic { visible: row.over && !row.device && list.idle; name: "chevron-right"; size: 18; ink: Look.text2; anchors.verticalCenter: parent.verticalCenter }
                     }
                 }
             }

@@ -105,6 +105,10 @@ public:
         if (parts.size() != 3)
             return QImage();
         QString svg = QString::fromUtf8(resource(QStringLiteral(":/qml/icons/%1.svg").arg(parts[0])));
+        if (svg.isEmpty()) {
+            qWarning() << "Missing icon resource:" << parts[0];
+            return QImage();
+        }
         svg.replace(QLatin1String("var(--pi-kernel, currentColor)"), QLatin1Char('#') + parts[2]).replace(QLatin1String("currentColor"), QLatin1Char('#') + parts[1]);
         return drawSvg(svg.toUtf8(), requested.width() > 0 ? requested : QSize(24, 24));
     }
@@ -145,6 +149,13 @@ public:
     }
 };
 
+// The middle of a picture in the shape of `size`, at that size.
+QImage filled(const QImage& picture, QSize size)
+{
+    const QImage big = picture.scaled(size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    return big.copy((big.width() - size.width()) / 2, (big.height() - size.height()) / 2, size.width(), size.height());
+}
+
 // image://cover/<key>/<radius> and image://shelf/<app>/<number>/<radius>: a game's picture with round corners (the corners in thousandths
 // of its side). Which file a key names is the builder's to say.
 class Covers : public QQuickImageProvider
@@ -166,7 +177,7 @@ public:
         path.addRoundedRect(QRectF(0, 0, side, side), radius, radius);
         QPainter p(&out);
         p.setRenderHint(QPainter::Antialiasing);
-        p.setBrush(QBrush(picture.scaled(side, side, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)));
+        p.setBrush(QBrush(filled(picture, QSize(side, side))));
         p.setPen(Qt::NoPen);
         p.drawPath(path);
         return out;
@@ -206,7 +217,7 @@ void drawFps(QPainter& p, const QVariantList& v, int dip, const QRectF& box, qre
         p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y));
         p.setPen(look.words);
         p.setFont(font);
-        p.drawText(QRectF(box.right(), y - 12 * d * look.strong, 25 * d * look.strong, 24 * d * look.strong), Qt::AlignRight | Qt::AlignVCenter, QString::number(top * k / 2));
+        p.drawText(QRectF(box.right(), y - 12 * d * look.strong, 31 * d * look.strong, 24 * d * look.strong), Qt::AlignRight | Qt::AlignVCenter, QString::number(top * k / 2));
     }
     const int n = int(v.size());
     if (n < 2)
@@ -236,13 +247,6 @@ void drawFps(QPainter& p, const QVariantList& v, int dip, const QRectF& box, qre
     p.setBrush(look.behind);
     p.drawEllipse(at(dip), 4 * d * look.strong, 4 * d * look.strong);
     p.setBrush(Qt::NoBrush);
-}
-
-// The middle of a picture in the shape of `size`, at that size.
-QImage filled(const QImage& picture, QSize size)
-{
-    const QImage big = picture.scaled(size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-    return big.copy((big.width() - size.width()) / 2, (big.height() - size.height()) / 2, size.width(), size.height());
 }
 
 // The session card, as the app's SessionCard.paint: 2 px for each of the design's units. The report on the device holds no picture of
@@ -317,7 +321,7 @@ QImage sessionCard(const QMap<QString, QVariant>& facts, bool device)
     look.family = family;
     look.strong = 1.1;
     look.fill = 0x6B;
-    drawFps(p, facts.value(QStringLiteral("line")).toList(), facts.value(QStringLiteral("dip")).toInt(), QRectF(52, 268, right - 50 - 52, 436 - 268), 2, look);
+    drawFps(p, facts.value(QStringLiteral("line")).toList(), facts.value(QStringLiteral("dip")).toInt(), QRectF(52, 268, right - 68 - 52, 436 - 268), 2, look);
 
     const QVariantList numbers = facts.value(QStringLiteral("numbers")).toList();
     const qreal each = (right - 52) / qreal(qMax(1, int(numbers.size())));
@@ -350,20 +354,24 @@ public:
     }
 };
 
-// The title bar in the window's own colours (Windows 11; older ones keep theirs).
-void colourTitleBar(QQuickWindow* window, const QColor& background, const QColor& text)
+// The title bar in the window's own colours (Windows 11 colours it directly; Windows 10 picks dark or light frame).
+void colourTitleBar(QQuickWindow* window, const QColor& background, const QColor& text, bool dark)
 {
 #ifdef _WIN32
     if (QGuiApplication::platformName() != QLatin1String("windows"))
         return;
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    const BOOL darkMode = dark ? TRUE : FALSE;
+    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &darkMode, sizeof darkMode)))  // DWMWA_USE_IMMERSIVE_DARK_MODE
+        DwmSetWindowAttribute(hwnd, 19, &darkMode, sizeof darkMode);  // older Windows 10 1903/1909
     const QColor colours[] = { background, text };
     const DWORD attributes[] = { 35, 36 };  // DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR
     for (int i = 0; i < 2; ++i) {
         const COLORREF value = RGB(colours[i].red(), colours[i].green(), colours[i].blue());
-        DwmSetWindowAttribute(reinterpret_cast<HWND>(window->winId()), attributes[i], &value, sizeof value);
+        DwmSetWindowAttribute(hwnd, attributes[i], &value, sizeof value);
     }
 #else
-    Q_UNUSED(window) Q_UNUSED(background) Q_UNUSED(text)
+    Q_UNUSED(window) Q_UNUSED(background) Q_UNUSED(text) Q_UNUSED(dark)
 #endif
 }
 
@@ -573,7 +581,7 @@ void FpsLine::paint(QPainter* p)
     look.line = m_line;
     look.behind = m_behind;
     look.family = m_family;
-    drawFps(*p, m_values, m_dip, QRectF(0, 7, width() - 26, height() - 9), 1, look);
+    drawFps(*p, m_values, m_dip, QRectF(0, 7, width() - 32, height() - 9), 1, look);
 }
 
 // ---- Peanut ----
@@ -720,7 +728,8 @@ int run_window()
     QQuickWindow* window = w.window;
     Backend* backend = w.backend;
     auto titleBar = [window, backend] {
-        colourTitleBar(window, window->color(), QColor(backend->property("dark").toBool() ? 0xFFF1D2 : 0x3B2A1A));
+        const bool dark = backend->property("dark").toBool();
+        colourTitleBar(window, window->color(), QColor(dark ? 0xFFF1D2 : 0x3B2A1A), dark);
     };
     titleBar();
     QObject::connect(window, &QQuickWindow::colorChanged, window, titleBar);

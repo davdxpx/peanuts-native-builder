@@ -362,6 +362,7 @@ AppPage {
                         Setting {
                             required property var modelData
                             pic: saves.chosen === modelData.id ? "check" : "copies"
+                            fill: saves.chosen === modelData.id ? Look.tint : "transparent"
                             title: modelData.title
                             value: modelData.value
                             Accessible.role: Accessible.RadioButton
@@ -376,13 +377,22 @@ AppPage {
                 spacing: 10
                 anchors.right: parent.right
                 Push { id: closeSaves; text: "Close"; kind: "soft"; onClicked: saves.close() }
-                Push {
-                    text: backend.saves.busy === "put" ? "Putting it on" : "Put this save on the " + (saves.card ? saves.card.name : "")
-                    kind: "primary"
+                Item {
                     visible: (saves.found.rows || []).length > 0
-                    enabled: saves.can && saves.chosen !== ""
-                    tip: saves.card && !saves.card.connected ? "Plug it in first" : saves.card && saves.card.state === "game" ? "Not while a game runs" : ""
-                    onClicked: restore.ask()
+                    width: putSaveBtn.implicitWidth
+                    height: putSaveBtn.implicitHeight
+                    HoverHandler { id: putSaveTip }
+                    ToolTip.visible: !putSaveBtn.enabled && putSaveBtn.tip !== "" && putSaveTip.hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: putSaveBtn.tip
+                    Push {
+                        id: putSaveBtn
+                        text: backend.saves.busy === "put" ? "Putting it on" : "Put this save on the " + (saves.card ? saves.card.name : "")
+                        kind: "primary"
+                        enabled: saves.can && saves.chosen !== ""
+                        tip: saves.card && !saves.card.connected ? "Plug it in first" : saves.card && saves.card.state === "game" ? "Not while a game runs" : ""
+                        onClicked: restore.ask()
+                    }
                 }
             }
         }
@@ -523,7 +533,16 @@ AppPage {
                 color: Look.text2
                 text: "On the device (Android 11 and later), open Developer options › Wireless debugging and turn it on. Tap Pair device with pairing code, then type what it shows. The device and this PC need the same Wi-Fi."
             }
-            Field { id: code; width: parent.width; label: "Wi-Fi pairing code"; hint: "Six digits"; inputMethodHints: Qt.ImhDigitsOnly; maximumLength: 6 }
+            Field {
+                id: code
+                width: parent.width
+                label: "Wi-Fi pairing code"
+                hint: "Six digits"
+                inputMethodHints: Qt.ImhDigitsOnly
+                maximumLength: 6
+                validator: RegularExpressionValidator { regularExpression: /\d{0,6}/ }
+                onAccepted: address.forceActiveFocus()
+            }
             Field { id: address; width: parent.width; label: "IP address and port"; hint: "For example 192.168.1.20:37123"; onAccepted: go.click() }
             Words {
                 width: parent.width
@@ -535,6 +554,7 @@ AppPage {
                 spacing: 10
                 anchors.right: parent.right
                 Push { text: "Cancel"; kind: "soft"; onClicked: pair.close() }
+                Mark { visible: page.hub.busy === "pair"; size: 22; state_: "now"; anchors.verticalCenter: parent.verticalCenter }
                 Push {
                     id: go
                     text: page.hub.busy === "pair" ? "Pairing" : "Pair"
