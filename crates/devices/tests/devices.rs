@@ -778,6 +778,7 @@ fn the_inventory_fills_the_card_and_the_panel() {
         records: vec![],
         downloaded: Default::default(),
         phone_only: Arc::new(|_| String::new()),
+        phone_only_batch: None,
     };
     let run_events = |hub: &mut Hub, watch: &mut Watch| -> Vec<HubEvent> {
         let events = hub.take_events();

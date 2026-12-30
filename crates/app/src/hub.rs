@@ -65,10 +65,16 @@ pub fn probe(qt: Qt, adb: Adb, transport: String, wanted: String) {
 }
 
 /// A read of a device, on a thread, with what the PC knows now.
-pub fn read(qt: Qt, adb: Adb, data: std::path::PathBuf, look: Look, ctx: Context) {
+pub fn read(
+    qt: Qt,
+    adb: Adb,
+    data: std::path::PathBuf,
+    look: Look,
+    ctx: Context,
+    cache: devices::inventory::PhoneOnlyCache,
+) {
     std::thread::spawn(move || {
-        // the watch keeps no state a read needs beyond what Look and Context carry
-        let got = Watch::default().read(&adb, &data, &look, &ctx);
+        let got = Watch::with_cache(cache).read(&adb, &data, &look, &ctx);
         let _ = qt.queue(move |_| crate::window::inventory_read(look, got));
     });
 }

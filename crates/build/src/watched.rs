@@ -745,9 +745,15 @@ impl Watched {
 
     /// Takes in a read that ended. True when one did; `again()` then says whether another one was asked for meanwhile.
     pub fn drain(&mut self, devices: &[DeviceGames]) -> bool {
+        self.drain_with(|| devices.to_vec())
+    }
+
+    /// Like [`Self::drain`], but only calls `devices` when a finished scan is ready to process.
+    pub fn drain_with(&mut self, devices: impl FnOnce() -> Vec<DeviceGames>) -> bool {
         let Ok(got) = self.reads.1.try_recv() else {
             return false;
         };
+        let devices = devices();
         self.reading = false;
         let mut files: BTreeMap<String, WatchedFile> = got
             .files
@@ -780,7 +786,7 @@ impl Watched {
         if got.waiting > 0 {
             self.later_at = Some(Instant::now() + Duration::from_secs_f64(STILL + 1.0));
         }
-        self.show(devices);
+        self.show(&devices);
         true
     }
 

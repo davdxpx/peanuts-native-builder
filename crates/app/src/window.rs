@@ -182,8 +182,12 @@ struct State {
     builder: Builder,
     /// A new number for each game picture, so the QML asks for it again (1.2's _cover_number).
     cover_number: u64,
+    /// Separate counter for library shelf covers so Build-page cover changes do not invalidate shelf textures.
+    shelf_cover_number: u64,
     /// Last picture path shown on the Build page so `cover_number` increments whenever it changes.
     last_cover: String,
+    /// Last page state pushed to QML to skip redundant map/list conversions and signal storms.
+    shown_cache: ShownCache,
     /// When the page's clock last moved.
     clock: Option<std::time::Instant>,
     devices: crate::hub::Devices,
@@ -220,6 +224,36 @@ struct State {
     /// The build kits and the packer that are fetched, one after another.
     downloads: crate::games::Jobs,
     download_stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone, PartialEq)]
+struct StorageView {
+    state: String,
+    summary: Map<String, Value>,
+    progress: Map<String, Value>,
+    result: Map<String, Value>,
+    blocked: bool,
+}
+
+/// Cached values last emitted to QML so unchanged properties do not re-trigger bindings.
+#[derive(Default)]
+struct ShownCache {
+    game: Option<Map<String, Value>>,
+    progress: Option<Map<String, Value>>,
+    problem: Option<Map<String, Value>>,
+    result: Option<Map<String, Value>>,
+    more: Option<Map<String, Value>>,
+    options: Option<Map<String, Value>>,
+    summary: Option<Map<String, Value>>,
+    waiting: Option<i32>,
+    finished: Option<i32>,
+    running: Option<bool>,
+    restored: Option<i32>,
+    building: Option<String>,
+    packs: Option<Vec<Value>>,
+    watched_folders: Option<Vec<Value>>,
+    watched_notice: Option<Value>,
+    storage: Option<StorageView>,
 }
 
 /// Tools › Storage.
@@ -554,7 +588,9 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             backend: backend_ptr,
             builder,
             cover_number: 0,
+            shelf_cover_number: 0,
             last_cover: String::new(),
+            shown_cache: ShownCache::default(),
             clock: None,
             devices,
             saves: Default::default(),
@@ -690,8 +726,11 @@ pub fn window_closed(_backend: Pin<&mut Backend>) {
 }
 
 pub fn drain(_backend: Pin<&mut Backend>) {
-    let devices = device_games();
-    let events = with(|s| s.builder.drain(&devices)).unwrap_or_default();
+    let events = with(|s| {
+        let d = &s.devices;
+        s.builder.drain_with(|| device_games_from(d))
+    })
+    .unwrap_or_default();
     let mut changed = !events.is_empty();
     for e in events {
         match e {
@@ -715,6 +754,7 @@ pub fn drain(_backend: Pin<&mut Backend>) {
                 }
             }
             build::builder::Event::PackBuilt(built) => {
+                with(|s| s.shelf_cover_number += 1);
                 let game = serde_json::json!({ "app": built.app, "name": built.name, "version": built.version });
                 if let Some(b) = backend() {
                     b.pack_built(obj(game));
@@ -1937,8 +1977,6 @@ fn show_kits() {
                 k.as_mut().set_size(qs(&view.size));
                 k.changed();
             }
-            // keep the Games page and build tables in sync with any refreshed feed snapshot
-            tables_changed();
         });
     });
 }
@@ -2382,24 +2420,30 @@ fn storage_summary(got: &build::storage::Scan) -> Map<String, Value> {
 }
 
 fn show_storage() {
-    let Some((state, summary, progress, result, blocked)) = with(|s| {
+    let Some(next) = with(|s| {
         let c = &s.storage;
-        (
-            c.state.clone(),
-            c.summary.clone(),
-            c.progress.clone(),
-            c.result.clone(),
-            s.builder.building(),
-        )
-    }) else {
+        let next = StorageView {
+            state: c.state.clone(),
+            summary: c.summary.clone(),
+            progress: c.progress.clone(),
+            result: c.result.clone(),
+            blocked: s.builder.building(),
+        };
+        if s.shown_cache.storage.as_ref() == Some(&next) {
+            return None;
+        }
+        s.shown_cache.storage = Some(next.clone());
+        Some(next)
+    })
+    .flatten() else {
         return;
     };
     if let Some(mut st) = object!(storage) {
-        st.as_mut().set_state(qs(&state));
-        st.as_mut().set_summary(qmap(&summary));
-        st.as_mut().set_progress(qmap(&progress));
-        st.as_mut().set_result(qmap(&result));
-        st.as_mut().set_blocked(blocked);
+        st.as_mut().set_state(qs(&next.state));
+        st.as_mut().set_summary(qmap(&next.summary));
+        st.as_mut().set_progress(qmap(&next.progress));
+        st.as_mut().set_result(qmap(&next.result));
+        st.as_mut().set_blocked(next.blocked);
         st.changed();
     }
 }
@@ -2624,7 +2668,7 @@ pub fn show_pages() {
         } else if pic.is_empty() && !s.last_cover.is_empty() {
             s.last_cover.clear();
         }
-        let shelf = s.cover_number;
+        let shelf = s.shelf_cover_number;
         Shown {
             state: b.state.into(),
             busy: b.busy.into(),
@@ -2664,6 +2708,60 @@ pub fn show_pages() {
     }) else {
         return;
     };
+    let mut emit_game = None;
+    let mut emit_progress = None;
+    let mut emit_problem = None;
+    let mut emit_result = None;
+    let mut emit_more = None;
+    let mut emit_options = None;
+    let mut emit_queue = false;
+    let mut emit_packs = false;
+    with(|s| {
+        let c = &mut s.shown_cache;
+        if c.game.as_ref() != Some(&got.game) {
+            c.game = Some(got.game.clone());
+            emit_game = Some(&got.game);
+        }
+        if c.progress.as_ref() != Some(&got.progress) {
+            c.progress = Some(got.progress.clone());
+            emit_progress = Some(&got.progress);
+        }
+        if c.problem.as_ref() != Some(&got.problem) {
+            c.problem = Some(got.problem.clone());
+            emit_problem = Some(&got.problem);
+        }
+        if c.result.as_ref() != Some(&got.result) {
+            c.result = Some(got.result.clone());
+            emit_result = Some(&got.result);
+        }
+        if c.more.as_ref() != Some(&got.more) {
+            c.more = Some(got.more.clone());
+            emit_more = Some(&got.more);
+        }
+        if c.options.as_ref() != Some(&got.options) {
+            c.options = Some(got.options.clone());
+            emit_options = Some(&got.options);
+        }
+        if c.waiting != Some(got.waiting)
+            || c.finished != Some(got.finished)
+            || c.running != Some(got.running)
+            || c.restored != Some(got.restored)
+            || c.summary.as_ref() != Some(&got.summary)
+            || c.building.as_deref() != Some(got.building.as_str())
+        {
+            c.waiting = Some(got.waiting);
+            c.finished = Some(got.finished);
+            c.running = Some(got.running);
+            c.restored = Some(got.restored);
+            c.summary = Some(got.summary.clone());
+            c.building = Some(got.building.clone());
+            emit_queue = true;
+        }
+        if c.packs.as_ref() != Some(&got.packs) {
+            c.packs = Some(got.packs.clone());
+            emit_packs = true;
+        }
+    });
     if let Some(mut b) = backend() {
         if b.state().to_string() != got.state {
             b.as_mut().set_state(qs(&got.state));
@@ -2671,12 +2769,24 @@ pub fn show_pages() {
         if b.busy().to_string() != got.busy {
             b.as_mut().set_busy(qs(&got.busy));
         }
-        b.as_mut().set_game(qmap(&got.game));
-        b.as_mut().set_progress(qmap(&got.progress));
-        b.as_mut().set_problem(qmap(&got.problem));
-        b.as_mut().set_result(qmap(&got.result));
-        b.as_mut().set_more(qmap(&got.more));
-        b.as_mut().set_options(qmap(&got.options));
+        if let Some(v) = emit_game {
+            b.as_mut().set_game(qmap(v));
+        }
+        if let Some(v) = emit_progress {
+            b.as_mut().set_progress(qmap(v));
+        }
+        if let Some(v) = emit_problem {
+            b.as_mut().set_problem(qmap(v));
+        }
+        if let Some(v) = emit_result {
+            b.as_mut().set_result(qmap(v));
+        }
+        if let Some(v) = emit_more {
+            b.as_mut().set_more(qmap(v));
+        }
+        if let Some(v) = emit_options {
+            b.as_mut().set_options(qmap(v));
+        }
     }
     if let Some(mut e) = object!(entries)
         && e.entries != got.entries
@@ -2712,7 +2822,7 @@ pub fn show_pages() {
             e.as_mut().set_count(n);
         }
     }
-    if let Some(mut q) = object!(up_next) {
+    if emit_queue && let Some(mut q) = object!(up_next) {
         q.as_mut().set_waiting(got.waiting);
         q.as_mut().set_finished_count(got.finished);
         q.as_mut().set_is_running(got.running);
@@ -2724,14 +2834,45 @@ pub fn show_pages() {
     if let Some(mut l) = object!(log)
         && l.lines != got.lines
     {
-        // SAFETY: as above
-        unsafe { l.as_mut().begin_reset_model() };
-        l.as_mut().rust_mut().lines = got.lines;
-        unsafe { l.as_mut().end_reset_model() };
-        let n = l.lines.len() as i32;
-        l.as_mut().set_count(n);
+        let old_len = l.lines.len();
+        let new_len = got.lines.len();
+        let can_append = (old_len == 0 && new_len > 0)
+            || (old_len > 0
+                && new_len >= old_len
+                && l.lines[..old_len - 1] == got.lines[..old_len - 1]);
+        if can_append {
+            let last_changed = old_len > 0 && l.lines[old_len - 1] != got.lines[old_len - 1];
+            let parent = QModelIndex::default();
+            if new_len > old_len {
+                // SAFETY: indices are in bounds and parent is invalid (flat list model)
+                unsafe {
+                    l.as_mut()
+                        .begin_insert_rows(&parent, old_len as i32, (new_len - 1) as i32)
+                };
+                l.as_mut().rust_mut().lines = got.lines;
+                unsafe { l.as_mut().end_insert_rows() };
+                l.as_mut().set_count(new_len as i32);
+            } else {
+                l.as_mut().rust_mut().lines = got.lines;
+            }
+            if last_changed {
+                let mut roles = QList::<i32>::default();
+                roles.append(USER_ROLE + 1);
+                roles.append(USER_ROLE + 2);
+                let row = (old_len - 1) as i32;
+                // SAFETY: row is in bounds of lines and parent is invalid (flat list model)
+                let idx = unsafe { l.index(row, 0, &parent) };
+                unsafe { l.as_mut().data_changed(&idx, &idx, &roles) };
+            }
+        } else {
+            // SAFETY: the reset brackets the change of the rows, as Qt's models want
+            unsafe { l.as_mut().begin_reset_model() };
+            l.as_mut().rust_mut().lines = got.lines;
+            unsafe { l.as_mut().end_reset_model() };
+            l.as_mut().set_count(new_len as i32);
+        }
     }
-    if let Some(mut lib) = object!(library) {
+    if emit_packs && let Some(mut lib) = object!(library) {
         lib.as_mut().set_packs(qlist(&got.packs));
     }
     show_watched();
@@ -2745,9 +2886,10 @@ pub fn show_pages() {
         with(|s| s.busy.swap(now, std::sync::atomic::Ordering::SeqCst) != now).unwrap_or(false);
     if flipped {
         with_updates(|u| u.builds_changed());
-        // a build may have fetched the packer or a kit
-        show_kits();
         if !now {
+            // a build may have fetched the packer or a kit
+            tables_changed();
+            show_kits();
             remove_old_packers();
         }
         // and made a pack a device can be offered
@@ -2792,6 +2934,7 @@ pub fn hub_probed(
 fn context(s: &State) -> devices::inventory::Context {
     let b = &s.builder;
     let packer = b.packer.clone();
+    let packer_batch = packer.clone();
     devices::inventory::Context {
         peanuts: b.peanuts.clone(),
         packer: packer.profile_sha(),
@@ -2805,15 +2948,18 @@ fn context(s: &State) -> devices::inventory::Context {
             .collect(),
         downloaded: b.watched.versions().into_iter().collect(),
         phone_only: Arc::new(move |app: &str| packer.phone_only_reason(app)),
+        phone_only_batch: Some(Arc::new(move |apps: &[&str]| packer_batch.phone_only(apps))),
     }
 }
 
 fn read_device(look: devices::inventory::Look) {
-    let Some((adb, ctx)) = with(|s| (s.devices.adb.clone(), context(s))) else {
+    let Some((adb, ctx, cache)) =
+        with(|s| (s.devices.adb.clone(), context(s), s.devices.watch.cache()))
+    else {
         return;
     };
     if let Some(qt) = qt() {
-        crate::hub::read(qt, adb, base::data_dir(), look, ctx);
+        crate::hub::read(qt, adb, base::data_dir(), look, ctx, cache);
     }
 }
 
@@ -3227,23 +3373,38 @@ fn on_builder(f: impl FnOnce(&mut Builder)) {
 
 /// Settings › Library › Watched folders, and the notice of game files that landed in one.
 fn show_watched() {
-    let Some((rows, notice)) = with(|s| {
-        (
-            s.builder.watched.folder_rows(),
-            s.builder.watched.notice.clone(),
-        )
-    }) else {
+    let Some(changed) = with(|s| {
+        let rows = s.builder.watched.folder_rows();
+        let folders: Vec<Value> = rows
+            .iter()
+            .map(|r| serde_json::json!({ "path": r.path, "words": r.words }))
+            .collect();
+        let notice = s
+            .builder
+            .watched
+            .notice
+            .as_ref()
+            .map(|n| serde_json::json!({ "title": n.title, "detail": n.detail, "copy": n.copy, "count": n.count }))
+            .unwrap_or(Value::Null);
+        let c = &mut s.shown_cache;
+        if c.watched_folders.as_ref() == Some(&folders)
+            && c.watched_notice.as_ref() == Some(&notice)
+        {
+            return None;
+        }
+        c.watched_folders = Some(folders.clone());
+        c.watched_notice = Some(notice.clone());
+        Some((folders, notice))
+    })
+    .flatten() else {
         return;
     };
+    let (folders, notice) = changed;
     let Some(mut w) = object!(watched) else {
         return;
     };
-    let folders: Vec<Value> = rows
-        .iter()
-        .map(|r| serde_json::json!({ "path": r.path, "words": r.words }))
-        .collect();
     w.as_mut().set_folders(qlist(&folders));
-    w.as_mut().set_notice(obj(notice.map(|n| serde_json::json!({ "title": n.title, "detail": n.detail, "copy": n.copy, "count": n.count })).unwrap_or(Value::Null)));
+    w.as_mut().set_notice(obj(notice));
     w.changed();
 }
 
@@ -4816,10 +4977,8 @@ impl Reports {
     pub fn make(self: Pin<&mut Self>, serial: QString, run: QString) {
         let (serial, run) = (serial.to_string(), run.to_string());
         let data = base::data_dir();
-        let runs = devices::reports::read_runs(&data, &serial);
         let Some(job) = with(|s| {
             let record = s.devices.hub.record(&serial)?.clone();
-            runs.get(&run)?;
             let pc = vec![
                 base::home().to_string_lossy().into_owned(),
                 s.settings.output.clone(),
@@ -4836,6 +4995,10 @@ impl Reports {
         };
         let Some(qt) = qt() else { return };
         std::thread::spawn(move || {
+            let runs = devices::reports::read_runs(&data, &serial);
+            if !runs.contains_key(&run) {
+                return;
+            }
             let (device, pc, repo) = job;
             let tid = run.get(..16).unwrap_or(&run).to_uppercase();
             let version = runs
@@ -5090,42 +5253,43 @@ impl Watched {
 
 /// What each device has, for the watched folders' notice: its games and their versions, from the hub's findings.
 fn device_games() -> Vec<build::watched::DeviceGames> {
-    with(|s| {
-        let h = &s.devices.hub;
-        h.records
-            .iter()
-            .filter_map(|(serial, record)| {
-                let findings = h
-                    .extra
-                    .get(serial)
-                    .and_then(|x| x.findings.clone())
-                    .or_else(|| record.get("inventory").and_then(Value::as_object).cloned())?;
-                let games = findings
-                    .get("games")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|g| {
-                        Some((
-                            g.get("title_id")?.as_str()?.to_uppercase(),
-                            g.get("version").and_then(Value::as_u64),
-                        ))
-                    })
-                    .collect();
-                let name = record
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(serial)
-                    .to_string();
-                Some(build::watched::DeviceGames {
-                    serial: serial.clone(),
-                    name,
-                    games,
+    with(|s| device_games_from(&s.devices)).unwrap_or_default()
+}
+
+fn device_games_from(d: &crate::hub::Devices) -> Vec<build::watched::DeviceGames> {
+    let h = &d.hub;
+    h.records
+        .iter()
+        .filter_map(|(serial, record)| {
+            let findings = h
+                .extra
+                .get(serial)
+                .and_then(|x| x.findings.clone())
+                .or_else(|| record.get("inventory").and_then(Value::as_object).cloned())?;
+            let games = findings
+                .get("games")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|g| {
+                    Some((
+                        g.get("title_id")?.as_str()?.to_uppercase(),
+                        g.get("version").and_then(Value::as_u64),
+                    ))
                 })
+                .collect();
+            let name = record
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(serial)
+                .to_string();
+            Some(build::watched::DeviceGames {
+                serial: serial.clone(),
+                name,
+                games,
             })
-            .collect()
-    })
-    .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// A folder to watch: it is read at once (watched.addFolder).

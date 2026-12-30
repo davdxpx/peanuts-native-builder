@@ -956,3 +956,15 @@ fn a_file_that_cannot_be_read_says_the_importers_reason() {
     );
     assert!(!alone[0].need_keys); // other keys would not help
 }
+
+#[test]
+fn is_picture_checks_only_the_png_header() {
+    let t = Temp::new();
+    let png = put(&t.0.join("ok.png"), b"\x89PNG\r\n\x1a\nrest");
+    let short = put(&t.0.join("short.png"), b"\x89PNG");
+    let jpg = put(&t.0.join("not.jpg"), b"\xff\xd8\xff\xe0\x00\x10JFIF");
+    assert!(is_picture(&png));
+    assert!(!is_picture(&short));
+    assert!(!is_picture(&jpg));
+    assert!(!is_picture(&t.0.join("missing.png")));
+}

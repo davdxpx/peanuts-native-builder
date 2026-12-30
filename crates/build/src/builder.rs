@@ -310,6 +310,11 @@ impl Builder {
 
     /// Takes in what finished on the threads and what the running tool printed; returns what the window should hear.
     pub fn drain(&mut self, devices: &[DeviceGames]) -> Vec<Event> {
+        self.drain_with(|| devices.to_vec())
+    }
+
+    /// Like [`Self::drain`], but only calls `devices` when a watched-folder scan just completed.
+    pub fn drain_with(&mut self, devices: impl FnOnce() -> Vec<DeviceGames>) -> Vec<Event> {
         let mut took = 0;
         while let Some(job) = &self.job {
             if took >= 2000 {
@@ -336,7 +341,7 @@ impl Builder {
         while let Ok(w) = self.work.1.try_recv() {
             self.take(w);
         }
-        if self.watched.drain(devices) {
+        if self.watched.drain_with(devices) {
             self.changed();
             if self.watched.again() {
                 self.read_watched();
