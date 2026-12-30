@@ -2,40 +2,40 @@
 <!-- The text of every release. "What's new" is written fresh for each release; earlier releases keep their own text on GitHub. The workflow fills in the builder version, the Peanuts Native version, the upstream commit, whether the files are signed and the checksums. -->
 **Peanuts Native Builder {builder}** builds Peanuts Native packs on a Windows or Linux PC and looks after the phones and handhelds that play them. It is based on **Peanuts Native {version}**. You bring your own `prod.keys` and your own game files.
 
-## What's new in 1.4.8
+## What's new in 1.4.9
 
-This builder goes with Peanuts Native 0.2.3 and its new build kits from [peanuts-kits](https://github.com/davdxpx/peanuts-kits).
+This update fixes the missing Start button in Tasks and cleans up a large batch of build, device, library, and interface bugs from 1.4.8.
 
-### Games: build kits with their versions
+### Tasks and builds
 
-- **Every version of a game's build kit**, what changed in it and who made it. You can go back to an earlier one, and builds stay on it until you update.
-- **Downloads you can follow.** They run one after another, with a bar for each and for all of them. Stop works, and when one fails you see why and can try again.
-- **How far a game was tried on your device.** Test reports from players say whether a game was tested, played, only started or does not run, by GPU and driver. **All tests** lists them by game version.
-- **Games that only build on the device** say so in the list.
+- **The Start and Clear finished buttons show in Tasks again** ([#95](https://github.com/davdxpx/peanuts-native-builder/issues/95)). Before, adding a folder of games left them waiting with no Start button until you restarted.
+- **Move up and Move down update right away** as the list moves on, and removing a restored waiting task no longer leaves the restored banner stuck on later tasks.
+- **Bring it up to date and Library rebuilds stay separate from the Build page.** They no longer add or build an unrelated game sitting on the Build page, and if a single build is already running they wait and start when it ends.
+- **Collection rebuilds keep all games in the collection**, fetching every member kit and writing each pack into its own record.
+- **Waiting copy tasks keep their finished pack** after you clear finished builds or restart the app.
+- **Dropping `prod.keys` on the window saves it** for the next launch.
+- **Taskbar progress tracks the whole queue**, the PC stays awake during Library copies and exports, and the elapsed clock carries over after kit downloads.
+- **Stale cover art and old step rows no longer linger** when switching games or opening finished entries in Tasks.
 
-### Devices: your sessions
+### Devices, saves, sessions, and watched folders
 
-- **The sessions you played**, with the frame rate over time, 1% low, stutters, power, energy and heat.
-- **The session card**, the same one as in the app, to save or copy as a picture.
-- **Report how it runs** fills in a test report from a session. You look at it and send it yourself.
+- **Automatic save backups, Continue on another device, crash reports, and play sessions run again** when a device settles.
+- **Watched folders start scanning again after a restart**, and **Build and copy** updates when connected devices change.
+- **Clean up and Move to the PC work with `/sdcard/` game paths**, and interrupted save restores no longer leave behind `.tmp` files that block Clean up.
+- **Copies over Wi-Fi share copy records and speed estimates** with the device's real serial instead of its changing IP and port.
+- **Device status updates cleanly across disconnects**, and a game that crashed no longer keeps the device stuck in "A game is running".
+- **Continue on another device keeps the offer** if a device is unplugged or another save transfer is still running.
+- **Closing the window now warns and cleans up** during Build page exports, file checks, kit downloads, save transfers, moves, Storage deletes, and self-updates.
 
-### Library and builds
+### Interface and reliability
 
-- **A pack knows its build kit.** A new kit shows on the pack, and you can build all of them again at once. Peanuts Native 0.2.3 reads it too: it asks for another build only when the device has a newer or a different kit for the game.
-- **Collections** build every game in them, each with its own pack.
-- **Bring it up to date without asking** works again.
-- **Builds are faster on Windows**, most of all for games with many shaders. The packs are the same.
-- **The taskbar shows how far a build is**, the PC stays awake while something runs, and packers you no longer need are removed.
-
-### Fixed
-
-- Files with ™, é, ü or Japanese in their name can be read ([#88](https://github.com/davdxpx/peanuts-native-builder/issues/88)). Before, the builder blamed `prod.keys`.
-- A `.nup` without the title ID in its name builds. The builder reads it from the file.
-- A DLC that cannot be read is named. Before, it was missing from the pack without a word.
-- **Build and copy** copies. Before, it always ended with "the build failed".
-- A task that waits for a game to close goes on by itself.
-- The builder's update no longer gives up on a slow connection.
-- A missing ticket, a damaged compressed file and a kit that does not fit are explained in words.
+- **The running-build pill in the top bar stays compact on narrow windows** so it no longer covers the Tools and Settings tabs.
+- **Saves, Clean up, Missing files, Tests, Setup, and Plan popups scroll and fit inside 600 px windows** instead of clipping their buttons off-screen.
+- **Pressing Enter in Rename and Pair over Wi-Fi respects disabled buttons**, global shortcuts wait while modal popups are open, toasts stay visible above modals, and `Choice` dropdowns toggle closed and fit their longest option.
+- **Library search has a Clear button**, jumping from Games clears any active filter, and Remove and Show in folder handle busy builds and missing pack folders safely.
+- **Settings › Kits disables Import and Remove while a build runs**, and kit/state writes use unique temp files so concurrent updates do not collide.
+- **Self-update checks no longer stamp the last-checked time when offline**, keep waiting updates queued, and handle downloads without a `Content-Length` header cleanly.
+- **Games table headers, Tests rows, Live log, Sessions, and Storage rows no longer collide or clip** on smaller windows.
 
 Builder 1.5.0 will follow alongside Peanuts Native 0.3.0.
 
@@ -63,7 +63,7 @@ Windows 10 or 11, 64-bit, or Linux on 64-bit x86 with glibc 2.35 or newer (Ubunt
 2. Check what it says about the game, then **Build**. The builder asks once before it fetches the kits.
 3. Copy the pack to your device, or export it. Later, find it again in **Library**.
 
-What came before 1.4.8 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
+What came before 1.4.9 is in the notes of the [earlier releases](https://github.com/davdxpx/peanuts-native-builder/releases).
 
 Built from [igawa6/peanuts-native@{sha}](https://github.com/igawa6/peanuts-native/commit/{sha}), the Peanuts Native {version} release.
 
