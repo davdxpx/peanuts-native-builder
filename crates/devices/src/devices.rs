@@ -95,10 +95,10 @@ pub fn app_version(adb: &Adb, transport: &str, package: &str) -> Result<String> 
         .unwrap_or_default())
 }
 
-/// (free, whole) bytes of internal storage, from df's 1K blocks; (0, 0) when df says nothing useful.
-pub fn free_space(adb: &Adb, transport: &str) -> Result<(u64, u64)> {
+/// (free, whole) bytes of `path`, from df's 1K blocks; (0, 0) when df says nothing useful.
+fn free_space_of(adb: &Adb, transport: &str, path: &str) -> Result<(u64, u64)> {
     let out = adb
-        .shell(transport, "df -k /storage/emulated/0", SHELL)?
+        .shell(transport, &format!("df -k {}", words::quote(path)), SHELL)?
         .out;
     let lines: Vec<&str> = out.trim().lines().collect();
     if lines.len() < 2 {
@@ -112,6 +112,93 @@ pub fn free_space(adb: &Adb, transport: &str) -> Result<(u64, u64)> {
         (Some(free), Some(whole)) => Ok((free * 1024, whole * 1024)),
         _ => Ok((0, 0)),
     }
+}
+
+/// (free, whole) bytes of internal storage, from df's 1K blocks; (0, 0) when df says nothing useful.
+pub fn free_space(adb: &Adb, transport: &str) -> Result<(u64, u64)> {
+    free_space_of(adb, transport, crate::inventory::INTERNAL)
+}
+
+/// One storage volume on the device (internal storage or a mounted SD card).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Storage {
+    pub path: String,
+    pub free: u64,
+    pub whole: u64,
+}
+
+/// One storage row shown on the Devices tab.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageRow {
+    pub label: String,
+    pub path: String,
+    pub space: String,
+    pub used: f64,
+    pub games_here: bool,
+}
+
+/// Internal storage and every mounted SD card with its free and total bytes.
+pub fn storages(adb: &Adb, transport: &str) -> Result<Vec<Storage>> {
+    let mut out = Vec::new();
+    let (free, whole) = free_space_of(adb, transport, crate::inventory::INTERNAL)?;
+    if whole > 0 {
+        out.push(Storage {
+            path: crate::inventory::INTERNAL.into(),
+            free,
+            whole,
+        });
+    }
+    for path in crate::inventory::sd_cards(adb, transport).unwrap_or_default() {
+        let path = crate::inventory::norm(&path);
+        if out.iter().any(|s| s.path == path) {
+            continue;
+        }
+        if let Ok((free, whole)) = free_space_of(adb, transport, &path)
+            && whole > 0
+        {
+            out.push(Storage { path, free, whole });
+        }
+    }
+    Ok(out)
+}
+
+fn storage_list(record: &Record) -> Vec<Storage> {
+    let mut list: Vec<Storage> =
+        serde_json::from_value(record.get("storages").cloned().unwrap_or(Value::Null))
+            .unwrap_or_default();
+    if list.is_empty() {
+        let (whole, free) = (num(record, "whole"), num(record, "free"));
+        if whole > 0.0 {
+            list.push(Storage {
+                path: crate::inventory::INTERNAL.into(),
+                free: free as u64,
+                whole: whole as u64,
+            });
+        }
+    }
+    list
+}
+
+fn storage_index_for(list: &[Storage], game_dir: &str) -> Option<usize> {
+    if game_dir.is_empty() {
+        return None;
+    }
+    list.iter()
+        .enumerate()
+        .filter(|(_, st)| game_dir == st.path || game_dir.starts_with(&format!("{}/", st.path)))
+        .max_by_key(|(_, st)| st.path.len())
+        .map(|(i, _)| i)
+}
+
+/// Free bytes on the volume holding the app's game folder (SD card or internal storage).
+pub fn game_storage_free(record: &Record) -> u64 {
+    let list = storage_list(record);
+    let game_dir = crate::inventory::norm(s(record, "gameDir"));
+    if let Some(idx) = storage_index_for(&list, &game_dir) {
+        return list[idx].free;
+    }
+    record.get("free").and_then(Value::as_u64).unwrap_or(0)
 }
 
 /// One Peanuts Native app on a device.
@@ -153,6 +240,7 @@ pub struct Probe {
     pub app: String,
     pub free: u64,
     pub whole: u64,
+    pub storages: Vec<Storage>,
     pub game: bool,
 }
 
@@ -165,7 +253,11 @@ pub fn probe(adb: &Adb, transport: &str, wanted: &str) -> Result<Probe> {
         apps.push(App { package, version });
     }
     let app = choose_app(&apps, wanted);
-    let (free, whole) = free_space(adb, transport)?;
+    let found_storages = storages(adb, transport)?;
+    let (free, whole) = found_storages
+        .iter()
+        .find(|s| s.path == crate::inventory::INTERNAL)
+        .map_or((0, 0), |s| (s.free, s.whole));
     let get = |k: &str| p.get(k).cloned().unwrap_or_default();
     let model = p
         .get("ro.product.model")
@@ -192,6 +284,7 @@ pub fn probe(adb: &Adb, transport: &str, wanted: &str) -> Result<Probe> {
         app,
         free,
         whole,
+        storages: found_storages,
         game,
     })
 }
@@ -441,6 +534,7 @@ pub struct Card {
     pub connected: bool,
     pub used: f64,
     pub space: String,
+    pub storages: Vec<StorageRow>,
     pub games: Vec<Value>,
     pub leftovers: Vec<Value>,
     pub clean_size: String,
@@ -715,6 +809,7 @@ impl Hub {
             ("apps", json!(got.apps)),
             ("free", json!(got.free)),
             ("whole", json!(got.whole)),
+            ("storages", json!(got.storages)),
             ("app", json!(app)),
             (
                 "appVersion",
@@ -924,6 +1019,50 @@ impl Hub {
             } else {
                 String::new()
             },
+            storages: {
+                let raw = storage_list(record);
+                let sd_count = raw
+                    .iter()
+                    .filter(|st| st.path != crate::inventory::INTERNAL)
+                    .count();
+                let game_dir = crate::inventory::norm(s(record, "gameDir"));
+                let games_idx = if raw.len() > 1 {
+                    storage_index_for(&raw, &game_dir)
+                } else {
+                    None
+                };
+                raw.into_iter()
+                    .enumerate()
+                    .map(|(i, st)| {
+                        let label = if st.path == crate::inventory::INTERNAL {
+                            if sd_count == 0 {
+                                "Storage".into()
+                            } else {
+                                "Internal storage".into()
+                            }
+                        } else if sd_count == 1 {
+                            "SD card".into()
+                        } else {
+                            format!("SD card ({})", crate::inventory::name(&st.path))
+                        };
+                        StorageRow {
+                            label,
+                            path: st.path,
+                            space: format!(
+                                "{} free of {}",
+                                size_words(st.free),
+                                size_words(st.whole)
+                            ),
+                            used: if st.whole > 0 {
+                                (st.whole.saturating_sub(st.free) as f64) / (st.whole as f64)
+                            } else {
+                                0.0
+                            },
+                            games_here: games_idx == Some(i),
+                        }
+                    })
+                    .collect()
+            },
             games: list(&f, "games").to_vec(),
             leftovers: list(&f, "leftovers").to_vec(),
             clean_size: s(&f, "cleanSize").into(),
@@ -1036,6 +1175,44 @@ impl Hub {
     }
 
     // -- the inventory's way in --
+
+    /// Updates the device's storage volumes and active game folder from an inventory read.
+    pub fn set_storages(
+        &mut self,
+        serial: &str,
+        space: &[crate::inventory::Space],
+        game_dir: &str,
+    ) {
+        let Some(r) = self.record_mut(serial) else {
+            return;
+        };
+        let mut changed = false;
+        let vols: Vec<Storage> = space
+            .iter()
+            .filter(|s| s.size > 0)
+            .map(|s| Storage {
+                path: crate::inventory::norm(&s.path),
+                free: s.free,
+                whole: s.size,
+            })
+            .collect();
+        if !vols.is_empty() {
+            if let Some(internal) = vols.iter().find(|v| v.path == crate::inventory::INTERNAL) {
+                r.insert("free".into(), json!(internal.free));
+                r.insert("whole".into(), json!(internal.whole));
+            }
+            r.insert("storages".into(), json!(vols));
+            changed = true;
+        }
+        if !game_dir.is_empty() {
+            r.insert("gameDir".into(), json!(crate::inventory::norm(game_dir)));
+            changed = true;
+        }
+        if changed {
+            self.save();
+            self.changed();
+        }
+    }
 
     /// What the inventory found on the device: {"lines": the panel's and card's lines, "games": the device's games, ...}.
     pub fn set_findings(&mut self, serial: &str, findings: Map<String, Value>) {

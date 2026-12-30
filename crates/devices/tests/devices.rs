@@ -862,3 +862,60 @@ fn the_inventory_fills_the_card_and_the_panel() {
         "kept while it is away"
     );
 }
+
+#[test]
+fn card_shows_sd_cards_and_game_storage_free_uses_game_folder_volume() {
+    let tmp = scratch("sd-storages");
+    let data = tmp.join("data");
+    let fake = FakeAdb::start(
+        &tmp,
+        THOR,
+        Some(device(&tmp, &[(RELEASE, "0.2.3")], false, "")),
+    );
+    let mut hub = Hub::new(&data, "0.2.3");
+    look(&mut hub, &fake.adb());
+
+    // Single SD card holding the game folder
+    let spaces = vec![
+        ::devices::inventory::Space {
+            path: "/storage/emulated/0".into(),
+            size: 128 << 30,
+            free: 20 << 30,
+        },
+        ::devices::inventory::Space {
+            path: "/storage/1234-ABCD".into(),
+            size: 512 << 30,
+            free: 300 << 30,
+        },
+    ];
+    hub.set_storages(SERIAL, &spaces, "/storage/1234-ABCD/Peanut Roms");
+    let card = one_card(&hub);
+    assert_eq!(card.storages.len(), 2);
+    assert_eq!(card.storages[0].label, "Internal storage");
+    assert!(!card.storages[0].games_here);
+    assert_eq!(card.storages[1].label, "SD card");
+    assert!(card.storages[1].games_here);
+    let rec = hub.record(SERIAL).unwrap();
+    assert_eq!(devices::game_storage_free(rec), 300 << 30);
+
+    // Two SD cards: labels include each card's folder name
+    let two_sd = vec![
+        spaces[0].clone(),
+        spaces[1].clone(),
+        ::devices::inventory::Space {
+            path: "/storage/9999-EFGH".into(),
+            size: 256 << 30,
+            free: 100 << 30,
+        },
+    ];
+    hub.set_storages(SERIAL, &two_sd, "/storage/9999-EFGH/Games");
+    let card = one_card(&hub);
+    assert_eq!(card.storages.len(), 3);
+    assert_eq!(card.storages[1].label, "SD card (1234-ABCD)");
+    assert_eq!(card.storages[2].label, "SD card (9999-EFGH)");
+    assert!(card.storages[2].games_here);
+    assert_eq!(
+        devices::game_storage_free(hub.record(SERIAL).unwrap()),
+        100 << 30
+    );
+}

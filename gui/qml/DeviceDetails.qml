@@ -71,7 +71,23 @@ Column {
                 onPick: key => details.hub.chooseApp(details.c.serial, key)
             }
         }
-        Setting { live: false; pic: "storage"; title: "Storage"; value: details.c.space || "Not read yet" }
+        Repeater {
+            model: details.c.storages || []
+            Setting {
+                required property var modelData
+                live: false
+                pic: "storage"
+                title: modelData.label
+                value: modelData.space + (modelData.gamesHere ? " · Game folder" : "")
+            }
+        }
+        Setting {
+            visible: (details.c.storages || []).length === 0
+            live: false
+            pic: "storage"
+            title: "Storage"
+            value: details.c.space || "Not read yet"
+        }
         Setting { live: false; pic: "info"; title: "Model"; value: details.modelWords() + (details.c.android ? ", Android " + details.c.android : "") }
         Setting { live: false; pic: "cores"; title: "Graphics"; value: details.c.gpu || "Unknown"; visible: details.c.gpu !== undefined }
     }

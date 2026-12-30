@@ -336,7 +336,7 @@ pub fn plan_device(
             .unwrap_or_else(|| serial.into()),
         picture: devices::devices::picture(&format!("{} {}", s("maker"), s("model"))).into(),
         package: s("app"),
-        free: record.get("free").and_then(Value::as_u64).unwrap_or(0),
+        free: devices::devices::game_storage_free(record),
         speed,
         connected,
         games: arr("games"),

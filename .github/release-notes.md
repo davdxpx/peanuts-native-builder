@@ -22,6 +22,7 @@ This update fixes the missing Start button in Tasks and cleans up a large batch 
 - **Automatic save backups, Continue on another device, crash reports, and play sessions run again** when a device settles.
 - **Watched folders start scanning again after a restart**, and **Build and copy** updates when connected devices change.
 - **Clean up and Move to the PC work with `/sdcard/` game paths**, and interrupted save restores no longer leave behind `.tmp` files that block Clean up.
+- **SD card storage is now shown on the Devices tab** alongside internal storage, marking which volume holds the app's game folder and using that volume's free space for **Bring it up to date** and setup plans.
 - **Copies over Wi-Fi share copy records and speed estimates** with the device's real serial instead of its changing IP and port.
 - **Device status updates cleanly across disconnects**, and a game that crashed no longer keeps the device stuck in "A game is running".
 - **Continue on another device keeps the offer** if a device is unplugged or another save transfer is still running.

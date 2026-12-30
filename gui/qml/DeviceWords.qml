@@ -14,6 +14,16 @@ Column {
     Words { width: parent.width; text: [words.card.seen, words.card.appWords].filter(t => t).join(" · "); style: "small"; elide: Text.ElideRight; wrapMode: Text.NoWrap; Accessible.ignored: true }
     Strip { width: parent.width; visible: (words.card.space || "") !== ""; fraction: words.card.used || 0; opacity: words.card.connected ? 1 : 0.5 }
     Words { width: parent.width; visible: text !== ""; text: words.card.space || ""; style: "small"; Accessible.ignored: true }
+    Repeater {
+        model: (words.card.storages || []).slice(1)
+        Column {
+            required property var modelData
+            width: parent.width
+            spacing: 2
+            Strip { width: parent.width; fraction: modelData.used || 0; opacity: words.card.connected ? 1 : 0.5 }
+            Words { width: parent.width; text: modelData.label + ": " + modelData.space; style: "small"; elide: Text.ElideRight; wrapMode: Text.NoWrap; Accessible.ignored: true }
+        }
+    }
     Row {
         width: parent.width
         spacing: 8

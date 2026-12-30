@@ -1380,7 +1380,12 @@ impl Watch {
             }
             let was_running = look.last.as_ref().is_some_and(|l| l.running);
             let running = inv.running;
+            let (space, game_dir) = (inv.space.clone(), inv.game_dir());
+            let stale = !inv.stale.is_empty();
             self.last.insert(look.serial.clone(), inv);
+            if !stale {
+                hub.set_storages(&look.serial, &space, &game_dir);
+            }
             hub.set_findings(&look.serial, findings.to_map());
             hub.set_game(&look.serial, running);
             if was_running && !running {
@@ -1398,7 +1403,12 @@ impl Watch {
         if inv.stale.is_empty() {
             hub.set_game(&look.serial, inv.running);
         }
+        let (space, game_dir) = (inv.space.clone(), inv.game_dir());
+        let stale = !inv.stale.is_empty();
         self.last.insert(look.serial.clone(), inv);
+        if !stale {
+            hub.set_storages(&look.serial, &space, &game_dir);
+        }
         hub.set_findings(&look.serial, findings.to_map());
         if settled {
             hub.settled(&look.serial, &look.transport, &look.package);
