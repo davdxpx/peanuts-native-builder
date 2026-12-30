@@ -82,21 +82,35 @@ pub fn read_status(adb: &Adb, serial: &str, package: &str) -> Result<Option<Map<
     })
 }
 
-/// True when status.json is there but adb may not read it: a ctl folder made by adb shell, without the setgid bit, gives the app's
-/// files the app's own group in place of ext_data_rw.
-fn closed(adb: &Adb, serial: &str, package: &str) -> Result<bool> {
+/// Reads status.json; returns `(status, permission_denied)` so callers do not need a second `cat`.
+fn read_status_or_closed(
+    adb: &Adb,
+    serial: &str,
+    package: &str,
+) -> Result<(Option<Map<String, Value>>, bool)> {
     let r = adb.shell(serial, &format!("cat {}", status_path(package)), SHELL)?;
-    Ok(r.err.contains("Permission denied"))
+    if !r.ok() || r.out.trim().is_empty() {
+        return Ok((None, r.err.contains("Permission denied")));
+    }
+    Ok((
+        match serde_json::from_str::<Value>(&r.out) {
+            Ok(Value::Object(map)) => Some(map),
+            _ => None,
+        },
+        false,
+    ))
 }
 
 fn token() -> String {
     use std::hash::{BuildHasher, Hasher};
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos()),
     );
+    h.write_u64(SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     format!("pnbw-{:08x}", h.finish() as u32)
 }
 
@@ -125,7 +139,14 @@ pub fn send(
     line.extend(["-e", "id", &token]);
     let r = adb.shell(serial, &words::join(&line), SHELL)?;
     let said = format!("{}{}", r.out, r.err).trim().to_string();
-    if !r.ok() || said.contains("Error") {
+    let failed_output = said.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("Error:")
+            || l.starts_with("Error type ")
+            || l.starts_with("Exception")
+            || l.contains("SecurityException")
+    });
+    if !r.ok() || failed_output {
         if said.contains("does not exist") || said.contains("Unable to resolve") {
             return Err(Error::NoControl(
                 "This Peanuts Native has no control interface. Update it to 0.1.10 or later."
@@ -143,8 +164,8 @@ pub fn send(
     }
     let end = Instant::now() + timeout;
     while Instant::now() < end {
-        let status = read_status(adb, serial, package)?;
-        if status.is_none() && closed(adb, serial, package)? {
+        let (status, denied) = read_status_or_closed(adb, serial, package)?;
+        if status.is_none() && denied {
             let ctl = format!("{}/ctl", app_dir(package));
             return Err(Error::Adb(format!(
                 "The app answers, but adb may not read {ctl}/status.json (Permission denied): that folder was not made by the app. \

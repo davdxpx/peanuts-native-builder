@@ -37,6 +37,9 @@ This update fixes the missing Start button in Tasks and cleans up a large batch 
 - **Settings › Kits disables Import and Remove while a build runs**, and kit/state writes use unique temp files so concurrent updates do not collide.
 - **Self-update checks no longer stamp the last-checked time when offline**, keep waiting updates queued, and handle downloads without a `Content-Length` header cleanly.
 - **Games table headers, Tests rows, Live log, Sessions, and Storage rows no longer collide or clip** on smaller windows.
+- **Windows 10 picks the right dark or light title bar**, non-square game covers center-crop cleanly, and Linux AppImage self-updates relaunch without carrying over old AppImage environment variables.
+- **Device scans reuse cached build rules**, build log updates append incrementally instead of resetting the list, and progress bars, spinners, and FPS lines read more clearly in Light mode.
+- **Report preview popups scroll cleanly**, disabled buttons show why they are unavailable on hover, the stop-build dialog focuses **Keep building** by default, export shows an active progress strip, failed self-update notices display the failure clearly, and search boxes keep text clear of the Clear button.
 
 Builder 1.5.0 will follow alongside Peanuts Native 0.3.0.
 

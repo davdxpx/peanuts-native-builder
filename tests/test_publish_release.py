@@ -61,6 +61,9 @@ class PublishReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(publish.Refused, "placeholder"):
             publish.check_files(artifact(self.dir, notes="**Peanuts Native Builder {builder}**\n"))
 
+    def test_notes_with_prose_braces_are_allowed(self) -> None:
+        publish.check_files(artifact(self.dir, notes="**Peanuts Native Builder 1.1.0**\n\nFixed `{app_dir}` path handling.\n"))
+
     def test_the_packer_kit_is_checked_and_published(self) -> None:
         meta, info = publish.check_files(artifact(self.dir, packer=True))
         cmd = publish.create_command(self.dir, meta, info)

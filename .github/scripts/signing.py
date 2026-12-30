@@ -154,5 +154,5 @@ def latest_release(repo: str) -> str | None:
     import json
     import re
     tags = [x["tagName"] for x in json.loads(r.stdout) if not x.get("isDraft")]
-    versions = [(tuple(map(int, m.groups())), t) for t in tags if (m := re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t))]
+    versions = [(tuple(int(x) for x in m.group(1).split(".")), t) for t in tags if (m := re.fullmatch(r"v(\d+\.\d+\.\d+(?:\.\d+)?)", t))]
     return max(versions)[1] if versions else None

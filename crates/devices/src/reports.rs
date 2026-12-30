@@ -44,10 +44,10 @@ static STORAGE_ROOT: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static PC_HOME: LazyLock<Regex> = LazyLock::new(|| {
-    // a home folder on Windows (C:\Users\<name>) or on Linux (/home/<name>); /home/ only where a path starts, so a Windows
+    // a home folder on Windows (C:\Users\<name>) or on Linux (/home/<name>, /var/home/<name>); /home/ only where a path starts, so a Windows
     // path with a folder called home (D:/Games/home/...) keeps its names
     Regex::new(
-        r#"(?im)(?:[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]|(?P<pre>^|[\s"'=(\[])/home/)[^\\/\s"'<>|]+"#,
+        r#"(?im)(?:[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]|(?P<pre>^|[\s"'=(\[])(?:/var)?/home/)[^\\/\s"'<>|]+"#,
     )
     .unwrap()
 });
@@ -212,6 +212,7 @@ pub fn fetch(
         }
         runs.insert(run, Value::Object(rec));
     }
+    prune(data, serial, &mut runs);
     let keys: Vec<String> = runs.keys().cloned().collect();
     for run in keys {
         let Some(Value::Object(rec)) = runs.get_mut(&run) else {
@@ -222,7 +223,6 @@ pub fn fetch(
             rec.insert("gathered".into(), json!(done));
         }
     }
-    prune(data, serial, &mut runs);
     write_runs(data, serial, &runs)?;
     Ok(out)
 }
@@ -661,6 +661,12 @@ pub fn make(
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_dir_all(&tmp);
+    if tmp.exists() {
+        return Err(Error::Transfer(format!(
+            "The report could not be made (temporary folder {} could not be cleared)",
+            tmp.display()
+        )));
+    }
     std::fs::create_dir_all(&tmp).map_err(fail)?;
     let mut tail = Vec::new();
     for suffix in FETCHED {

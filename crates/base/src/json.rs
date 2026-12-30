@@ -51,7 +51,13 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T, indent: usize) 
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = with_suffix(path, &format!(".tmp.{}.{n}", std::process::id()));
-    let res = std::fs::write(&tmp, ascii).and_then(|()| std::fs::rename(&tmp, path));
+    let res = std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(ascii.as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

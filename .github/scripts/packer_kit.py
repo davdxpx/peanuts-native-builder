@@ -34,11 +34,21 @@ QT = ("pyside6", "shiboken6")
 LISTS = {"packers.json": ".zip", "packers-linux-x86_64.json": "-linux-x86_64.zip"}
 
 
+def is_qt_package(rel: str) -> bool:
+    low = rel.lower()
+    if low.startswith(SITE.lower()):
+        return low[len(SITE):].startswith(QT)
+    if low.startswith("env/lib/python") and "/site-packages/" in low:
+        tail = low.split("/site-packages/", 1)[1]
+        return tail.startswith(QT)
+    return False
+
+
 def wanted(rel: str) -> bool:
     """Whether a file of the bundle, by its path with /, goes into the packer kit."""
     if rel.startswith("gui/"):
         return False
-    if rel.startswith(SITE) and rel[len(SITE):].lower().startswith(QT):
+    if is_qt_package(rel):
         return False
     for games in ("upstream/games/", "upstream/dm/games/"):
         if rel.startswith(games):

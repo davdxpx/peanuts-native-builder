@@ -34,7 +34,10 @@ Start-Sleep -Seconds 2
 # a silent install starts the builder again ([Run] for updates): close it
 Get-Process PeanutsBuilder -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir\*" } | Stop-Process -Force
 try {
-    Test-Signed (Join-Path $dir 'unins000.exe')
+    $uninstaller = Join-Path $dir 'unins000.exe'
+    if (Test-Path $uninstaller) {
+        Test-Signed $uninstaller
+    }
 } finally {
     $u = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
     "uninstalled (exit $($u.ExitCode))"

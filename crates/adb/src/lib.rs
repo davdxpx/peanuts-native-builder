@@ -509,8 +509,8 @@ fn run_start_server(exe: &Path, port: u16, wait: Duration) -> bool {
     };
     let end = Instant::now() + wait + Duration::from_secs(20);
     while Instant::now() < end {
-        if let Ok(Some(_)) = child.try_wait() {
-            return true;
+        if let Ok(Some(status)) = child.try_wait() {
+            return status.success();
         }
         std::thread::sleep(Duration::from_millis(100));
     }

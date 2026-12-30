@@ -108,8 +108,10 @@ impl Menu {
             .filter(|e| e.path() != ours && e.path().extension().is_some_and(|x| x == "desktop"))
             .any(|e| {
                 fs::read_to_string(e.path()).is_ok_and(|text| {
-                    text.lines()
-                        .any(|l| l.starts_with("Exec=") && l.contains(&*path))
+                    text.lines().any(|l| {
+                        l.strip_prefix("Exec=")
+                            .is_some_and(|raw| matches_exec(raw, &path))
+                    })
                 })
             })
     }
@@ -186,6 +188,90 @@ fn exec_arg(path: &str) -> String {
     escape(&quoted)
 }
 
+fn matches_exec(raw: &str, path: &str) -> bool {
+    if first_exec_arg(raw).is_some_and(|exe| exe == path) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let trimmed = raw.trim_start();
+        let token = if let Some(rest) = trimmed.strip_prefix('"') {
+            rest.split('"').next()
+        } else {
+            trimmed.split_whitespace().next()
+        };
+        if token.is_some_and(|exe| exe == path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// First executable token of a desktop entry's `Exec=` value (reversing string escaping, quotes, and `%%`).
+fn first_exec_arg(raw: &str) -> Option<String> {
+    let mut chars = raw.trim_start().chars().peekable();
+    chars.peek()?;
+    let mut out = String::new();
+    let mut in_quotes = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('\\') => {
+                    // desktop-entry string escaping doubles backslashes before exec quoting runs
+                    if in_quotes && let Some(&next) = chars.peek() {
+                        if matches!(next, '"' | '`' | '$' | '\\') {
+                            out.push(chars.next().unwrap());
+                        } else {
+                            out.push('\\');
+                        }
+                    } else if let Some(&next) = chars.peek() {
+                        if matches!(
+                            next,
+                            ' ' | '\t'
+                                | '"'
+                                | '\''
+                                | '\\'
+                                | '>'
+                                | '<'
+                                | '~'
+                                | '|'
+                                | '&'
+                                | ';'
+                                | '$'
+                                | '*'
+                                | '?'
+                                | '#'
+                                | '('
+                                | ')'
+                                | '`'
+                        ) {
+                            out.push(chars.next().unwrap());
+                        } else {
+                            out.push('\\');
+                        }
+                    } else {
+                        out.push('\\');
+                    }
+                }
+                Some('s') => out.push(' '),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => break,
+            },
+            '"' => in_quotes = !in_quotes,
+            '%' if chars.peek() == Some(&'%') => {
+                chars.next();
+                out.push('%');
+            }
+            ' ' | '\t' if !in_quotes => break,
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +282,30 @@ mod tests {
         assert_eq!(exec_arg("/x/$y`z\"%"), "\"/x/\\\\$y\\\\`z\\\\\"%%\"");
         assert_eq!(exec_arg("/x\\y"), "\"/x\\\\\\\\y\"");
         assert_eq!(escape("/x\\y"), "/x\\\\y");
+    }
+
+    #[test]
+    fn first_exec_arg_matches_exact_executable() {
+        assert_eq!(
+            first_exec_arg(&exec_arg("/opt/Peanuts.AppImage")).as_deref(),
+            Some("/opt/Peanuts.AppImage")
+        );
+        assert_ne!(
+            first_exec_arg("\"/opt/Peanuts.AppImage.bak\" %U").as_deref(),
+            Some("/opt/Peanuts.AppImage")
+        );
+        assert_eq!(
+            first_exec_arg("\"/home/a b/Peanuts.AppImage\" --flag").as_deref(),
+            Some("/home/a b/Peanuts.AppImage")
+        );
+        assert_eq!(
+            first_exec_arg("/home/a\\sb/Peanuts.AppImage").as_deref(),
+            Some("/home/a b/Peanuts.AppImage")
+        );
+        assert_eq!(
+            first_exec_arg(&exec_arg("/x/$y`z\"%")).as_deref(),
+            Some("/x/$y`z\"%")
+        );
+        assert_eq!(first_exec_arg(&exec_arg("/x\\y")).as_deref(), Some("/x\\y"));
     }
 }

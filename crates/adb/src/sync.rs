@@ -404,10 +404,7 @@ impl Sync {
             }
         }
         match (unpacker, plain) {
-            (Some(mut u), _) => {
-                u.flush().map_err(io)?;
-                u.into_inner().f.sync_all().map_err(io)
-            }
+            (Some(u), _) => u.finish().map_err(io)?.f.sync_all().map_err(io),
             (None, Some(f)) => f.f.sync_all().map_err(io),
             (None, None) => Ok(()),
         }

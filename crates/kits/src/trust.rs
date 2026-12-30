@@ -359,7 +359,13 @@ pub(crate) fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = dest.as_os_str().to_owned();
     tmp.push(format!(".tmp.{}.{n}", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    let res = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, dest));
+    let res = fs::File::create(&tmp)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, dest));
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     }

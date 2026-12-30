@@ -372,6 +372,8 @@ pub fn download(
             out.write_all(&buf[..n]).map_err(io_err)?;
             have += n as u64;
         }
+        out.sync_all().map_err(io_err)?;
+        drop(out);
         progress(have, total);
     }
     if sha256(&part).ok().as_deref() != Some(sha) {
@@ -490,7 +492,13 @@ pub fn replace_appimage(new: &Path, appimage: &Path) -> Result<(), Error> {
     let target = fs::canonicalize(appimage).unwrap_or_else(|_| appimage.to_path_buf());
     let next = with_suffix(&target, ".new");
     let done = fs::copy(new, &next)
-        .and_then(|_| executable(&next))
+        .and_then(|_| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&next)
+                .and_then(|f| f.sync_all())
+        })
+        .and_then(|()| executable(&next))
         .and_then(|()| fs::rename(&next, &target));
     if done.is_err() {
         let _ = fs::remove_file(&next);
@@ -528,10 +536,26 @@ pub fn relaunch(appimage: &Path) -> io::Result<()> {
     let cmd = relaunch_command(std::process::id(), appimage);
     let mut c = Command::new(&cmd[0]);
     c.args(&cmd[1..])
-        .current_dir(appimage.parent().unwrap_or(Path::new("/")))
+        .current_dir(
+            appimage
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("/")),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    for var in [
+        "APPDIR",
+        "APPIMAGE",
+        "ARGV0",
+        "OWD",
+        "LD_LIBRARY_PATH",
+        "QT_PLUGIN_PATH",
+        "QML2_IMPORT_PATH",
+    ] {
+        c.env_remove(var);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
