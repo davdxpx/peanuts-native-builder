@@ -370,3 +370,12 @@ fn windows_folders_stay_as_12_keeps_them() {
     ];
     assert_eq!(data_dir_from(&vars(&moved), false), PathBuf::from("/moved"));
 }
+
+#[test]
+fn write_json_overwrites_existing_file_cleanly() {
+    let path = scratch("overwrite").join("state.json");
+    base::write_json(&path, &serde_json::json!({ "v": 1 }), 1).unwrap();
+    base::write_json(&path, &serde_json::json!({ "v": 2 }), 1).unwrap();
+    let got: serde_json::Value = base::read_json(&path).unwrap().unwrap();
+    assert_eq!(got["v"], 2);
+}

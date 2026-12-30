@@ -674,3 +674,20 @@ fn the_findings_as_the_hub_keeps_them() {
     );
     assert_eq!(m["leftovers"][4]["stat"], json!({}));
 }
+
+#[test]
+fn leftovers_skip_save_restore_tmp_files() {
+    let app_dir = format!("/storage/emulated/0/Android/data/{TEST}/files");
+    let found = vec![
+        format!("{app_dir}/saves/part.tmp"),
+        format!("{app_dir}/ctl/pc.json.tmp"),
+        format!("{app_dir}/packs/leftover.tmp"),
+    ];
+    let app = json!({ "folders": { "game": { "path": "/sdcard/Peanut Roms" } } })
+        .as_object()
+        .cloned()
+        .unwrap();
+    let got = inventory::leftovers(&found, &[], &BTreeMap::new(), &app, &app_dir);
+    let paths: Vec<&str> = got.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(paths, [format!("{app_dir}/packs/leftover.tmp")]);
+}

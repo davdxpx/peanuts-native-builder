@@ -623,7 +623,7 @@ pub fn next_steps(
             continue;
         }
         let deps: Vec<Option<&&Task>> = after_of(r).iter().map(|i| by_id.get(i.as_str())).collect();
-        if r.kind == "copy" && !deps.is_empty() {
+        if r.kind == "copy" && !deps.is_empty() && field(r, "pack").is_empty() {
             // a build that ended already handed its pack over; this one still runs, or is gone
             let Some(dep) = deps[0] else {
                 ends.insert(
@@ -768,6 +768,7 @@ pub fn run<'a>(
                     stop,
                     scan: false,
                     name,
+                    record_serial: field(e, "serial").to_string(),
                     ..CopyOptions::default()
                 },
             )?;

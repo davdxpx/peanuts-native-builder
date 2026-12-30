@@ -601,10 +601,11 @@ pub fn leftovers(
         stat: None,
     };
     for p in found {
-        // ctl/ is the control interface's (the PC link writes pc.json.tmp there and renames it): not a copy that stopped
+        // ctl/ is the control interface's (the PC link writes pc.json.tmp there and renames it), and saves/ holds save restores
         if p.ends_with(".tmp")
             && managed.iter().any(|d| p.starts_with(&format!("{d}/")))
             && !p.starts_with(&format!("{app_dir}/ctl/"))
+            && !p.starts_with(&format!("{app_dir}/saves/"))
         {
             out.push(leftover(p, "tmp", "", "clean"));
         }
@@ -1288,7 +1289,9 @@ impl Watch {
     pub fn status_due(&self, hub: &Hub) -> Vec<Look> {
         self.last
             .iter()
-            .filter(|(serial, inv)| !self.reading.contains(*serial) && !inv.games.is_empty())
+            .filter(|(serial, inv)| {
+                !self.reading.contains(*serial) && (!inv.games.is_empty() || inv.running)
+            })
             .filter_map(|(serial, inv)| {
                 let transport = hub.transport(serial);
                 (!transport.is_empty()).then(|| Look {
@@ -1324,7 +1327,10 @@ impl Watch {
                         g.app_state = state.clone();
                     }
                 }
-                fresh.running = truthy(obj(st, "game"), "running");
+                let running = truthy(obj(st, "game"), "running");
+                fresh.running = running
+                    && (control::game_running(adb, &look.transport, &look.package).unwrap_or(true)
+                        || control::game_in_front(adb, &look.transport).unwrap_or(false));
             } // no file: as it was
             fresh
         } else {

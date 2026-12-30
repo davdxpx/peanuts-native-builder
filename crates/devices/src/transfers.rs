@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+static COPIES_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// The app's game folder when it names none, as push-pack.py.
 pub const DEVICE_ROOT: &str = "/sdcard/Peanut Roms";
@@ -164,6 +167,7 @@ fn write_records(data: &Path, serial: &str, records: &Copies) -> Result<()> {
 }
 
 pub fn forget(data: &Path, serial: &str, title_id: &str) {
+    let _g = COPIES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut records = read_records(data, serial);
     if records.games.remove(&title_id.to_uppercase()).is_some() {
         let _ = write_records(data, serial, &records);
@@ -676,6 +680,8 @@ pub struct CopyOptions<'a> {
     pub big: u64,
     /// A copy sending at least this sets the device's speed ([`SPEED_FROM`]).
     pub speed_from: u64,
+    /// The device serial (`ro.serialno`) under which `copies.json` is stored; empty uses the ADB transport.
+    pub record_serial: String,
 }
 
 impl Default for CopyOptions<'_> {
@@ -690,6 +696,7 @@ impl Default for CopyOptions<'_> {
             compress: true,
             big: BIG,
             speed_from: SPEED_FROM,
+            record_serial: String::new(),
         }
     }
 }
@@ -757,7 +764,15 @@ pub fn copy_game(
     for (_, remote, _) in &goes {
         device_path(remote, 3)?;
     }
-    let mut records = read_records(data, serial);
+    let record_serial = if opts.record_serial.is_empty() {
+        serial
+    } else {
+        opts.record_serial.as_str()
+    };
+    let mut records = {
+        let _g = COPIES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        read_records(data, record_serial)
+    };
     let known = records.files(&title);
     let started = Instant::now();
     if let Some(p) = progress.as_mut() {
@@ -910,7 +925,8 @@ pub fn copy_game(
                 sh(adb, serial, &[cmd(&["mv", "-f", &tmp, &p.remote])])?;
             }
             remember(&mut records, &title, p);
-            write_records(data, serial, &records)?;
+            let _g = COPIES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            write_records(data, record_serial, &records)?;
         }
     }
 
@@ -926,7 +942,10 @@ pub fn copy_game(
             .extra
             .insert("speed".into(), json!((total as f64 / took) as u64));
     }
-    write_records(data, serial, &records)?;
+    {
+        let _g = COPIES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        write_records(data, record_serial, &records)?;
+    }
     let scanned = opts.scan
         && control::send(adb, serial, package, "scan", &[], crate::SHELL)
             .is_ok_and(|last| crate::truthy(&last, "ok")); // the copy is done; the app finds it at its next scan otherwise
@@ -1065,10 +1084,7 @@ pub fn managed(package: &str, status: Option<&Map<String, Value>>) -> Vec<String
     } else {
         root
     };
-    vec![
-        root.trim_end_matches('/').to_string(),
-        control::app_dir(package),
-    ]
+    vec![crate::inventory::norm(&root), control::app_dir(package)]
 }
 
 /// Removes confirmed items, each by its exact path and only while it is still exactly as it was. Never a save, never the app's
@@ -1099,11 +1115,12 @@ pub fn remove(
     let mut gone = Vec::new();
     for item in items {
         let path = device_path(&item.path, 3)?;
+        let norm_path = crate::inventory::norm(&path);
         if !inside
             .iter()
-            .any(|top| path.starts_with(&format!("{top}/")))
-            || path == saves
-            || path.starts_with(&format!("{saves}/"))
+            .any(|top| norm_path.starts_with(&format!("{top}/")))
+            || norm_path == saves
+            || norm_path.starts_with(&format!("{saves}/"))
         {
             return Err(Error::Transfer(format!(
                 "{path} is outside the folders the PC looks after: it is not removed"
@@ -1300,10 +1317,15 @@ pub fn to_phone(
     // the device the PC knows by this connection (over Wi-Fi it is named by its address: the device says its serial)
     let records = crate::devices::load(&crate::devices::devices_file(data));
     let mut known = records.iter().find(|r| s(r, "serial") == phone.serial);
+    let mut real_serial = phone.serial.clone();
     if known.is_none()
         && let Ok(r) = adb.shell(&phone.serial, "getprop ro.serialno", SH)
     {
-        known = records.iter().find(|k| s(k, "serial") == r.out.trim());
+        let trimmed = r.out.trim();
+        if !trimmed.is_empty() {
+            real_serial = trimmed.to_string();
+        }
+        known = records.iter().find(|k| s(k, "serial") == trimmed);
     }
     let package = copy_app(&apps, known.map(|r| s(r, "app"))).ok_or_else(|| {
         Error::Transfer(format!(
@@ -1312,5 +1334,8 @@ pub fn to_phone(
         ))
     })?;
     opts.name = format!("the {}", phone.name);
+    if opts.record_serial.is_empty() {
+        opts.record_serial = known.map_or(real_serial, |r| s(r, "serial").to_string());
+    }
     copy_game(adb, data, &phone.serial, &package, pack, game, opts)
 }

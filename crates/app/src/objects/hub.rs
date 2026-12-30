@@ -58,7 +58,7 @@ pub mod qobject {
         #[qinvokable]
         fn open_app(self: Pin<&mut Hub>, serial: QString);
         #[qinvokable]
-        fn pair(self: Pin<&mut Hub>, address: QString, code: QString);
+        fn pair(self: Pin<&mut Hub>, code: QString, address: QString);
     }
 }
 

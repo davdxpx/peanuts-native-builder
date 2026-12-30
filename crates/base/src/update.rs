@@ -347,11 +347,11 @@ pub fn download(
         _ => return Err(Error::Words(OFFLINE)),
     }
     if r.status() != 416 {
-        let total = have
-            + r.headers()
-                .get("content-length")
-                .and_then(|v| v.to_str().ok()?.parse().ok())
-                .unwrap_or(0);
+        let total = r
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .map_or(0, |len| have + len);
         let mut out = fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -822,7 +822,7 @@ impl Updates {
         }
         let mb = |b: u64| (b as f64 / 1048576.0).round();
         (
-            i.done as f64 / i.total as f64,
+            (i.done as f64 / i.total as f64).min(1.0),
             format!("{:.0} MB of {:.0} MB", mb(i.done), mb(i.total)),
         )
     }
@@ -871,7 +871,7 @@ impl Updates {
     fn look(&self, quiet: bool) {
         if matches!(
             self.lock().state,
-            "checking" | "downloading" | "unpacking" | "starting"
+            "checking" | "downloading" | "unpacking" | "starting" | "waiting"
         ) {
             return;
         }
@@ -879,7 +879,9 @@ impl Updates {
         let me = self.clone();
         (self.0.hooks.run)(Box::new(move || {
             let got = me.0.ops.fetch();
-            me.save(|s| s.last = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
+            if matches!(got, Ok(_) | Err(Error::Words(NEWEST))) {
+                me.save(|s| s.last = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
+            }
             match got {
                 Ok(r) if crate::newer(&r.builder, &me.0.current) => {
                     me.lock().release = Some(r);

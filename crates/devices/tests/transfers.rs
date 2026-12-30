@@ -714,3 +714,43 @@ fn a_copy_goes_to_the_app_the_pc_looks_after_and_never_to_another() {
     );
     assert_eq!(transfers::copy_app(&[], None).as_deref(), Some(RELEASE));
 }
+
+#[test]
+fn managed_normalizes_sdcard_and_self_primary_paths() {
+    let st = json!({ "app": { "folders": { "game": { "path": "/sdcard/Peanut Roms/" } } } })
+        .as_object()
+        .cloned()
+        .unwrap();
+    let got = transfers::managed(TEST, Some(&st));
+    assert_eq!(got[0], "/storage/emulated/0/Peanut Roms");
+    assert_eq!(
+        got[1],
+        format!("/storage/emulated/0/Android/data/{TEST}/files")
+    );
+
+    let st2 =
+        json!({ "app": { "folders": { "game": { "path": "/storage/self/primary/Games" } } } })
+            .as_object()
+            .cloned()
+            .unwrap();
+    assert_eq!(
+        transfers::managed(TEST, Some(&st2))[0],
+        "/storage/emulated/0/Games"
+    );
+}
+
+#[test]
+fn copy_game_stores_records_under_record_serial() {
+    let c = Case::new("recordserial");
+    let opts = CopyOptions {
+        record_serial: "REAL-SERIAL-123".into(),
+        ..CopyOptions::default()
+    };
+    c.copy(opts).unwrap();
+    assert!(
+        !transfers::read_records(&c.data, "REAL-SERIAL-123")
+            .games
+            .is_empty()
+    );
+    assert!(transfers::read_records(&c.data, SERIAL).games.is_empty());
+}

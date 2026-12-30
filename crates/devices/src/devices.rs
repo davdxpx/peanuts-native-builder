@@ -632,10 +632,17 @@ impl Hub {
         for (transport, l) in &before {
             if !self.live.iter().any(|(t, _)| t == transport)
                 && let Some(serial) = &l.serial
-                && let Some(r) = self.records.get_mut(serial).and_then(Value::as_object_mut)
             {
-                r.insert("lastSeen".into(), json!(crate::now()));
-                save = true;
+                if self.transport(serial).is_empty()
+                    && let Some(e) = self.extra.get_mut(serial)
+                {
+                    e.findings = None;
+                    e.game = false;
+                }
+                if let Some(r) = self.records.get_mut(serial).and_then(Value::as_object_mut) {
+                    r.insert("lastSeen".into(), json!(crate::now()));
+                    save = true;
+                }
             }
         }
         if save {
@@ -736,7 +743,11 @@ impl Hub {
         if let Some(r) = self.record_mut(&serial) {
             r.insert("link".into(), json!(link));
         }
-        self.extra.entry(serial.clone()).or_default().game = got.game;
+        let extra = self.extra.entry(serial.clone()).or_default();
+        if came {
+            extra.findings = None;
+        }
+        extra.game = got.game;
         self.save();
         let _ = std::fs::create_dir_all(device_dir(&self.data, &serial));
         if came && self.on_connect != NOTHING && !self.shown.contains(&serial) {
@@ -789,17 +800,15 @@ impl Hub {
         let live = self.live_of(serial);
         let raw = live.map_or("", |l| l.state.as_str()); // a cable connection is named by the serial: its state before it is allowed
         // away: what was found last time
-        let findings = self.findings_of(serial).or_else(|| {
-            if transport.is_empty() {
-                record
-                    .get("inventory")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .filter(|f| !f.is_empty())
-            } else {
-                None
-            }
-        });
+        let findings = if transport.is_empty() {
+            record
+                .get("inventory")
+                .and_then(Value::as_object)
+                .cloned()
+                .filter(|f| !f.is_empty())
+        } else {
+            self.findings_of(serial)
+        };
         let state = if extra.game && !transport.is_empty() {
             "game"
         } else if !transport.is_empty() {
@@ -1185,7 +1194,13 @@ impl Hub {
         static ADDRESS: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^[\w.\-\[\]:%]+:\d{1,5}$").unwrap());
         let (code, address) = (code.trim(), address.trim());
-        if !self.busy.is_empty() || !CODE.is_match(code) || !ADDRESS.is_match(address) {
+        if !self.busy.is_empty() {
+            self.events.push(HubEvent::Toast(
+                "Wait until the other device action finishes".into(),
+            ));
+            return None;
+        }
+        if !CODE.is_match(code) || !ADDRESS.is_match(address) {
             self.events.push(HubEvent::Toast(
                 "Type the six digits and the IP address and port the device shows".into(),
             ));

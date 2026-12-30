@@ -402,6 +402,7 @@ impl Queue {
             return false;
         }
         self.entries.remove(i);
+        self.restored = self.restored.min(self.waiting());
         self.save();
         true
     }
@@ -445,10 +446,12 @@ impl Queue {
 
     /// Nothing waits or runs any more.
     pub fn idle(&self) -> bool {
-        !self
-            .entries
-            .iter()
-            .any(|e| matches!(e.state.as_str(), "waiting" | "building" | "running"))
+        !self.entries.iter().any(|e| {
+            matches!(
+                e.state.as_str(),
+                "waiting" | "reading" | "building" | "running"
+            )
+        })
     }
 
     /// The run is over: its summary card.

@@ -309,11 +309,17 @@ pub fn gone_inputs(record: &Pack) -> Vec<String> {
 /// Deletes the pack folder only; never a game file or a folder the pack was built from.
 pub fn delete_pack(record: &Pack) -> Result<(), String> {
     let pack = Path::new(&record.pack);
-    let abs_pack = absolute(&record.pack);
+    let abs_pack = crate::game::same_file(&absolute(&record.pack).to_string_lossy());
+    let pack_prefix = format!(
+        "{}{}",
+        abs_pack.trim_end_matches(['/', '\\']),
+        std::path::MAIN_SEPARATOR
+    );
     let mut own = vec![text(record, "game").to_string()];
     own.extend(inputs(record));
     for p in own.iter().filter(|p| !p.is_empty()) {
-        if same_folder(p, &record.pack) || absolute(p).starts_with(&abs_pack) {
+        let abs_p = crate::game::same_file(&absolute(p).to_string_lossy());
+        if same_folder(p, &record.pack) || abs_p.starts_with(&pack_prefix) {
             return Err(
                 "The pack folder holds the game files it was built from, it is not deleted".into(),
             );
@@ -659,12 +665,12 @@ impl Library {
     /// Build again: the files it was built from, or the ones that are gone (Err).
     pub fn build_again(&self, id: &str) -> Result<Vec<String>, Vec<String>> {
         let record = self.record(id).ok_or_else(Vec::new)?;
-        let gone = gone_inputs(record);
-        if gone.is_empty() {
-            Ok(inputs(record))
-        } else {
-            Err(gone)
+        let ins = inputs(record);
+        if ins.is_empty() {
+            return Err(vec!["Original game files are not recorded".into()]);
         }
+        let gone = gone_inputs(record);
+        if gone.is_empty() { Ok(ins) } else { Err(gone) }
     }
 
     /// Removes a record; with `delete`, its pack folder too (only the pack).

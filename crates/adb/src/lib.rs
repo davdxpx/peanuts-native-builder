@@ -299,9 +299,15 @@ impl Adb {
         ask(&mut s, &format!("shell,v2,raw:{command}"))?;
         let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
         loop {
-            let left = deadline
-                .saturating_duration_since(Instant::now())
-                .max(Duration::from_millis(100));
+            let now = Instant::now();
+            if now >= deadline {
+                let cut: String = command.chars().take(80).collect();
+                return Err(Error::Adb(format!(
+                    "The device took longer than {:.0} s: {cut}",
+                    timeout.as_secs_f64()
+                )));
+            }
+            let left = deadline - now;
             s.set_read_timeout(Some(left)).map_err(broke)?;
             let mut head = [0u8; 5];
             match s.peek(&mut head) {
