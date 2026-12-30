@@ -834,3 +834,45 @@ fn a_queue_entry_stuck_on_its_version_gets_add_update_or_dlc() {
     w.pick(&[&update]);
     assert_eq!(w.b.game.support.support, "ready");
 }
+
+#[test]
+fn native_job_cooperative_cancel_exits_cleanly() {
+    use crate::build::{Job, JobEvent};
+    let t = Temp::new();
+    let script = "import json, sys\nprint('ready', flush=True)\nfor line in sys.stdin:\n    if json.loads(line).get('cmd') == 'cancel':\n        print('cancelled', flush=True)\n        sys.exit(130)\n";
+    let cmd = vec![
+        python().to_string_lossy().into_owned(),
+        "-u".into(),
+        "-c".into(),
+        script.into(),
+    ];
+    let env = BTreeMap::new();
+    let job = Job::start_native(&cmd, &t.0, &env);
+    let mut lines = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(JobEvent::Line(l)) = job.events.recv_timeout(Duration::from_millis(200)) {
+            lines.push(l);
+            if lines.iter().any(|l| l == "ready") {
+                break;
+            }
+        }
+    }
+    assert!(lines.iter().any(|l| l == "ready"), "lines={lines:?}");
+    let started = Instant::now();
+    job.stop();
+    let mut code = None;
+    while Instant::now() < deadline {
+        match job.events.recv_timeout(Duration::from_millis(200)) {
+            Ok(JobEvent::Line(l)) => lines.push(l),
+            Ok(JobEvent::Done(c)) => {
+                code = Some(c);
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(lines.iter().any(|l| l == "cancelled"), "lines={lines:?}");
+    assert_eq!(code, Some(130));
+}

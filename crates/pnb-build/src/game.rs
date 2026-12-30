@@ -271,6 +271,71 @@ impl Packer {
             .join("peanuts_build.py")
     }
 
+    fn find_artifact(&self, subdirs: &[&str], names: &[&str]) -> Option<PathBuf> {
+        for sub in subdirs {
+            let base = if sub.is_empty() {
+                self.repo.clone()
+            } else {
+                self.repo.join(sub)
+            };
+            for name in names {
+                let candidate = base.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    /// Native `peanuts-pack` CLI binary in the kit (`bin/`, `tools/`, or kit root), if present.
+    pub fn native_binary(&self) -> Option<PathBuf> {
+        let names = if cfg!(windows) {
+            ["peanuts-pack.exe", "peanuts-pack"]
+        } else {
+            ["peanuts-pack", "peanuts-pack.exe"]
+        };
+        self.find_artifact(&["bin", "tools", ""], &names)
+    }
+
+    /// Native shader translator shared library (`libdmsh_xlate.dll` / `libdmsh_xlate.so`), if present.
+    pub fn xlate_lib(&self) -> Option<PathBuf> {
+        let names = if cfg!(windows) {
+            ["libdmsh_xlate.dll", "libdmsh_xlate.so"]
+        } else {
+            ["libdmsh_xlate.so", "libdmsh_xlate.dll"]
+        };
+        self.find_artifact(&["lib", "bin", "tools", ""], &names)
+    }
+
+    /// Native SPIR-V validator shared library (`libSPIRV-Tools-shared.dll` / `SPIRV-Tools-shared.dll` / `libSPIRV-Tools-shared.so`), if present.
+    pub fn spirv_val_lib(&self) -> Option<PathBuf> {
+        let names = if cfg!(windows) {
+            [
+                "libSPIRV-Tools-shared.dll",
+                "SPIRV-Tools-shared.dll",
+                "libSPIRV-Tools-shared.so",
+            ]
+        } else {
+            [
+                "libSPIRV-Tools-shared.so",
+                "libSPIRV-Tools-shared.dll",
+                "SPIRV-Tools-shared.dll",
+            ]
+        };
+        self.find_artifact(&["lib", "bin", "tools", ""], &names)
+    }
+
+    /// Native `unoodle` helper binary (`unoodle.exe` / `unoodle`), if present.
+    pub fn unoodle_binary(&self) -> Option<PathBuf> {
+        let names = if cfg!(windows) {
+            ["unoodle.exe", "unoodle"]
+        } else {
+            ["unoodle", "unoodle.exe"]
+        };
+        self.find_artifact(&["bin", "tools", ""], &names)
+    }
+
     /// Why the packer's build script refuses this game on this computer ("" = it builds here), in its own words.
     pub fn phone_only_reason(&self, app: &str) -> String {
         let script = self.script();

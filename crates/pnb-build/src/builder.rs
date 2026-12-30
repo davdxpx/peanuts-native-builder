@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use crate::build::{
     self, BuildArgs, Hint, Job, JobEvent, Log, Progress, build_command, command_line,
-    explain_problem, parse_progress_line,
+    explain_problem, native_build_command, parse_jsonl_event_line, parse_native_event,
+    parse_progress_line, query_can_build, should_use_native,
 };
 use crate::game::{
     Found, FoundUpdate, Game, Importer, Packer, Reader, Support, Title, collect_import_files,
@@ -167,6 +168,7 @@ pub struct Builder {
     pub watched: Watched,
     job: Option<Job>,
     running: Running,
+    native_build: bool,
     copying: bool,
     stopping: Arc<AtomicBool>,
     problems: Vec<String>,
@@ -216,6 +218,7 @@ impl Builder {
             started: None,
             job: None,
             running: Running::Build,
+            native_build: false,
             copying: false,
             stopping: Arc::new(AtomicBool::new(false)),
             problems: Vec::new(),
@@ -676,11 +679,44 @@ impl Builder {
                 .into(),
             ..BuildArgs::default() // Copy to the phone runs after the build, through pnb-devices
         };
-        let cmd = match build_command(&self.packer, &args) {
-            Ok(cmd) => cmd,
-            Err(e) => {
-                self.toast(&e);
-                return false;
+        let profile_dir = (!self.game.app.is_empty())
+            .then(|| {
+                self.packer
+                    .repo
+                    .join("dm")
+                    .join("games")
+                    .join(&self.game.app)
+            })
+            .filter(|p| p.is_dir());
+        let mut native_build = false;
+        let cmd = if self.packer.native_binary().is_some() && args.inputs.len() == 1 && !args.push {
+            let report = query_can_build(
+                &self.packer,
+                Path::new(&args.inputs[0]),
+                profile_dir.as_deref(),
+                &[],
+            );
+            if should_use_native(&self.packer, &args, report.as_ref())
+                && let Ok(cmd) = native_build_command(&self.packer, &args, profile_dir.as_deref())
+            {
+                native_build = true;
+                cmd
+            } else {
+                match build_command(&self.packer, &args) {
+                    Ok(cmd) => cmd,
+                    Err(e) => {
+                        self.toast(&e);
+                        return false;
+                    }
+                }
+            }
+        } else {
+            match build_command(&self.packer, &args) {
+                Ok(cmd) => cmd,
+                Err(e) => {
+                    self.toast(&e);
+                    return false;
+                }
             }
         };
         if !self.output.is_empty() && std::fs::create_dir_all(&self.output).is_err() {
@@ -704,11 +740,15 @@ impl Builder {
         self.log.clear();
         self.problems.clear();
         self.result = BuildResult::default();
+        if native_build && self.game.kind != "files" {
+            self.result.game = args.inputs[0].clone();
+        }
         self.problem = Problem::default();
+        self.native_build = native_build;
         let first = self.steps[0];
         self.show_step(first, 0, 0, "");
         self.set_state("building");
-        self.start(&cmd, Running::Build);
+        self.start(&cmd, Running::Build, native_build);
         true
     }
 
@@ -728,6 +768,68 @@ impl Builder {
     }
 
     fn build_line(&mut self, line: &str) {
+        if self.native_build
+            && let Some(ev) = parse_native_event(line)
+        {
+            let hint = parse_jsonl_event_line(line);
+            let counting = match &hint {
+                Some(Hint::Progress { step, .. }) => *step,
+                _ => "",
+            };
+            let display = match &hint {
+                Some(Hint::Problem(msg)) => format!("[RED] {msg}"),
+                Some(Hint::Warning(msg)) => format!("[YELLOW] {msg}"),
+                Some(Hint::PackOut(path)) => format!("pack: {path}"),
+                Some(Hint::GameOut(msg)) => format!("game: {msg}"),
+                Some(Hint::Done { pack_path, .. }) if !pack_path.is_empty() => {
+                    format!("done: {pack_path}")
+                }
+                Some(Hint::Done { .. }) => "done".into(),
+                Some(Hint::Progress { done, total, .. }) => {
+                    format!("{}: {done}/{total}", ev.phase)
+                }
+                _ => ev
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| format!("{}: {}", ev.phase, ev.step)),
+            };
+            self.queue.log_line(&display);
+            self.log.add(&display, counting);
+            if ev.phase == "import"
+                && let Some(nup) = ev.pack_path.filter(|p| !p.is_empty())
+            {
+                self.importing = nup.clone();
+                self.result.game = nup;
+            }
+            match hint {
+                Some(Hint::Progress { step, done, total }) => self.show_step(step, done, total, ""),
+                Some(Hint::Step(step)) => {
+                    if step != self.progress.step {
+                        self.show_step(step, 0, 0, "");
+                    }
+                }
+                Some(Hint::Problem(text)) => self.problems.push(text),
+                Some(Hint::PackOut(path)) => self.result.pack = path,
+                Some(Hint::Done {
+                    pack_path,
+                    title_id,
+                }) => {
+                    if !pack_path.is_empty() {
+                        self.result.pack = pack_path;
+                    }
+                    if !title_id.is_empty()
+                        && let Some(built) = self.built.as_mut()
+                        && built.game.app.is_empty()
+                    {
+                        built.game.app = title_id;
+                    }
+                    self.show_step("finish", 0, 0, "");
+                }
+                Some(Hint::Warning(_)) | Some(Hint::GameOut(_)) | None => {}
+            }
+            self.changed();
+            return;
+        }
         let hint = parse_progress_line(line);
         self.queue.log_line(line);
         let counting = match &hint {
@@ -927,14 +1029,18 @@ impl Builder {
     }
 
     /// Runs a tool; its lines and its end come back through `drain`, in order.
-    fn start(&mut self, cmd: &[String], running: Running) {
+    fn start(&mut self, cmd: &[String], running: Running, native_cancel: bool) {
         self.stopping.store(false, Ordering::SeqCst);
         self.started = Some(Instant::now());
         self.running = running;
         self.log.add(&format!("$ {}", command_line(cmd)), "");
         let base: Vec<(String, String)> = std::env::vars().collect();
         let env = build::tool_env(&self.packer, self.tools.as_deref(), base);
-        self.job = Some(Job::start(cmd, &self.packer.repo, &env));
+        self.job = Some(if native_cancel {
+            Job::start_native(cmd, &self.packer.repo, &env)
+        } else {
+            Job::start(cmd, &self.packer.repo, &env)
+        });
     }
 
     /// Stop: the tool and everything it started end, or the copy stops at its next block.
@@ -985,8 +1091,9 @@ impl Builder {
             ..Progress::default()
         };
         self.busy = "check";
+        self.native_build = false;
         self.changed();
-        self.start(&cmd, Running::Check);
+        self.start(&cmd, Running::Check, false);
     }
 
     fn check_line(&mut self, line: &str) {
