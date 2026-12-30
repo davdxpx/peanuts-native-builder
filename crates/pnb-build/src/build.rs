@@ -50,6 +50,94 @@ const CAN_BUILD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Grace period after sending cooperative `{"cmd":"cancel"}` to `peanuts-pack` before `end_tree`.
 const NATIVE_CANCEL_GRACE: Duration = Duration::from_millis(1500);
 
+/// Environment variables that force Python-only split/rewrite paths in `peanuts-pack can-build`.
+pub const CAN_BUILD_ENV_KEYS: [&str; 8] = [
+    "PN_RUST_SPLIT",
+    "PN_RUST_REWRITE",
+    "DM_GLSLC_CAPTURE",
+    "DM_NVN_SHDUMP_DIR",
+    "DM_SPLIT_FILES",
+    "DM_SPLIT_DIFF_DIR",
+    "DM_NUP_FD",
+    "DM_PATCH_VARIANT",
+];
+
+/// Collects any set Python-only/opt-out env flags to forward to `peanuts-pack can-build --env KEY=VAL`.
+pub fn collect_can_build_env_flags(
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (k, v) in vars {
+        if CAN_BUILD_ENV_KEYS.iter().any(|&key| key == k) {
+            out.push((k, v));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Returns `true` when `game` metadata or a `.nup` container header indicates multiple Base programs.
+///
+/// Until `peanuts-native` resolves per-member `dm/games/<tid>` profiles when `--profile-dir` is set,
+/// multi-program titles fall back cleanly to Python.
+pub fn is_multi_program_game(game: &crate::game::Game, input: &Path) -> bool {
+    for key in ["titles", "programs"] {
+        if let Some(val) = game.extra.get(key)
+            && (val.as_array().is_some_and(|a| a.len() > 1) || val.as_u64().is_some_and(|n| n > 1))
+        {
+            return true;
+        }
+    }
+    if input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("nup"))
+    {
+        return nup_has_multiple_base_titles(input);
+    }
+    false
+}
+
+/// Best-effort scan of a NUP superblock + TOC package records for >1 distinct Base (`kind == 0`) title ID.
+fn nup_has_multiple_base_titles(path: &Path) -> bool {
+    use std::collections::HashSet;
+    use std::io::{Seek, SeekFrom};
+
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut sb = [0u8; 0x80];
+    if f.read_exact(&mut sb).is_err() || &sb[0..4] != b"NUP\x01" {
+        return false;
+    }
+    let toc_offset = u64::from_le_bytes(sb[8..16].try_into().unwrap_or([0; 8]));
+    let package_count = u32::from_le_bytes(sb[72..76].try_into().unwrap_or([0; 4]));
+    if toc_offset < 0x80 || package_count <= 1 || package_count > 4096 {
+        return false;
+    }
+    if f.seek(SeekFrom::Start(toc_offset)).is_err() {
+        return false;
+    }
+    let mut toc_hdr = [0u8; 0x30];
+    if f.read_exact(&mut toc_hdr).is_err() || &toc_hdr[0..4] != b"TOC\x01" {
+        return false;
+    }
+    let mut pkg_bytes = vec![0u8; (package_count as usize) * 0x40];
+    if f.read_exact(&mut pkg_bytes).is_err() {
+        return false;
+    }
+    let mut bases = HashSet::new();
+    for chunk in pkg_bytes.as_chunks::<0x40>().0 {
+        if chunk[24] == 0 {
+            let tid = u64::from_le_bytes(chunk[0..8].try_into().unwrap_or([0; 8]));
+            bases.insert(tid);
+            if bases.len() > 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Capability mode reported by `peanuts-pack can-build --json`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,6 +185,17 @@ pub fn query_can_build(
     profile_dir: Option<&Path>,
     env_flags: &[(String, String)],
 ) -> Option<CanBuildReport> {
+    query_can_build_with_timeout(packer, input, profile_dir, env_flags, CAN_BUILD_TIMEOUT)
+}
+
+/// Same as [`query_can_build`] with an explicit timeout.
+pub fn query_can_build_with_timeout(
+    packer: &Packer,
+    input: &Path,
+    profile_dir: Option<&Path>,
+    env_flags: &[(String, String)],
+    timeout: Duration,
+) -> Option<CanBuildReport> {
     let bin = packer.native_binary()?;
     let mut cmd = Command::new(&bin);
     cmd.arg("can-build").arg(input);
@@ -113,7 +212,6 @@ pub fn query_can_build(
     let base: Vec<(String, String)> = std::env::vars().collect();
     let env = tool_env(packer, None, base);
     cmd.env_clear().envs(&env);
-    no_window(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -131,7 +229,7 @@ pub fn query_can_build(
         let _ = stdout.read_to_end(&mut out);
         out
     });
-    let deadline = Instant::now() + CAN_BUILD_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
@@ -161,6 +259,12 @@ pub fn should_use_native(packer: &Packer, a: &BuildArgs, report: Option<&CanBuil
         && report.is_some_and(|r| r.mode == CanBuildMode::Native)
 }
 
+/// Computes `<out>/<TITLE_ID_OR_STEM>-work/android-pack`.
+///
+/// For native package inputs (`.nsp`/`.xci`/`.nsz`/`.xcz`), `peanuts-pack` writes the imported
+/// `<TITLE_ID>.nup` beside `android-pack` inside `<out>/<TITLE_ID>-work/`. Note that
+/// `library::find_old_packs` currently scans `<out>/*.nup` directly (while `library.add` records
+/// the exact `result.game` path emitted by `import` events).
 fn work_pack_out(out: &str, single: &Path) -> PathBuf {
     let name = path_name(single);
     let work = match RE_TITLE_ID.captures(&name) {
@@ -179,6 +283,16 @@ pub fn native_build_command(
     let bin = packer
         .native_binary()
         .ok_or_else(|| "peanuts-pack binary not found in packer kit.".to_string())?;
+    native_build_command_with_bin(packer, &bin, a, profile_dir)
+}
+
+/// Same as [`native_build_command`] using a pre-resolved `peanuts-pack` binary path.
+pub(crate) fn native_build_command_with_bin(
+    packer: &Packer,
+    bin: &Path,
+    a: &BuildArgs,
+    profile_dir: Option<&Path>,
+) -> Result<Vec<String>, String> {
     if a.inputs.len() != 1 {
         return Err("peanuts-pack build requires exactly one input.".into());
     }
@@ -423,32 +537,42 @@ pub fn parse_native_event(line: &str) -> Option<NativeBuildEvent> {
     serde_json::from_str::<NativeBuildEvent>(trimmed).ok()
 }
 
-/// Maps a JSONL event line from `peanuts-pack build --events jsonl` into a [`Hint`].
-pub fn parse_jsonl_event_line(line: &str) -> Option<Hint> {
-    let ev = parse_native_event(line)?;
+/// Maps a parsed [`NativeBuildEvent`] into a [`Hint`].
+pub fn hint_from_event(ev: &NativeBuildEvent) -> Option<Hint> {
     if ev.error_code.is_some() || ev.phase == "error" {
         let msg = ev
             .message
+            .as_deref()
             .filter(|m| !m.is_empty())
-            .or(ev.error_code.filter(|c| !c.is_empty()))
-            .unwrap_or_else(|| "native build failed".into());
+            .or(ev.error_code.as_deref().filter(|c| !c.is_empty()))
+            .unwrap_or("native build failed")
+            .to_string();
         return Some(Hint::Problem(msg));
     }
     if ev.step == "warning" || ev.phase == "warning" {
-        let msg = ev.message.unwrap_or_default();
-        return (!msg.is_empty()).then_some(Hint::Warning(msg));
+        let msg = ev.message.as_deref().unwrap_or_default();
+        return (!msg.is_empty()).then(|| Hint::Warning(msg.to_string()));
     }
     match ev.phase.as_str() {
         "done" => Some(Hint::Done {
-            pack_path: ev.pack_path.or(ev.message).unwrap_or_default(),
-            title_id: ev.title_id.unwrap_or_default(),
+            pack_path: ev
+                .pack_path
+                .clone()
+                .or_else(|| ev.message.clone())
+                .unwrap_or_default(),
+            title_id: ev.title_id.clone().unwrap_or_default(),
         }),
-        "pack" => ev.pack_path.filter(|p| !p.is_empty()).map(Hint::PackOut),
+        "pack" => ev
+            .pack_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(|p| Hint::PackOut(p.to_string())),
         "game" => ev
             .message
-            .or(ev.title_id)
+            .as_deref()
+            .or(ev.title_id.as_deref())
             .filter(|m| !m.is_empty())
-            .map(Hint::GameOut),
+            .map(|m| Hint::GameOut(m.to_string())),
         "progress" => {
             let step = map_native_step(&ev.step).unwrap_or("make");
             if ev.total > 0 {
@@ -475,6 +599,12 @@ pub fn parse_jsonl_event_line(line: &str) -> Option<Hint> {
             }
         }
     }
+}
+
+/// Maps a JSONL event line from `peanuts-pack build --events jsonl` into a [`Hint`].
+pub fn parse_jsonl_event_line(line: &str) -> Option<Hint> {
+    let ev = parse_native_event(line)?;
+    hint_from_event(&ev)
 }
 
 pub fn parse_progress_line(line: &str) -> Option<Hint> {
@@ -998,26 +1128,43 @@ pub enum JobEvent {
     Done(i32),
 }
 
+#[derive(Default)]
+struct JobState {
+    pid: Option<u32>,
+    exited: bool,
+    watchdog_started: bool,
+}
+
 /// A tool that runs, with everything it starts. Its lines and its end come through `events`, in order.
 pub struct Job {
-    pid: Arc<Mutex<Option<u32>>>,
+    state: Arc<Mutex<JobState>>,
     stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
-    exited: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
     native_cancel: bool,
+    cancel_grace: Duration,
     pub events: Receiver<JobEvent>,
 }
 
 impl Job {
     /// Starts `cmd` in `cwd` with exactly `env`; stdout and stderr come as one stream of lines.
     pub fn start(cmd: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Self {
-        Self::spawn_inner(cmd, cwd, env, false)
+        Self::spawn_inner(cmd, cwd, env, false, NATIVE_CANCEL_GRACE)
     }
 
     /// Starts a native `peanuts-pack` command with piped stdin so [`Job::stop`] can send `{"cmd":"cancel"}`
     /// before falling back to [`end_tree`].
     pub fn start_native(cmd: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Self {
-        Self::spawn_inner(cmd, cwd, env, true)
+        Self::spawn_inner(cmd, cwd, env, true, NATIVE_CANCEL_GRACE)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_native_with_grace(
+        cmd: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        grace: Duration,
+    ) -> Self {
+        Self::spawn_inner(cmd, cwd, env, true, grace)
     }
 
     fn spawn_inner(
@@ -1025,18 +1172,18 @@ impl Job {
         cwd: &Path,
         env: &BTreeMap<String, String>,
         native_cancel: bool,
+        cancel_grace: Duration,
     ) -> Self {
         let (tx, events) = channel();
-        let pid = Arc::new(Mutex::new(None));
+        let state = Arc::new(Mutex::new(JobState::default()));
         let stdin = Arc::new(Mutex::new(None));
-        let exited = Arc::new(AtomicBool::new(false));
         let stopping = Arc::new(AtomicBool::new(false));
         let job = Self {
-            pid: pid.clone(),
+            state: state.clone(),
             stdin: stdin.clone(),
-            exited: exited.clone(),
             stopping: stopping.clone(),
             native_cancel,
+            cancel_grace,
             events,
         };
         let (cmd, cwd, env) = (cmd.to_vec(), cwd.to_path_buf(), env.clone());
@@ -1045,9 +1192,8 @@ impl Job {
                 &cmd,
                 &cwd,
                 &env,
-                &pid,
+                &state,
                 &stdin,
-                &exited,
                 &stopping,
                 native_cancel,
                 &tx,
@@ -1059,7 +1205,11 @@ impl Job {
                 }
             };
             let _ = stdin.lock().expect("stdin").take();
-            exited.store(true, Ordering::SeqCst);
+            {
+                let mut st = state.lock().expect("job state");
+                st.exited = true;
+                st.pid = None;
+            }
             let _ = tx.send(JobEvent::Done(code));
         });
         job
@@ -1074,26 +1224,47 @@ impl Job {
                 let _ = sin.flush();
                 drop(sin);
             }
-            if let Some(pid) = *self.pid.lock().expect("pid") {
-                let exited = self.exited.clone();
+            let should_spawn = {
+                let mut st = self.state.lock().expect("job state");
+                if st.exited || st.pid.is_none() || st.watchdog_started {
+                    false
+                } else {
+                    st.watchdog_started = true;
+                    true
+                }
+            };
+            if should_spawn {
+                let state = self.state.clone();
+                let grace = self.cancel_grace;
                 std::thread::spawn(move || {
-                    let deadline = Instant::now() + NATIVE_CANCEL_GRACE;
+                    let deadline = Instant::now() + grace;
                     while Instant::now() < deadline {
-                        if exited.load(Ordering::SeqCst) {
+                        if state.lock().expect("job state").exited {
                             return;
                         }
                         std::thread::sleep(Duration::from_millis(25));
                     }
-                    if !exited.load(Ordering::SeqCst) {
+                    let st = state.lock().expect("job state");
+                    if !st.exited
+                        && let Some(pid) = st.pid
+                    {
                         end_tree(pid);
                     }
                 });
             }
             return;
         }
-        if let Some(pid) = *self.pid.lock().expect("pid") {
+        let st = self.state.lock().expect("job state");
+        if !st.exited
+            && let Some(pid) = st.pid
+        {
             end_tree(pid);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watchdog_started(&self) -> bool {
+        self.state.lock().expect("job state").watchdog_started
     }
 }
 
@@ -1102,9 +1273,8 @@ fn run(
     cmd: &[String],
     cwd: &Path,
     env: &BTreeMap<String, String>,
-    pid: &Mutex<Option<u32>>,
+    state: &Mutex<JobState>,
     stdin: &Mutex<Option<std::process::ChildStdin>>,
-    exited: &AtomicBool,
     stopping: &AtomicBool,
     native_cancel: bool,
     tx: &Sender<JobEvent>,
@@ -1123,7 +1293,6 @@ fn run(
             })
             .stdout(writer.try_clone()?)
             .stderr(writer);
-        no_window(&mut c);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1137,17 +1306,26 @@ fn run(
         c.spawn()?
     }; // the command's copies of the pipe go here, so the end of the output comes when the tool's last process ends
     let child_pid = child.id();
-    *pid.lock().expect("pid") = Some(child_pid);
+    // Publish stdin BEFORE pid so Job::stop() always sees stdin when it sees pid.
     if native_cancel {
         let child_stdin = child.stdin.take();
         *stdin.lock().expect("stdin") = child_stdin;
+    }
+    {
+        let mut st = state.lock().expect("job state");
+        st.pid = Some(child_pid);
     }
     if stopping.load(Ordering::SeqCst) {
         if native_cancel && let Some(mut sin) = stdin.lock().expect("stdin").take() {
             let _ = sin.write_all(b"{\"cmd\":\"cancel\"}\n");
             let _ = sin.flush();
         }
-        end_tree(child_pid);
+        let st = state.lock().expect("job state");
+        if !st.exited
+            && let Some(pid) = st.pid
+        {
+            end_tree(pid);
+        }
     }
     let mut buf = [0u8; 8192];
     let mut line: Vec<u8> = Vec::new();
@@ -1175,8 +1353,11 @@ fn run(
     }
     send(&mut line);
     let status = child.wait()?;
-    exited.store(true, Ordering::SeqCst);
-    *pid.lock().expect("pid") = None;
+    {
+        let mut st = state.lock().expect("job state");
+        st.exited = true;
+        st.pid = None;
+    }
     Ok(status.code().unwrap_or(-1))
 }
 

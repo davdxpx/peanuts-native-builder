@@ -876,3 +876,83 @@ fn parse_jsonl_event_lines() {
         None
     );
 }
+
+#[test]
+fn find_artifact_prefers_host_os_name_across_subdirs() {
+    let t = Temp::new();
+    let p = Packer {
+        python: "python".into(),
+        repo: t.0.clone(),
+    };
+    let exe = put(&t.0.join("tools/peanuts-pack.exe"), b"MZ");
+    let elf = put(&t.0.join("bin/peanuts-pack"), b"\x7fELF");
+    if cfg!(windows) {
+        assert_eq!(p.native_binary(), Some(exe));
+    } else {
+        assert_eq!(p.native_binary(), Some(elf));
+    }
+}
+
+#[test]
+fn collect_can_build_env_flags_filters_known_keys() {
+    let got = collect_can_build_env_flags([
+        ("UNRELATED".into(), "1".into()),
+        ("PN_RUST_SPLIT".into(), "0".into()),
+        ("DM_PATCH_VARIANT".into(), "alt".into()),
+        ("DM_GLSLC_CAPTURE".into(), "1".into()),
+        ("PATH".into(), "/usr/bin".into()),
+    ]);
+    assert_eq!(
+        got,
+        vec![
+            ("DM_GLSLC_CAPTURE".into(), "1".into()),
+            ("DM_PATCH_VARIANT".into(), "alt".into()),
+            ("PN_RUST_SPLIT".into(), "0".into()),
+        ]
+    );
+}
+
+#[test]
+fn multi_program_game_detection_checks_extra_and_nup_header() {
+    let t = Temp::new();
+    let mut g = Game::default();
+    assert!(!is_multi_program_game(&g, Path::new("x.nsp")));
+
+    g.extra
+        .insert("titles".into(), serde_json::json!(["01", "02"]));
+    assert!(is_multi_program_game(&g, Path::new("x.nsp")));
+    g.extra.clear();
+
+    g.extra.insert("programs".into(), serde_json::json!(2));
+    assert!(is_multi_program_game(&g, Path::new("x.nup")));
+    g.extra.clear();
+
+    // Build a minimal valid NUP superblock + TOC header + package records helper.
+    let make_nup = |name: &str, pkgs: &[(u64, u8)]| {
+        let mut buf = vec![0u8; 0x80 + 0x30 + pkgs.len() * 0x40];
+        buf[0..4].copy_from_slice(b"NUP\x01");
+        buf[8..16].copy_from_slice(&0x80u64.to_le_bytes());
+        buf[72..76].copy_from_slice(&(pkgs.len() as u32).to_le_bytes());
+        buf[0x80..0x84].copy_from_slice(b"TOC\x01");
+        for (i, &(tid, kind)) in pkgs.iter().enumerate() {
+            let off = 0x80 + 0x30 + i * 0x40;
+            buf[off..off + 8].copy_from_slice(&tid.to_le_bytes());
+            buf[off + 24] = kind;
+        }
+        put(&t.0.join(name), &buf)
+    };
+
+    // Base + Update of same title is single-program.
+    let single = make_nup(
+        "single.nup",
+        &[(0x0100_0000_0001_0000, 0), (0x0100_0000_0001_0800, 1)],
+    );
+    assert!(!is_multi_program_game(&g, &single));
+
+    // Two distinct Base records is multi-program.
+    let multi = make_nup(
+        "multi.nup",
+        &[(0x0100_0000_0001_0000, 0), (0x0100_0000_0002_0000, 0)],
+    );
+    assert!(is_multi_program_game(&g, &multi));
+}

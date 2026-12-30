@@ -11,9 +11,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use crate::build::{
-    self, BuildArgs, Hint, Job, JobEvent, Log, Progress, build_command, command_line,
-    explain_problem, native_build_command, parse_jsonl_event_line, parse_native_event,
-    parse_progress_line, query_can_build, should_use_native,
+    self, BuildArgs, CanBuildMode, Hint, Job, JobEvent, Log, Progress, build_command,
+    collect_can_build_env_flags, command_line, explain_problem, hint_from_event,
+    is_multi_program_game, native_build_command_with_bin, parse_native_event, parse_progress_line,
+    query_can_build,
 };
 use crate::game::{
     Found, FoundUpdate, Game, Importer, Packer, Reader, Support, Title, collect_import_files,
@@ -679,6 +680,11 @@ impl Builder {
                 .into(),
             ..BuildArgs::default() // Copy to the phone runs after the build, through pnb-devices
         };
+        let mut native_build = false;
+        let native_bin = self.packer.native_binary();
+        // Untagged games (empty app) cannot select a profile so can-build cannot inspect
+        // patches.py / UE3 / .arc / guest_vulkan. Multi-program titles fall back until
+        // peanuts-native resolves per-member dm/games/<tid> profiles with --profile-dir set.
         let profile_dir = (!self.game.app.is_empty())
             .then(|| {
                 self.packer
@@ -688,16 +694,24 @@ impl Builder {
                     .join(&self.game.app)
             })
             .filter(|p| p.is_dir());
-        let mut native_build = false;
-        let cmd = if self.packer.native_binary().is_some() && args.inputs.len() == 1 && !args.push {
+        let cmd = if let Some(ref bin) = native_bin
+            && !self.game.app.is_empty()
+            && args.inputs.len() == 1
+            && !args.push
+            && !is_multi_program_game(&self.game, Path::new(&args.inputs[0]))
+        {
+            let env_flags = collect_can_build_env_flags(std::env::vars());
             let report = query_can_build(
                 &self.packer,
                 Path::new(&args.inputs[0]),
                 profile_dir.as_deref(),
-                &[],
+                &env_flags,
             );
-            if should_use_native(&self.packer, &args, report.as_ref())
-                && let Ok(cmd) = native_build_command(&self.packer, &args, profile_dir.as_deref())
+            if report
+                .as_ref()
+                .is_some_and(|r| r.mode == CanBuildMode::Native)
+                && let Ok(cmd) =
+                    native_build_command_with_bin(&self.packer, bin, &args, profile_dir.as_deref())
             {
                 native_build = true;
                 cmd
@@ -771,7 +785,7 @@ impl Builder {
         if self.native_build
             && let Some(ev) = parse_native_event(line)
         {
-            let hint = parse_jsonl_event_line(line);
+            let hint = hint_from_event(&ev);
             let counting = match &hint {
                 Some(Hint::Progress { step, .. }) => *step,
                 _ => "",
@@ -1062,7 +1076,8 @@ impl Builder {
         self.stopping.store(true, Ordering::SeqCst);
         if let Some(job) = self.job.take() {
             job.stop();
-            let _ = job.events.iter().find(|e| matches!(e, JobEvent::Done(_))); // it ends at once
+            // native stop allows up to NATIVE_CANCEL_GRACE before end_tree
+            let _ = job.events.iter().find(|e| matches!(e, JobEvent::Done(_)));
         }
         if !self.importing.is_empty() {
             build::drop_unfinished_import(Path::new(&self.importing)); // before a build end could clean up

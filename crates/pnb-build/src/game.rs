@@ -272,13 +272,13 @@ impl Packer {
     }
 
     fn find_artifact(&self, subdirs: &[&str], names: &[&str]) -> Option<PathBuf> {
-        for sub in subdirs {
-            let base = if sub.is_empty() {
-                self.repo.clone()
-            } else {
-                self.repo.join(sub)
-            };
-            for name in names {
+        for name in names {
+            for sub in subdirs {
+                let base = if sub.is_empty() {
+                    self.repo.clone()
+                } else {
+                    self.repo.join(sub)
+                };
                 let candidate = base.join(name);
                 if candidate.is_file() {
                     return Some(candidate);
