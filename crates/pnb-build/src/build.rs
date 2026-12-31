@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::game::{Packer, RE_TITLE_ID};
-use crate::{no_window, path_name, path_stem};
+use crate::{path_name, path_stem};
 
 static RE_SPLIT: LazyLock<Regex> = re!(r"^progress:\s*(\d+)/(\d+)");
 static RE_BUILD: LazyLock<Regex> = re!(r"^progress\s+(\d+)\s+(\d+)\s*(.*)");
@@ -1374,8 +1374,8 @@ fn run(
 /// Ends a process and everything it started. On Windows at once: a Ctrl+Break never reaches a tool started without a console.
 pub fn end_tree(pid: u32) {
     #[cfg(windows)]
-    let _ =
-        no_window(Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()])).output();
+    let _ = crate::no_window(Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]))
+        .output();
     #[cfg(unix)]
     {
         let ok = Command::new("kill")
