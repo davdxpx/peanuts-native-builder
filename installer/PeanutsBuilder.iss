@@ -37,9 +37,12 @@ Type: filesandordirs; Name: "{app}\plugins"
 [Files]
 Source: "..\dist\PeanutsBuilder\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
 [Icons]
 Name: "{group}\Peanuts Native Builder"; Filename: "{app}\PeanutsBuilder.exe"
-Name: "{autodesktop}\Peanuts Native Builder"; Filename: "{app}\PeanutsBuilder.exe"
+Name: "{autodesktop}\Peanuts Native Builder"; Filename: "{app}\PeanutsBuilder.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\PeanutsBuilder.exe"; Description: "Launch Peanuts Native Builder"; Flags: nowait postinstall skipifsilent
