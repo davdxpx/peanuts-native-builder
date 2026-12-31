@@ -16,7 +16,7 @@ T.AbstractButton {
     focusPolicy: live ? Qt.StrongFocus : Qt.NoFocus
     Accessible.role: live ? Accessible.Button : Accessible.StaticText
     Accessible.name: text
-    Accessible.onPressAction: clicked()
+    Accessible.onPressAction: click()
     Keys.onReturnPressed: click()
     Keys.onEnterPressed: click()
 

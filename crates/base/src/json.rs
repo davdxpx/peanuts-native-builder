@@ -48,9 +48,20 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T, indent: usize) 
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = with_suffix(path, ".tmp");
-    std::fs::write(&tmp, ascii)?;
-    std::fs::rename(&tmp, path)
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = with_suffix(path, &format!(".tmp.{}.{n}", std::process::id()));
+    let res = std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(ascii.as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {

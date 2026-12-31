@@ -1369,7 +1369,11 @@ pub fn tag_number(stem: &str) -> Option<u64> {
 
 /// shortcut: a picture is a file that starts as a PNG does; the window decodes it, a broken one shows the first letter then
 pub fn is_picture(path: &Path) -> bool {
-    std::fs::read(path).is_ok_and(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"))
+    use std::io::Read;
+    let mut buf = [0u8; 8];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .is_ok_and(|()| buf == *b"\x89PNG\r\n\x1a\n")
 }
 
 /// What an import of these files writes against what is free where it writes.

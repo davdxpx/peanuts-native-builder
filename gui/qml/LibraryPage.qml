@@ -28,6 +28,7 @@ AppPage {
 
     onShownChanged: if (shown) lib.refresh()
     onAloneChanged: flick.contentY = 0
+    function show(pack) { find.text = ""; picked = pack }
 
     // ---- Nothing built yet ----
     Card {
@@ -71,10 +72,11 @@ AppPage {
             TextField {
                 id: find
                 anchors.left: lens.right
-                anchors.right: parent.right
+                anchors.right: clearFind.visible ? clearFind.left : parent.right
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 leftPadding: 12
+                rightPadding: clearFind.visible ? 4 : 14
                 placeholderText: "Find a pack by name"
                 placeholderTextColor: Look.text2
                 color: Look.text
@@ -85,6 +87,19 @@ AppPage {
                 background: null
                 Accessible.name: "Find a pack"
                 Keys.onEscapePressed: text = ""
+            }
+            Tap {
+                id: clearFind
+                visible: find.text !== ""
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                implicitWidth: 40
+                implicitHeight: 40
+                radius: 11
+                text: "Clear"
+                onClicked: { find.text = ""; find.forceActiveFocus() }
+                contentItem: Item { Pic { name: "close"; size: 18; anchors.centerIn: parent } }
             }
         }
         Segmented {
@@ -97,7 +112,7 @@ AppPage {
             onPick: choice => page.sort = choice
         }
     }
-    Shortcut { sequences: [StandardKey.Find]; enabled: page.shown && !page.alone; onActivated: find.forceActiveFocus() }
+    Shortcut { sequences: [StandardKey.Find]; enabled: page.shown && !page.alone && page.lib.packs.length > 0; onActivated: if (!window.hasModal()) find.forceActiveFocus() }
     Strip { width: parent.width; visible: page.lib.busy !== ""; counted: false }
     Notice {
         id: newKits
@@ -196,7 +211,7 @@ AppPage {
         }
 
         Words {
-            visible: page.found.length === 0
+            visible: !page.alone && page.found.length === 0
             width: parent.width
             topPadding: 30
             horizontalAlignment: Text.AlignHCenter
@@ -250,9 +265,22 @@ AppPage {
             spacing: 10
             Words { width: parent.width; text: "Some files it was built from are gone"; style: "heading" }
             Words { width: parent.width; text: "Choose them again to build it. Moved or deleted:"; color: Look.text2 }
-            Repeater {
-                model: goneFiles.files
-                Words { required property string modelData; width: parent.width; text: modelData; style: "small"; color: Look.text; font.family: Look.mono; wrapMode: Text.WrapAnywhere }
+            Flickable {
+                width: parent.width
+                height: Math.min(contentHeight, Math.max(160, (Overlay.overlay ? Overlay.overlay.height : 600) - 280))
+                contentHeight: goneList.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: Scroller {}
+                Column {
+                    id: goneList
+                    width: parent.width
+                    spacing: 4
+                    Repeater {
+                        model: goneFiles.files
+                        Words { required property string modelData; width: parent.width; text: modelData; style: "small"; color: Look.text; font.family: Look.mono; wrapMode: Text.WrapAnywhere }
+                    }
+                }
             }
             Row {
                 topPadding: 10

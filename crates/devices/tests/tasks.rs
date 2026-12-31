@@ -544,3 +544,12 @@ fn words_for_an_end() {
     );
     assert_eq!(tasks::ended(&Error::Stopped, "move").0, "stopped");
 }
+
+#[test]
+fn waiting_copy_with_pack_starts_even_if_build_dep_was_cleared() {
+    let mut r = rows(&[("c1", "copy", "waiting", "thor", &["b1"])]);
+    r[0].extra.insert("pack".into(), json!("/tmp/pack"));
+    let (start, _, ends) = tasks::next_steps(&r, &set(&["thor"]), 0.0);
+    assert_eq!(start, ["c1"]);
+    assert!(ends.is_empty());
+}

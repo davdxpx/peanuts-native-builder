@@ -54,8 +54,8 @@ pub mod qobject {
             self: Pin<&mut Saves>,
             serial: QString,
             title_id: QString,
+            game: QString,
             ident: QString,
-            name: QString,
         ) -> QString;
         #[qinvokable]
         fn put(self: Pin<&mut Saves>, serial: QString, title_id: QString, ident: QString);

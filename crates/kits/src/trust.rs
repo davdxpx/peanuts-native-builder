@@ -354,13 +354,18 @@ pub(crate) fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
-    let res = fs::write(&tmp, bytes).and_then(|()| {
-        if dest.exists() {
-            let _ = fs::remove_file(dest);
-        }
-        fs::rename(&tmp, dest)
-    });
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(format!(".tmp.{}.{n}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let res = fs::File::create(&tmp)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, dest));
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -404,4 +409,20 @@ fn bytes_to_hex(bytes: &[u8; 32]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_overwrites_existing_file_cleanly() {
+        let dir = std::env::temp_dir().join(format!("pnb-trust-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("feed.json");
+        write_atomic(&path, br#"{"v":1}"#).unwrap();
+        write_atomic(&path, br#"{"v":2}"#).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), br#"{"v":2}"#);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

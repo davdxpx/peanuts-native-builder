@@ -774,7 +774,7 @@ impl Sheet {
             name: self.name.clone(),
             picture: picture(&format!("{} {}", s(&record, "maker"), s(&record, "model"))).into(),
             package: control::RELEASE.into(),
-            free: num(&record, "free") as u64,
+            free: crate::devices::game_storage_free(&record),
             connected: true,
             ..PlanDevice::default()
         };
@@ -960,6 +960,7 @@ pub fn refreshed(hub: &mut Hub, serial: &str, transport: &str, got: Result<devic
     record.insert("apps".into(), serde_json::json!(probe.apps));
     record.insert("free".into(), serde_json::json!(probe.free));
     record.insert("whole".into(), serde_json::json!(probe.whole));
+    record.insert("storages".into(), serde_json::json!(probe.storages));
     record.insert("app".into(), serde_json::json!(probe.app));
     record.insert(
         "appVersion".into(),

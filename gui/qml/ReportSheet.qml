@@ -18,12 +18,14 @@ Popup {
 
     objectName: "testReport"
     anchors.centerIn: Overlay.overlay
-    width: Math.min(560, (parent ? parent.width : 560) - 40)
+    width: Math.min(560, (Overlay.overlay ? Overlay.overlay.width : 560) - 40)
+    height: Math.min(implicitHeight, Math.max(240, (Overlay.overlay ? Overlay.overlay.height : 640) - 64))
     padding: 24
     modal: true
     Overlay.modal: Rectangle { color: "#8C000000" }
     background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
+    onOpened: cancelOrBack.forceActiveFocus()
 
     contentItem: Column {
         spacing: 12
@@ -58,21 +60,28 @@ Popup {
         Rectangle {
             visible: sheet.report !== ""
             width: parent.width
-            height: words.implicitHeight + 24
+            height: Math.min(words.implicitHeight + 24, Math.max(120, (Overlay.overlay ? Overlay.overlay.height : 640) - 320))
             radius: 14
             color: Look.bg
-            Text {
-                id: words
-                x: 12
-                y: 12
-                width: parent.width - 24
-                text: sheet.report
-                textFormat: Text.PlainText
-                wrapMode: Text.WrapAnywhere
-                font.family: Look.mono
-                font.pixelSize: 12
-                lineHeight: 1.2
-                color: Look.text
+            clip: true
+            Flickable {
+                anchors.fill: parent
+                anchors.margins: 12
+                contentWidth: width
+                contentHeight: words.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: Scroller {}
+                Text {
+                    id: words
+                    width: parent.width
+                    text: sheet.report
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    font.family: Look.mono
+                    font.pixelSize: 12
+                    lineHeight: 1.2
+                    color: Look.text
+                }
             }
         }
         Flow {
@@ -81,7 +90,7 @@ Popup {
             layoutDirection: Qt.RightToLeft
             Push { visible: sheet.report !== ""; text: "Open the form"; kind: "primary"; pic: "external"; onClicked: { backend.reports.openForm(sheet.session.name, sheet.report); sheet.close() } }
             Push { visible: sheet.report !== ""; text: "Show the logs"; pic: "folder"; onClicked: backend.reports.openLogs(sheet.serial) }
-            Push { text: sheet.report === "" ? "Cancel" : "Back"; kind: "soft"; onClicked: sheet.report === "" ? sheet.close() : sheet.report = "" }
+            Push { id: cancelOrBack; text: sheet.report === "" ? "Cancel" : "Back"; kind: "soft"; onClicked: sheet.report === "" ? sheet.close() : sheet.report = "" }
         }
     }
 }

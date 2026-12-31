@@ -25,25 +25,26 @@ Column {
     Card {
         width: parent.width
         spacing: 14
-        Item {
+        Column {
             width: parent.width
-            implicitHeight: Math.max(46, words.implicitHeight)
-            Cover { id: art; width: 46; height: 46; anchors.verticalCenter: parent.verticalCenter; picture: section.one ? section.one.cover : ""; name: section.one ? section.one.name : "" }
-            Column {
-                id: words
-                anchors.left: art.right
-                anchors.leftMargin: 14
-                anchors.right: buttons.left
-                anchors.rightMargin: 12
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 1
-                Words { width: parent.width; style: "label"; text: section.one ? section.one.name : ""; elide: Text.ElideRight; maximumLineCount: 1 }
-                Words { width: parent.width; style: "small"; text: section.one ? section.one.when + "  ·  played for " + section.one.played : "" }
+            spacing: 10
+            Item {
+                width: parent.width
+                implicitHeight: Math.max(46, words.implicitHeight)
+                Cover { id: art; width: 46; height: 46; anchors.verticalCenter: parent.verticalCenter; picture: section.one ? section.one.cover : ""; name: section.one ? section.one.name : "" }
+                Column {
+                    id: words
+                    anchors.left: art.right
+                    anchors.leftMargin: 14
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 1
+                    Words { width: parent.width; style: "label"; text: section.one ? section.one.name : ""; elide: Text.ElideRight; maximumLineCount: 1 }
+                    Words { width: parent.width; style: "small"; text: section.one ? section.one.when + "  ·  played for " + section.one.played : "" }
+                }
             }
-            Row {
-                id: buttons
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
+            Flow {
+                width: parent.width
                 spacing: 8
                 Push { text: "Session card"; pic: "share"; implicitHeight: 38; onClicked: section.cardWanted(section.one) }
                 Push { text: "Report how it runs"; kind: "soft"; pic: "log"; implicitHeight: 38; onClicked: section.reportWanted(section.one) }
@@ -61,14 +62,14 @@ Column {
                 dip: section.one ? section.one.dip : -1
                 grid: Look.cardStroke
                 words: Look.text2
-                line: Look.dark ? Look.banana : Look.bananaDeep
+                line: Look.dark ? Look.banana : Look.accent
                 behind: Look.card
                 family: Look.sans
                 Accessible.role: Accessible.Graphic
                 Accessible.name: "Frame rate over the session" + (section.one && section.one.dipWords ? ", lowest " + section.one.dipWords : "")
             }
             Item {
-                width: parent.width - 26
+                width: parent.width - 32
                 height: 18
                 Words { style: "small"; font.pixelSize: 12; text: "Start" }
                 Words { anchors.right: parent.right; style: "small"; font.pixelSize: 12; text: "End" }

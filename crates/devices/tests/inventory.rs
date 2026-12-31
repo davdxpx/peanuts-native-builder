@@ -674,3 +674,88 @@ fn the_findings_as_the_hub_keeps_them() {
     );
     assert_eq!(m["leftovers"][4]["stat"], json!({}));
 }
+
+#[test]
+fn leftovers_skip_save_restore_tmp_files() {
+    let app_dir = format!("/storage/emulated/0/Android/data/{TEST}/files");
+    let found = vec![
+        format!("{app_dir}/saves/part.tmp"),
+        format!("{app_dir}/ctl/pc.json.tmp"),
+        format!("{app_dir}/packs/leftover.tmp"),
+    ];
+    let app = json!({ "folders": { "game": { "path": "/sdcard/Peanut Roms" } } })
+        .as_object()
+        .cloned()
+        .unwrap();
+    let got = inventory::leftovers(&found, &[], &BTreeMap::new(), &app, &app_dir);
+    let paths: Vec<&str> = got.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(paths, [format!("{app_dir}/packs/leftover.tmp")]);
+}
+
+#[test]
+fn watch_reuses_batched_phone_only_cache_until_packer_changes() {
+    use devices::inventory::{Context, Watch};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = scratch("phone_only");
+    let app_dir = app();
+    std::fs::create_dir_all(tmp.join(app_dir.trim_start_matches('/'))).unwrap();
+    let shell = FolderShell::new(&tmp, None, TEST, false);
+    let fake = FakeAdb::start(&tmp, THOR, Some(shell.shell()));
+    let adb = fake.adb();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let make_ctx = |packer: &str| {
+        let calls_ref = calls.clone();
+        Context {
+            peanuts: String::new(),
+            packer: packer.into(),
+            chain: String::new(),
+            repo: tmp.join("repo"),
+            records: vec![],
+            downloaded: Default::default(),
+            phone_only: Arc::new(|_| panic!("batch should be used")),
+            phone_only_batch: Some(Arc::new(move |apps: &[&str]| {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                apps.iter()
+                    .map(|&a| (a.to_string(), "phone only".into()))
+                    .collect()
+            })),
+        }
+    };
+    let mut inv = Inventory {
+        package: TEST.into(),
+        ..Inventory::default()
+    };
+    for tid in [A, B] {
+        inv.games.push(Game {
+            title_id: tid.into(),
+            ..Game::default()
+        });
+    }
+    let look = inventory::Look {
+        serial: SERIAL.into(),
+        transport: SERIAL.into(),
+        package: TEST.into(),
+        last: Some(inv),
+        status_only: true,
+    };
+    let main_watch = Watch::default();
+    let w1 = Watch::with_cache(main_watch.cache());
+    let _ = w1.read(&adb, &tmp, &look, &make_ctx("sha1")).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let w2 = Watch::with_cache(main_watch.cache());
+    let _ = w2.read(&adb, &tmp, &look, &make_ctx("sha1")).unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "second read hits shared cache"
+    );
+    let w3 = Watch::with_cache(main_watch.cache());
+    let _ = w3.read(&adb, &tmp, &look, &make_ctx("sha2")).unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "new packer sha invalidates cache"
+    );
+}

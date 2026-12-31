@@ -90,7 +90,9 @@ def check_files(folder: Path) -> tuple[dict, dict]:
         if sha256(folder / image) != linux["files"][image]:
             raise Refused(f"{image} does not match its SHA-256 in release.json")
         check_kit(folder, linux.get("packer"), kit, "linux packer")
-    if not (folder / "release-notes.md").is_file() or "{" in (folder / "release-notes.md").read_text(encoding="utf-8-sig").split("```")[0]:
+    import re
+    notes_head = (folder / "release-notes.md").read_text(encoding="utf-8-sig").split("```")[0] if (folder / "release-notes.md").is_file() else ""
+    if not (folder / "release-notes.md").is_file() or re.search(r"\{(builder|version|sha|signing|sums)\}", notes_head):
         raise Refused("release-notes.md is missing or still has a {placeholder}")
     return meta, info
 

@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 // The value of a row as a small button that opens the list to pick from. choices: [{key, label}]
 Push {
@@ -40,12 +41,36 @@ Push {
         }
     }
 
+    TextMetrics {
+        id: widest
+        font.family: Look.sans
+        font.pixelSize: 14
+        font.weight: Font.Medium
+        text: {
+            let best = ""
+            for (let i = 0; i < choice.choices.length; i++) {
+                const label = choice.choices[i].label || ""
+                if (label.length > best.length)
+                    best = label
+            }
+            return best
+        }
+    }
+
     Menu {
         id: menu
-        x: choice.width - width
+        x: {
+            const want = choice.width - width
+            const pos = choice.mapToItem(null, 0, 0)
+            const winW = choice.Window.window ? choice.Window.window.width : 900
+            const minX = 12 - pos.x
+            const maxX = winW - 12 - pos.x - width
+            return Math.max(minX, Math.min(maxX, want))
+        }
         y: choice.height + 6
         padding: 6
-        width: Math.max(choice.width, 190)
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        width: Math.min(Math.max(choice.width, 190, Math.ceil(widest.advanceWidth) + 52), (choice.Window.window ? choice.Window.window.width : 900) - 24)
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Look.snap } }
         background: Rectangle {

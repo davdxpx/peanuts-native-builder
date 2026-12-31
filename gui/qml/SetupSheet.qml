@@ -13,8 +13,8 @@ Popup {
 
     objectName: "setupSheet"
     anchors.centerIn: Overlay.overlay
-    width: Math.min(760, (parent ? parent.width : 760) - 80)
-    height: Math.min(implicitHeight, (parent ? parent.height : 700) - 60)
+    width: Math.min(760, (Overlay.overlay ? Overlay.overlay.width : 760) - 80)
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 600) - 60)
     padding: 28
     modal: true
     closePolicy: Popup.CloseOnEscape
@@ -32,12 +32,12 @@ Popup {
     contentItem: Column {
         spacing: 14
 
-        Words { width: parent.width; text: "Set up the " + (sheet.s.name || ""); style: "title"; Accessible.role: Accessible.Heading }
+        Words { id: setupTitle; width: parent.width; text: "Set up the " + (sheet.s.name || ""); style: "title"; Accessible.role: Accessible.Heading }
 
         Flickable {
             id: flick
             width: parent.width
-            height: Math.min(contentHeight, Math.max(200, (sheet.parent ? sheet.parent.height : 700) - 220))
+            height: Math.min(contentHeight, Math.max(160, (Overlay.overlay ? Overlay.overlay.height : 600) - 60 - 2 * sheet.padding - setupTitle.height - setupFooter.height - 28))
             contentHeight: steps.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -139,7 +139,7 @@ Popup {
                                     enabled: !sheet.s.busy
                                     onPick: key => sheet.su.pick(key)
                                 }
-                                Words { objectName: "setupTop"; width: Math.min(implicitWidth, parent.width); height: 38; verticalAlignment: Text.AlignVCenter; text: sheet.s.top || ""; style: "label"; color: Look.accent }
+                                Words { objectName: "setupTop"; width: Math.min(implicitWidth, parent.width); height: Math.max(38, implicitHeight); verticalAlignment: Text.AlignVCenter; text: sheet.s.top || ""; style: "label"; color: Look.accent }
                             }
                             Repeater {
                                 model: sheet.s.notes || []
@@ -196,6 +196,7 @@ Popup {
         }
 
         Flow {
+            id: setupFooter
             width: parent.width
             topPadding: 6
             spacing: 10

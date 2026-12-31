@@ -30,7 +30,7 @@ Rectangle {
         anchors.fill: parent
         thickness: 2.75
         span: 100
-        colour: Look.bananaDeep
+        colour: Look.dark ? Look.bananaDeep : Look.accent
         track: Look.cardStroke
         RotationAnimator on rotation {
             running: ring.visible && !Look.still

@@ -77,7 +77,7 @@ Column {
             title: "Build kits"
             value: kits.k.list.length === 0 ? "None yet. A game's kit comes before its first build, or get it on the Games page."
                  : (kits.k.list.length === 1 ? "1 kit, " : kits.k.list.length + " kits, ") + kits.k.size + ". Removing a kit never touches a pack you built."
-            trailing: Push { text: "Import kits"; kind: "soft"; pic: "folder"; implicitHeight: 38; onClicked: picker.open() }
+            trailing: Push { text: "Import kits"; kind: "soft"; pic: "folder"; implicitHeight: 38; enabled: backend.state !== "building" && backend.profiles.state !== "updating"; onClicked: picker.open() }
         }
         Repeater {
             model: kits.k.list
@@ -94,6 +94,7 @@ Column {
                     kind: "quiet"
                     implicitHeight: 38
                     Accessible.name: "Remove the kit of " + row.modelData.name
+                    enabled: backend.state !== "building" && backend.profiles.state !== "updating"
                     onClicked: kits.k.remove(row.modelData.titleId)
                 }
             }

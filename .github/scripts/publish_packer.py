@@ -76,7 +76,8 @@ def release_assets(repo: str) -> dict | None:
     """The packer release's files by name ({name: {size, digest}}); None when there is no packer release yet."""
     r = subprocess.run(["gh", "api", f"repos/{repo}/releases/tags/{TAG}"], capture_output=True, text=True, encoding="utf-8")
     if r.returncode != 0:
-        if "404" in (r.stderr + r.stdout):
+        err = (r.stderr + r.stdout).lower()
+        if "http 404" in err or "not found" in err or '"status":"404"' in err:
             return None
         raise Refused(f"the packer release could not be read: {(r.stderr or r.stdout).strip()}")
     return {a["name"]: a for a in json.loads(r.stdout).get("assets", [])}

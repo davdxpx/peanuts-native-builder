@@ -224,7 +224,7 @@ AppPage {
         contentItem: Column {
             spacing: 12
             Words { width: parent.width; text: "Rename the device"; style: "heading" }
-            Field { id: name; width: parent.width; label: "Name"; onAccepted: done.clicked() }
+            Field { id: name; width: parent.width; label: "Name"; onAccepted: done.click() }
             Row {
                 topPadding: 6
                 spacing: 10
@@ -281,14 +281,27 @@ AppPage {
             spacing: 10
             Words { width: parent.width; text: "Remove " + (cleanUp.card ? cleanUp.card.cleanSize + " from the " + cleanUp.card.name : "") + "?"; style: "heading" }
             Words { width: parent.width; color: Look.text2; text: "These files go from the device. Games, saves and the packs the app uses stay. A file that changed since it was read is left as it is." }
-            Repeater {
-                model: cleanUp.files
-                Words {
-                    required property var modelData
+            Flickable {
+                width: parent.width
+                height: Math.min(contentHeight, Math.max(160, (Overlay.overlay ? Overlay.overlay.height : 600) - 280))
+                contentHeight: cleanList.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: Scroller {}
+                Column {
+                    id: cleanList
                     width: parent.width
-                    style: "small"
-                    text: modelData.sizeWords + "  ·  " + modelData.when + "  ·  " + modelData.path
-                    wrapMode: Text.WrapAnywhere
+                    spacing: 6
+                    Repeater {
+                        model: cleanUp.files
+                        Words {
+                            required property var modelData
+                            width: parent.width
+                            style: "small"
+                            text: modelData.sizeWords + "  ·  " + modelData.when + "  ·  " + modelData.path
+                            wrapMode: Text.WrapAnywhere
+                        }
+                    }
                 }
             }
             Row {
@@ -306,11 +319,12 @@ AppPage {
     Popup {
         id: saves
         objectName: "saves"
-        property var card: null
+        property string serial: ""
+        readonly property var card: page.hub.cards.find(c => c.serial === serial) || null
         property var game: ({})
         property var found: ({})
         property string chosen: ""
-        function ask(g) { card = page.chosen; game = g; chosen = ""; refresh(); open() }
+        function ask(g) { serial = page.chosen ? page.chosen.serial : ""; game = g; chosen = ""; refresh(); open() }
         function refresh() { found = card ? backend.saves.forGame(card.serial, game.title_id || "") : ({}) }
         readonly property bool can: card !== null && card.connected === true && card.state === "ready" && backend.saves.busy === "" && !found.picked && !found.unreadable
         anchors.centerIn: Overlay.overlay
@@ -331,20 +345,30 @@ AppPage {
                     : (saves.found.rows || []).length ? "Backups of this game from every device. Pick one to put it on the " + (saves.card ? saves.card.name : "") + "."
                     : "No backups yet. The PC backs up the saves each time the device connects."
             }
-            Card {
+            Flickable {
                 width: parent.width
-                pad: 6
+                height: Math.min(contentHeight, Math.max(160, (Overlay.overlay ? Overlay.overlay.height : 600) - 280))
+                contentHeight: savesCard.implicitHeight
+                clip: true
                 visible: (saves.found.rows || []).length > 0
-                Repeater {
-                    model: saves.found.rows || []
-                    Setting {
-                        required property var modelData
-                        pic: saves.chosen === modelData.id ? "check" : "copies"
-                        title: modelData.title
-                        value: modelData.value
-                        Accessible.role: Accessible.RadioButton
-                        Accessible.checked: saves.chosen === modelData.id
-                        onChosen: saves.chosen = modelData.id
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: Scroller {}
+                Card {
+                    id: savesCard
+                    width: parent.width
+                    pad: 6
+                    Repeater {
+                        model: saves.found.rows || []
+                        Setting {
+                            required property var modelData
+                            pic: saves.chosen === modelData.id ? "check" : "copies"
+                            fill: saves.chosen === modelData.id ? Look.tint : "transparent"
+                            title: modelData.title
+                            value: modelData.value
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.checked: saves.chosen === modelData.id
+                            onChosen: saves.chosen = modelData.id
+                        }
                     }
                 }
             }
@@ -353,13 +377,22 @@ AppPage {
                 spacing: 10
                 anchors.right: parent.right
                 Push { id: closeSaves; text: "Close"; kind: "soft"; onClicked: saves.close() }
-                Push {
-                    text: backend.saves.busy === "put" ? "Putting it on" : "Put this save on the " + (saves.card ? saves.card.name : "")
-                    kind: "primary"
+                Item {
                     visible: (saves.found.rows || []).length > 0
-                    enabled: saves.can && saves.chosen !== ""
-                    tip: saves.card && !saves.card.connected ? "Plug it in first" : saves.card && saves.card.state === "game" ? "Not while a game runs" : ""
-                    onClicked: restore.ask()
+                    width: putSaveBtn.implicitWidth
+                    height: putSaveBtn.implicitHeight
+                    HoverHandler { id: putSaveTip }
+                    ToolTip.visible: !putSaveBtn.enabled && putSaveBtn.tip !== "" && putSaveTip.hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: putSaveBtn.tip
+                    Push {
+                        id: putSaveBtn
+                        text: backend.saves.busy === "put" ? "Putting it on" : "Put this save on the " + (saves.card ? saves.card.name : "")
+                        kind: "primary"
+                        enabled: saves.can && saves.chosen !== ""
+                        tip: saves.card && !saves.card.connected ? "Plug it in first" : saves.card && saves.card.state === "game" ? "Not while a game runs" : ""
+                        onClicked: restore.ask()
+                    }
                 }
             }
         }
@@ -500,8 +533,17 @@ AppPage {
                 color: Look.text2
                 text: "On the device (Android 11 and later), open Developer options › Wireless debugging and turn it on. Tap Pair device with pairing code, then type what it shows. The device and this PC need the same Wi-Fi."
             }
-            Field { id: code; width: parent.width; label: "Wi-Fi pairing code"; hint: "Six digits"; inputMethodHints: Qt.ImhDigitsOnly; maximumLength: 6 }
-            Field { id: address; width: parent.width; label: "IP address and port"; hint: "For example 192.168.1.20:37123"; onAccepted: go.clicked() }
+            Field {
+                id: code
+                width: parent.width
+                label: "Wi-Fi pairing code"
+                hint: "Six digits"
+                inputMethodHints: Qt.ImhDigitsOnly
+                maximumLength: 6
+                validator: RegularExpressionValidator { regularExpression: /\d{0,6}/ }
+                onAccepted: address.forceActiveFocus()
+            }
+            Field { id: address; width: parent.width; label: "IP address and port"; hint: "For example 192.168.1.20:37123"; onAccepted: go.click() }
             Words {
                 width: parent.width
                 style: "small"
@@ -512,6 +554,7 @@ AppPage {
                 spacing: 10
                 anchors.right: parent.right
                 Push { text: "Cancel"; kind: "soft"; onClicked: pair.close() }
+                Mark { visible: page.hub.busy === "pair"; size: 22; state_: "now"; anchors.verticalCenter: parent.verticalCenter }
                 Push {
                     id: go
                     text: page.hub.busy === "pair" ? "Pairing" : "Pair"
