@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 // One game from its files to a pack: choose it, build it, take it to the device. The game on the left, what goes with it on the right.
 AppPage {
@@ -51,6 +52,7 @@ AppPage {
             visible: page.empty
             radius: 24
             pad: 30
+            border.color: dropHover.hovered && page.at === "empty" ? Look.accent : Look.cardStroke
 
             Item {
                 width: parent.width
@@ -59,6 +61,12 @@ AppPage {
                                  page.height - 80 - 2 * drop.pad - (problem.visible ? problem.height + 12 : 0) - (upNext.visible ? upNext.height + 12 : 0)
                                  - (updateNotice.visible ? updateNotice.height + 12 : 0) - (menuNotice.visible ? menuNotice.height + 12 : 0)
                                  - (watchNotice.visible ? watchNotice.height + 12 : 0))
+                HoverHandler { id: dropHover; cursorShape: page.at === "empty" ? Qt.PointingHandCursor : Qt.ArrowCursor }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: page.at === "empty"
+                    onClicked: page.filesWanted()
+                }
 
                 Column {
                     id: welcome
@@ -375,9 +383,11 @@ AppPage {
                     fill: Look.tint
                     text: "Another game"
                     onClicked: backend.clearGame()
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 500
-                    ToolTip.text: text
+                    Tip {
+                        visible: parent.hovered
+                        delay: 500
+                        text: parent.text
+                    }
                     contentItem: Item { Pic { anchors.centerIn: parent; name: "close"; size: 18 } }
                 }
             }
@@ -435,9 +445,11 @@ AppPage {
                         radius: 19
                         text: "Remove " + modelData.name
                         onClicked: backend.removeFile(modelData.file)
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 500
-                        ToolTip.text: "Remove from this game"
+                        Tip {
+                            visible: parent.hovered
+                            delay: 500
+                            text: "Remove from this game"
+                        }
                         contentItem: Item { Pic { anchors.centerIn: parent; name: "close"; size: 18; ink: Look.text2 } }
                     }
                 }
@@ -704,6 +716,10 @@ AppPage {
         width: 440
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }

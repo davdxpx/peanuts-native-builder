@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 import QtQuick.Dialogs
 
 // Every pack the builder made: a grid of cards on a wide window, a list at its smallest; the picked one's details beside it or on their own.
@@ -210,13 +211,24 @@ AppPage {
             onKitWanted: app => page.kitWanted(app)
         }
 
-        Words {
+        Column {
             visible: !page.alone && page.found.length === 0
             width: parent.width
             topPadding: 30
-            horizontalAlignment: Text.AlignHCenter
-            color: Look.text2
-            text: "No pack matches."
+            spacing: 10
+            Words {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                color: Look.text2
+                text: "No pack matches."
+            }
+            Push {
+                visible: find.text !== ""
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Clear search"
+                kind: "soft"
+                onClicked: { find.text = ""; find.forceActiveFocus() }
+            }
         }
 
         side: [
@@ -258,6 +270,10 @@ AppPage {
         width: 480
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
@@ -304,6 +320,10 @@ AppPage {
         width: 500
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }

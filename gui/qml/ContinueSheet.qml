@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 // Continue a game on another device (saves.md, 1.3): a device settled whose save of a game is older than another device's. One device
 // moved on: a yes puts the newer save on it. Both moved on: the user picks which one goes on it. Any other answer puts nothing.
@@ -15,12 +16,18 @@ Popup {
     width: Math.min(560, (parent ? parent.width : 560) - 40)
     padding: 24
     modal: true
+    focus: true
+    property Item returnFocus: null
+    onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+    onClosed: {
+        if (sheet.q.title) backend.saves.carryOn("")   // Escape: Not now
+        if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
+    }
     closePolicy: Popup.CloseOnEscape
     Overlay.modal: Rectangle { color: "#8C000000" }
     background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
     onOpened: notNow.forceActiveFocus()
-    onClosed: if (sheet.q.title) backend.saves.carryOn("")   // Escape: Not now
 
     property string shownFor: ""
     function follow() {

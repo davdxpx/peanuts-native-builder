@@ -100,9 +100,10 @@ Column {
             width: buildAgainBtn.implicitWidth
             height: buildAgainBtn.implicitHeight
             HoverHandler { id: buildAgainTip }
-            ToolTip.visible: !buildAgainBtn.enabled && buildAgainBtn.tip !== "" && buildAgainTip.hovered
-            ToolTip.delay: 600
-            ToolTip.text: buildAgainBtn.tip
+            Tip {
+                visible: !buildAgainBtn.enabled && buildAgainBtn.tip !== "" && buildAgainTip.hovered
+                text: buildAgainBtn.tip
+            }
             Push {
                 id: buildAgainBtn
                 text: "Build again"

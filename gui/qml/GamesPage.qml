@@ -158,8 +158,8 @@ AppPage {
         Card {
             id: table
             readonly property real kitX: width - 12 - 240
-            readonly property bool tried: page.profiles.games.some(g => g.tests.words !== undefined)   // the feed says how far kits were tried
-            readonly property bool roomy: !tried || width > 960
+            readonly property bool tried: page.profiles.games.some(g => g.tests.words !== undefined) && width >= 680   // the feed says how far kits were tried
+            readonly property bool roomy: width >= (tried ? 860 : 620)
             readonly property real triedX: tried ? kitX - 160 : kitX
             readonly property real versionsX: roomy ? triedX - 124 : triedX
 
@@ -195,6 +195,20 @@ AppPage {
                 boundsBehavior: Flickable.StopAtBounds
                 reuseItems: true
                 ScrollBar.vertical: Scroller {}
+                Keys.onUpPressed: {
+                    if (page.found.length === 0) return
+                    const idx = Math.max(0, page.found.findIndex(g => g.app === page.picked))
+                    const next = Math.max(0, idx - 1)
+                    page.picked = page.found[next].app
+                    list.positionViewAtIndex(next, ListView.Contain)
+                }
+                Keys.onDownPressed: {
+                    if (page.found.length === 0) return
+                    const idx = page.found.findIndex(g => g.app === page.picked)
+                    const next = Math.min(page.found.length - 1, idx + 1)
+                    page.picked = page.found[next].app
+                    list.positionViewAtIndex(next, ListView.Contain)
+                }
 
                 delegate: Tap {
                     id: row
@@ -295,14 +309,25 @@ AppPage {
                 }
             }
         }
-        Words {
+        Column {
             visible: !page.alone && page.found.length === 0
             width: parent.width
             topPadding: 30
-            horizontalAlignment: Text.AlignHCenter
-            color: Look.text2
-            text: find.text !== "" ? "No game matches. Look for updates to see the newest games."
-                : page.shows === "Updates" ? "Every kit is up to date." : "Games you built, have a kit of or have on a device show up here."
+            spacing: 10
+            Words {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                color: Look.text2
+                text: find.text !== "" ? "No game matches. Look for updates to see the newest games."
+                    : page.shows === "Updates" ? "Every kit is up to date." : "Games you built, have a kit of or have on a device show up here."
+            }
+            Push {
+                visible: find.text !== ""
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Clear search"
+                kind: "soft"
+                onClicked: { find.text = ""; find.forceActiveFocus() }
+            }
         }
         Words {
             visible: !page.alone && page.profiles.asOf !== ""

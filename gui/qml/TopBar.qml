@@ -42,9 +42,11 @@ Rectangle {
                 wrapMode: Text.NoWrap
                 Accessible.name: "Version " + text + (backend.version ? ", based on Peanuts Native " + backend.version : "")
                 HoverHandler { id: chipHover }
-                ToolTip.visible: chipHover.hovered && backend.version !== ""
-                ToolTip.delay: 500
-                ToolTip.text: "Based on Peanuts Native " + backend.version
+                Tip {
+                    visible: chipHover.hovered && backend.version !== ""
+                    delay: 500
+                    text: "Based on Peanuts Native " + backend.version
+                }
             }
         }
     }
@@ -62,7 +64,7 @@ Rectangle {
                 required property int index
                 readonly property bool on: bar.page === modelData[0]
                 height: bar.height
-                implicitWidth: label.implicitWidth + 32
+                implicitWidth: label.implicitWidth + (bar.width < 1040 ? 20 : 32)
                 radius: 10
                 dips: false
                 text: modelData[1]
