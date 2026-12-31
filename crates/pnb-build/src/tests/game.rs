@@ -677,7 +677,12 @@ fn should_use_native_fallback_rules() {
     ));
 
     // Install binary
-    put(&t.0.join("bin/peanuts-pack.exe"), b"MZ");
+    let bin_rel = if cfg!(windows) {
+        "bin/peanuts-pack.exe"
+    } else {
+        "bin/peanuts-pack"
+    };
+    put(&t.0.join(bin_rel), b"MZ");
     assert!(should_use_native(&empty_packer, &single, Some(&native_rep)));
 
     // Missing can-build report
@@ -736,7 +741,7 @@ fn should_use_native_fallback_rules() {
         query_can_build(&bad_packer, Path::new("x.nup"), None, &[]),
         None
     );
-    put(&bad.0.join("bin/peanuts-pack.exe"), b"not-an-exe");
+    put(&bad.0.join(bin_rel), b"not-an-exe");
     assert_eq!(
         query_can_build(&bad_packer, Path::new("x.nup"), None, &[]),
         None
@@ -766,9 +771,24 @@ fn native_build_command_argv_generation() {
     };
     assert!(native_build_command(&p, &args, Some(&prof)).is_err());
 
-    let bin = put(&t.0.join("bin/peanuts-pack.exe"), b"MZ");
-    let xlate = put(&t.0.join("lib/libdmsh_xlate.dll"), b"MZ");
-    let val = put(&t.0.join("lib/libSPIRV-Tools-shared.dll"), b"MZ");
+    let bin_rel = if cfg!(windows) {
+        "bin/peanuts-pack.exe"
+    } else {
+        "bin/peanuts-pack"
+    };
+    let xlate_rel = if cfg!(windows) {
+        "lib/libdmsh_xlate.dll"
+    } else {
+        "lib/libdmsh_xlate.so"
+    };
+    let val_rel = if cfg!(windows) {
+        "lib/libSPIRV-Tools-shared.dll"
+    } else {
+        "lib/libSPIRV-Tools-shared.so"
+    };
+    let bin = put(&t.0.join(bin_rel), b"MZ");
+    let xlate = put(&t.0.join(xlate_rel), b"MZ");
+    let val = put(&t.0.join(val_rel), b"MZ");
     let cmd = native_build_command(&p, &args, Some(&prof)).unwrap();
     let expected_out =
         t.0.join("out")
