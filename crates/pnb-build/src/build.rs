@@ -97,7 +97,9 @@ pub fn is_multi_program_game(game: &crate::game::Game, input: &Path) -> bool {
     false
 }
 
-/// Best-effort scan of a NUP superblock + TOC package records for >1 distinct Base (`kind == 0`) title ID.
+/// Best-effort scan of a NUP superblock + TOC package records for multiple programs:
+/// more than one distinct Base (`kind == 0`) title ID or more than one distinct program index
+/// (`tid & 0xf`) across Base (`kind == 0`) and Update (`kind == 1`) records.
 fn nup_has_multiple_base_titles(path: &Path) -> bool {
     use std::collections::HashSet;
     use std::io::{Seek, SeekFrom};
@@ -126,11 +128,19 @@ fn nup_has_multiple_base_titles(path: &Path) -> bool {
         return false;
     }
     let mut bases = HashSet::new();
+    let mut program_nibbles = HashSet::new();
     for chunk in pkg_bytes.as_chunks::<0x40>().0 {
-        if chunk[24] == 0 {
+        let kind = chunk[24];
+        if kind == 0 || kind == 1 {
             let tid = u64::from_le_bytes(chunk[0..8].try_into().unwrap_or([0; 8]));
-            bases.insert(tid);
-            if bases.len() > 1 {
+            if kind == 0 {
+                bases.insert(tid);
+                if bases.len() > 1 {
+                    return true;
+                }
+            }
+            program_nibbles.insert(tid & 0xf);
+            if program_nibbles.len() > 1 {
                 return true;
             }
         }

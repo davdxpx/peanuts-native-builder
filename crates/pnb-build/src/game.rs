@@ -290,50 +290,60 @@ impl Packer {
 
     /// Native `peanuts-pack` CLI binary in the kit (`bin/`, `tools/`, or kit root), if present.
     pub fn native_binary(&self) -> Option<PathBuf> {
-        let names = if cfg!(windows) {
-            ["peanuts-pack.exe", "peanuts-pack"]
-        } else {
-            ["peanuts-pack", "peanuts-pack.exe"]
-        };
+        #[cfg(windows)]
+        let names = ["peanuts-pack.exe"];
+        #[cfg(not(windows))]
+        let names = ["peanuts-pack"];
         self.find_artifact(&["bin", "tools", ""], &names)
     }
 
-    /// Native shader translator shared library (`libdmsh_xlate.dll` / `libdmsh_xlate.so`), if present.
+    /// Native shader translator shared library (`libdmsh_xlate.dll` / `dmsh_xlate.dll` on Windows,
+    /// `libdmsh_xlate.so` elsewhere), if present.
     pub fn xlate_lib(&self) -> Option<PathBuf> {
-        let names = if cfg!(windows) {
-            ["libdmsh_xlate.dll", "libdmsh_xlate.so"]
-        } else {
-            ["libdmsh_xlate.so", "libdmsh_xlate.dll"]
-        };
+        #[cfg(windows)]
+        let names = ["libdmsh_xlate.dll", "dmsh_xlate.dll"];
+        #[cfg(not(windows))]
+        let names = ["libdmsh_xlate.so"];
         self.find_artifact(&["lib", "bin", "tools", ""], &names)
     }
 
-    /// Native SPIR-V validator shared library (`libSPIRV-Tools-shared.dll` / `SPIRV-Tools-shared.dll` / `libSPIRV-Tools-shared.so`), if present.
+    /// Native SPIR-V validator shared library (`libSPIRV-Tools-shared.dll` / `SPIRV-Tools-shared.dll`
+    /// on Windows, `libSPIRV-Tools-shared.so` elsewhere), if present.
     pub fn spirv_val_lib(&self) -> Option<PathBuf> {
-        let names = if cfg!(windows) {
-            [
-                "libSPIRV-Tools-shared.dll",
-                "SPIRV-Tools-shared.dll",
-                "libSPIRV-Tools-shared.so",
-            ]
-        } else {
-            [
-                "libSPIRV-Tools-shared.so",
-                "libSPIRV-Tools-shared.dll",
-                "SPIRV-Tools-shared.dll",
-            ]
-        };
+        #[cfg(windows)]
+        let names = ["libSPIRV-Tools-shared.dll", "SPIRV-Tools-shared.dll"];
+        #[cfg(not(windows))]
+        let names = ["libSPIRV-Tools-shared.so"];
         self.find_artifact(&["lib", "bin", "tools", ""], &names)
     }
 
-    /// Native `unoodle` helper binary (`unoodle.exe` / `unoodle`), if present.
+    /// Native `unoodle` helper binary (`unoodle.exe` on Windows, `unoodle` elsewhere), if present.
     pub fn unoodle_binary(&self) -> Option<PathBuf> {
-        let names = if cfg!(windows) {
-            ["unoodle.exe", "unoodle"]
-        } else {
-            ["unoodle", "unoodle.exe"]
-        };
+        #[cfg(windows)]
+        let names = ["unoodle.exe"];
+        #[cfg(not(windows))]
+        let names = ["unoodle"];
         self.find_artifact(&["bin", "tools", ""], &names)
+    }
+
+    /// Resolves the Oodle helper path for `phone_only_reason`: `DM_OODLE_OOZ`, `DM_UNOODLE`,
+    /// or a kit-bundled `unoodle` binary.
+    pub(crate) fn oodle_worker_from(&self, ooz: &str, unoodle: &str) -> String {
+        if !ooz.trim().is_empty() {
+            return ooz.to_string();
+        }
+        if !unoodle.trim().is_empty() {
+            return unoodle.to_string();
+        }
+        self.unoodle_binary()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    fn oodle_worker(&self) -> String {
+        let ooz = std::env::var("DM_OODLE_OOZ").unwrap_or_default();
+        let unoodle = std::env::var("DM_UNOODLE").unwrap_or_default();
+        self.oodle_worker_from(&ooz, &unoodle)
     }
 
     /// Why the packer's build script refuses this game on this computer ("" = it builds here), in its own words.
@@ -355,7 +365,7 @@ impl Packer {
         if let Some(why) = text.strip_prefix("STOP ") {
             return why.to_string();
         }
-        let ooz = std::env::var("DM_OODLE_OOZ").unwrap_or_default();
+        let ooz = self.oodle_worker();
         if oodle_blocks(text == "DECODE", cfg!(windows), &ooz) {
             "Its shaders are packed in a way only the device can read.".into()
         } else {

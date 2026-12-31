@@ -515,25 +515,6 @@ fn native_kit_discovery_windows_and_linux_layouts() {
     let xlate_dll = put(&win.0.join("lib/libdmsh_xlate.dll"), b"MZ");
     let val_dll = put(&win.0.join("bin/SPIRV-Tools-shared.dll"), b"MZ");
     let unoodle_exe = put(&win.0.join("tools/unoodle.exe"), b"MZ");
-    assert_eq!(p_win.native_binary(), Some(bin_exe));
-    assert_eq!(p_win.xlate_lib(), Some(xlate_dll));
-    assert_eq!(p_win.spirv_val_lib(), Some(val_dll));
-    assert_eq!(p_win.unoodle_binary(), Some(unoodle_exe.clone()));
-
-    let env = tool_env(&p_win, None, []);
-    assert_eq!(
-        env.get("DM_UNOODLE").map(String::as_str),
-        Some(unoodle_exe.to_string_lossy().as_ref())
-    );
-    let env_override = tool_env(
-        &p_win,
-        None,
-        [("DM_UNOODLE".into(), "/custom/unoodle".into())],
-    );
-    assert_eq!(
-        env_override.get("DM_UNOODLE").map(String::as_str),
-        Some("/custom/unoodle")
-    );
 
     let lin = Temp::new();
     let p_lin = Packer {
@@ -544,10 +525,90 @@ fn native_kit_discovery_windows_and_linux_layouts() {
     let xlate_so = put(&lin.0.join("lib/libdmsh_xlate.so"), b"\x7fELF");
     let val_so = put(&lin.0.join("lib/libSPIRV-Tools-shared.so"), b"\x7fELF");
     let unoodle_lin = put(&lin.0.join("bin/unoodle"), b"\x7fELF");
-    assert_eq!(p_lin.native_binary(), Some(bin_lin));
-    assert_eq!(p_lin.xlate_lib(), Some(xlate_so));
-    assert_eq!(p_lin.spirv_val_lib(), Some(val_so));
-    assert_eq!(p_lin.unoodle_binary(), Some(unoodle_lin));
+
+    if cfg!(windows) {
+        assert_eq!(p_win.native_binary(), Some(bin_exe));
+        assert_eq!(p_win.xlate_lib(), Some(xlate_dll));
+        assert_eq!(p_win.spirv_val_lib(), Some(val_dll));
+        assert_eq!(p_win.unoodle_binary(), Some(unoodle_exe.clone()));
+
+        let env = tool_env(&p_win, None, []);
+        assert_eq!(
+            env.get("DM_UNOODLE").map(String::as_str),
+            Some(unoodle_exe.to_string_lossy().as_ref())
+        );
+        let env_override = tool_env(
+            &p_win,
+            None,
+            [("DM_UNOODLE".into(), "/custom/unoodle".into())],
+        );
+        assert_eq!(
+            env_override.get("DM_UNOODLE").map(String::as_str),
+            Some("/custom/unoodle")
+        );
+
+        // Foreign-OS-only kit artifacts are ignored on Windows.
+        assert_eq!(p_lin.native_binary(), None);
+        assert_eq!(p_lin.xlate_lib(), None);
+        assert_eq!(p_lin.spirv_val_lib(), None);
+        assert_eq!(p_lin.unoodle_binary(), None);
+    } else {
+        assert_eq!(p_lin.native_binary(), Some(bin_lin));
+        assert_eq!(p_lin.xlate_lib(), Some(xlate_so));
+        assert_eq!(p_lin.spirv_val_lib(), Some(val_so));
+        assert_eq!(p_lin.unoodle_binary(), Some(unoodle_lin));
+
+        // Foreign-OS-only kit artifacts are ignored on non-Windows.
+        assert_eq!(p_win.native_binary(), None);
+        assert_eq!(p_win.xlate_lib(), None);
+        assert_eq!(p_win.spirv_val_lib(), None);
+        assert_eq!(p_win.unoodle_binary(), None);
+    }
+}
+
+#[test]
+fn xlate_lib_finds_windows_nativeaot_name_without_lib_prefix() {
+    let t = Temp::new();
+    let p = Packer {
+        python: "python".into(),
+        repo: t.0.clone(),
+    };
+    let bare_dll = put(&t.0.join("bin/dmsh_xlate.dll"), b"MZ");
+    if cfg!(windows) {
+        assert_eq!(p.xlate_lib(), Some(bare_dll));
+    } else {
+        assert_eq!(p.xlate_lib(), None);
+    }
+}
+
+#[test]
+fn unoodle_binary_clears_oodle_phone_only_reason() {
+    let t = Temp::new();
+    let p = packer(&t.0);
+    put(
+        &p.script(),
+        b"PC_DECODE = {'0100A00000000000': 1}\ndef check_device_steps(app): pass\n",
+    );
+    let unoodle_name = if cfg!(windows) {
+        "bin/unoodle.exe"
+    } else {
+        "bin/unoodle"
+    };
+    put(&t.0.join(unoodle_name), b"MZ");
+    assert_eq!(p.phone_only_reason("0100A00000000000"), "");
+    assert_eq!(
+        p.oodle_worker_from("", "C:/dm/unoodle.exe"),
+        "C:/dm/unoodle.exe"
+    );
+    assert_eq!(
+        p.oodle_worker_from("C:/ooz.exe", "C:/dm/unoodle.exe"),
+        "C:/ooz.exe"
+    );
+    assert!(!oodle_blocks(
+        true,
+        true,
+        &p.oodle_worker_from("", "C:/dm/unoodle.exe")
+    ));
 }
 
 #[test]
@@ -942,12 +1003,30 @@ fn multi_program_game_detection_checks_extra_and_nup_header() {
         put(&t.0.join(name), &buf)
     };
 
-    // Base + Update of same title is single-program.
+    // Base + Update of same title (both low nibble 0) is single-program.
     let single = make_nup(
         "single.nup",
         &[(0x0100_0000_0001_0000, 0), (0x0100_0000_0001_0800, 1)],
     );
     assert!(!is_multi_program_game(&g, &single));
+
+    // Base + Update + DLC (kind 2 with nibble 1 ignored) is still single-program.
+    let with_dlc = make_nup(
+        "with_dlc.nup",
+        &[
+            (0x0100_0000_0001_0000, 0),
+            (0x0100_0000_0001_0800, 1),
+            (0x0100_0000_0001_1001, 2),
+        ],
+    );
+    assert!(!is_multi_program_game(&g, &with_dlc));
+
+    // Base (nibble 0) + Update-only extra program (kind 1, nibble 1) is multi-program.
+    let update_extra_prog = make_nup(
+        "update_extra_prog.nup",
+        &[(0x0100_0000_0001_0000, 0), (0x0100_0000_0001_0801, 1)],
+    );
+    assert!(is_multi_program_game(&g, &update_extra_prog));
 
     // Two distinct Base records is multi-program.
     let multi = make_nup(
