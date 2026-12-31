@@ -59,10 +59,14 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
                 break;
             }
         }
-        let mut resolved = fs::canonicalize(&cur).unwrap_or_else(|_| p.to_path_buf());
-        for part in tail.into_iter().rev() {
-            resolved.push(part);
-        }
+        let resolved = if let Ok(mut base) = fs::canonicalize(&cur) {
+            for part in tail.into_iter().rev() {
+                base.push(part);
+            }
+            base
+        } else {
+            p.to_path_buf()
+        };
         PathBuf::from(resolved.to_string_lossy().to_lowercase())
     };
     norm(inner).starts_with(norm(outer))
