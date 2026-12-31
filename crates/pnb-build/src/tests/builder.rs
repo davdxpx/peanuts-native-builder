@@ -834,3 +834,264 @@ fn a_queue_entry_stuck_on_its_version_gets_add_update_or_dlc() {
     w.pick(&[&update]);
     assert_eq!(w.b.game.support.support, "ready");
 }
+
+#[test]
+fn native_job_cooperative_cancel_exits_cleanly() {
+    use crate::build::{Job, JobEvent};
+    let t = Temp::new();
+    let script = "import json, sys\nprint('ready', flush=True)\nfor line in sys.stdin:\n    if json.loads(line).get('cmd') == 'cancel':\n        print('cancelled', flush=True)\n        sys.exit(130)\n";
+    let cmd = vec![
+        python().to_string_lossy().into_owned(),
+        "-u".into(),
+        "-c".into(),
+        script.into(),
+    ];
+    let env = BTreeMap::new();
+    let job = Job::start_native(&cmd, &t.0, &env);
+    let mut lines = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(JobEvent::Line(l)) = job.events.recv_timeout(Duration::from_millis(200)) {
+            lines.push(l);
+            if lines.iter().any(|l| l == "ready") {
+                break;
+            }
+        }
+    }
+    assert!(lines.iter().any(|l| l == "ready"), "lines={lines:?}");
+    let started = Instant::now();
+    job.stop();
+    let mut code = None;
+    while Instant::now() < deadline {
+        match job.events.recv_timeout(Duration::from_millis(200)) {
+            Ok(JobEvent::Line(l)) => lines.push(l),
+            Ok(JobEvent::Done(c)) => {
+                code = Some(c);
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(lines.iter().any(|l| l == "cancelled"), "lines={lines:?}");
+    assert_eq!(code, Some(130));
+}
+
+#[test]
+fn native_job_watchdog_kills_ignoring_process_and_spawns_once() {
+    use crate::build::{Job, JobEvent};
+    let t = Temp::new();
+    let script = "import sys, time\nprint('ready', flush=True)\ntime.sleep(30)\n";
+    let cmd = vec![
+        python().to_string_lossy().into_owned(),
+        "-u".into(),
+        "-c".into(),
+        script.into(),
+    ];
+    let job =
+        Job::start_native_with_grace(&cmd, &t.0, &BTreeMap::new(), Duration::from_millis(120));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        if let Ok(JobEvent::Line(l)) = job.events.recv_timeout(Duration::from_millis(200))
+            && l == "ready"
+        {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready);
+    let started = Instant::now();
+    job.stop();
+    assert!(job.watchdog_started());
+    job.stop();
+    assert!(job.watchdog_started());
+    let mut done = false;
+    while Instant::now() < deadline {
+        if let Ok(JobEvent::Done(_)) = job.events.recv_timeout(Duration::from_millis(200)) {
+            done = true;
+            break;
+        }
+    }
+    assert!(done);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Compiles a tiny cross-platform stand-in `peanuts-pack` executable once into temp storage.
+fn stub_peanuts_pack() -> PathBuf {
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("pnb-stub-pack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("stub.rs");
+        let name = if cfg!(windows) {
+            "peanuts-pack.exe"
+        } else {
+            "peanuts-pack"
+        };
+        let bin = dir.join(name);
+        std::fs::write(
+            &src,
+            r#"use std::{env, fs, path::PathBuf, thread, time::Duration};
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() { std::process::exit(2); }
+    match args[0].as_str() {
+        "can-build" => {
+            let input = args.get(1).map(String::as_str).unwrap_or("");
+            if input.contains("Timeout") {
+                thread::sleep(Duration::from_secs(10));
+                return;
+            }
+            if input.contains("BadJson") {
+                println!("{{broken");
+                return;
+            }
+            let force_hybrid = input.contains("Hybrid")
+                || args.windows(2).any(|w| w[0] == "--env" && w[1] == "PN_RUST_SPLIT=0");
+            let mode = if force_hybrid { "hybrid_python_split" } else { "native" };
+            println!("{{\"mode\":\"{mode}\",\"input_kind\":\"nup\",\"reasons\":[],\"missing_formats\":[],\"needs_oodle\":false,\"needs_runtime_capture\":false,\"native_import_available\":true}}");
+        }
+        "build" => {
+            let out = args.windows(2)
+                .find(|w| w[0] == "--out")
+                .map(|w| PathBuf::from(&w[1]))
+                .unwrap_or_else(|| PathBuf::from("android-pack"));
+            let _ = fs::create_dir_all(&out);
+            let out_s = out.to_string_lossy().replace('\\', "\\\\");
+            eprintln!("{{\"phase\":\"game\",\"step\":\"select\",\"done\":0,\"total\":0,\"elapsed_ms\":1,\"rss_mib\":0,\"title_id\":\"0100000000010000\",\"message\":\"0100000000010000 First Game\"}}");
+            eprintln!("{{\"phase\":\"rewrite\",\"step\":\"modules\",\"done\":1,\"total\":2,\"elapsed_ms\":2,\"rss_mib\":0}}");
+            eprintln!("{{\"phase\":\"shader_build\",\"step\":\"warning\",\"done\":0,\"total\":0,\"elapsed_ms\":3,\"rss_mib\":0,\"message\":\"cache cold\"}}");
+            eprintln!("{{\"phase\":\"shader_build\",\"step\":\"translate\",\"done\":2,\"total\":2,\"elapsed_ms\":4,\"rss_mib\":0}}");
+            eprintln!("{{\"phase\":\"pack\",\"step\":\"ready\",\"done\":0,\"total\":0,\"elapsed_ms\":5,\"rss_mib\":0,\"title_id\":\"0100000000010000\",\"pack_path\":\"{out_s}\"}}");
+            eprintln!("{{\"phase\":\"done\",\"step\":\"complete\",\"done\":0,\"total\":0,\"elapsed_ms\":6,\"rss_mib\":0,\"title_id\":\"0100000000010000\",\"pack_path\":\"{out_s}\"}}");
+            println!("{{\"ok\":true,\"dry_run\":false,\"total_elapsed_ms\":6,\"members\":[]}}");
+        }
+        _ => std::process::exit(2),
+    }
+}
+"#,
+        )
+        .unwrap();
+        let st = std::process::Command::new("rustc")
+            .args([
+                "--edition=2021",
+                src.to_str().unwrap(),
+                "-o",
+                bin.to_str().unwrap(),
+            ])
+            .status()
+            .expect("rustc must be available to compile stub");
+        assert!(st.success(), "failed to compile stub peanuts-pack");
+        bin
+    })
+    .clone()
+}
+
+fn install_stub(repo: &Path) {
+    let stub = stub_peanuts_pack();
+    let dst_name = if cfg!(windows) {
+        "peanuts-pack.exe"
+    } else {
+        "peanuts-pack"
+    };
+    let dst = repo.join("bin").join(dst_name);
+    std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    std::fs::copy(&stub, &dst).unwrap();
+}
+
+#[test]
+fn native_builder_end_to_end_and_fallbacks() {
+    use crate::build::{CanBuildMode, query_can_build, query_can_build_with_timeout};
+
+    // 1. Happy path: native can-build -> native build -> JSONL events -> library.add
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    install_stub(&w.b.packer.repo);
+    let out_dir = w.t.0.join("out");
+    w.b.set_output(&s(&out_dir));
+    let nup = w.nup("First Game", ONE, 393216);
+    w.drop(&[&nup]);
+    assert!(w.b.build(""));
+    w.wait(|b| b.state != "building");
+    assert_eq!(w.b.state, "done", "{:?}", w.b.log.lines);
+    assert!(w.b.result.ready);
+    assert_eq!(w.b.result.game, s(&nup));
+    assert!(
+        w.b.log
+            .lines
+            .iter()
+            .any(|l| l.contains("[YELLOW] cache cold"))
+    );
+    assert_eq!(w.b.library.records.len(), 1);
+    assert!(w.b.log.lines[0].contains("--events jsonl"));
+
+    // 2. Fallback on hybrid_python_split & invalid JSON
+    for label in ["Hybrid Game", "BadJson Game"] {
+        let mut wf = Bench::new(QUEUE_PROFILE, 393216);
+        install_stub(&wf.b.packer.repo);
+        let nup_f = wf.nup(label, ONE, 393216);
+        wf.drop(&[&nup_f]);
+        assert!(wf.b.build(""));
+        wf.wait(|b| b.state != "building");
+        assert_eq!(wf.b.state, "done", "label={label} log={:?}", wf.b.log.lines);
+        assert!(
+            !wf.b.log.lines[0].contains("--events jsonl"),
+            "expected Python fallback for {label}, got {}",
+            wf.b.log.lines[0]
+        );
+    }
+
+    // 3. Fallback on untagged .nup (empty game.app)
+    let mut wu = Bench::new(QUEUE_PROFILE, 393216);
+    install_stub(&wu.b.packer.repo);
+    let untagged = put(&wu.t.0.join("nups/Untagged.nup"), b"NUP");
+    wu.drop(&[&untagged]);
+    assert!(wu.b.game.app.is_empty());
+    assert!(wu.b.build(""));
+    wu.wait(|b| b.state != "building");
+    assert_eq!(wu.b.state, "done", "{:?}", wu.b.log.lines);
+    assert!(!wu.b.log.lines[0].contains("--events jsonl"));
+
+    // 4. Fallback on multi-program .nup
+    let mut wm = Bench::new(QUEUE_PROFILE, 393216);
+    install_stub(&wm.b.packer.repo);
+    let mut buf = vec![0u8; 0x80 + 0x30 + 2 * 0x40];
+    buf[0..4].copy_from_slice(b"NUP\x01");
+    buf[8..16].copy_from_slice(&0x80u64.to_le_bytes());
+    buf[72..76].copy_from_slice(&2u32.to_le_bytes());
+    buf[0x80..0x84].copy_from_slice(b"TOC\x01");
+    buf[0xB0..0xB8].copy_from_slice(&0x0100_0000_0001_0000u64.to_le_bytes());
+    buf[0xF0..0xF8].copy_from_slice(&0x0100_0000_0002_0000u64.to_le_bytes());
+    let multi = put(
+        &wm.t.0.join(format!("nups/Multi [{ONE}][v393216].nup")),
+        &buf,
+    );
+    wm.drop(&[&multi]);
+    assert!(wm.b.build(""));
+    wm.wait(|b| b.state != "building");
+    assert_eq!(wm.b.state, "done", "{:?}", wm.b.log.lines);
+    assert!(!wm.b.log.lines[0].contains("--events jsonl"));
+
+    // 5. Env flag forwarding via --env
+    let rep = query_can_build(
+        &w.b.packer,
+        &nup,
+        None,
+        &[("PN_RUST_SPLIT".into(), "0".into())],
+    )
+    .unwrap();
+    assert_eq!(rep.mode, CanBuildMode::HybridPythonSplit);
+
+    // 6. query_can_build timeout cleans up cleanly
+    let timeout_nup = w.nup("Timeout Game", ONE, 393216);
+    let t0 = Instant::now();
+    let res = query_can_build_with_timeout(
+        &w.b.packer,
+        &timeout_nup,
+        None,
+        &[],
+        Duration::from_millis(150),
+    );
+    assert_eq!(res, None);
+    assert!(t0.elapsed() < Duration::from_secs(5));
+}

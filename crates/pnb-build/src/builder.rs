@@ -11,8 +11,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use crate::build::{
-    self, BuildArgs, Hint, Job, JobEvent, Log, Progress, build_command, command_line,
-    explain_problem, parse_progress_line,
+    self, BuildArgs, CanBuildMode, Hint, Job, JobEvent, Log, Progress, build_command,
+    collect_can_build_env_flags, command_line, explain_problem, hint_from_event,
+    is_multi_program_game, native_build_command_with_bin, parse_native_event, parse_progress_line,
+    query_can_build,
 };
 use crate::game::{
     Found, FoundUpdate, Game, Importer, Packer, Reader, Support, Title, collect_import_files,
@@ -167,6 +169,7 @@ pub struct Builder {
     pub watched: Watched,
     job: Option<Job>,
     running: Running,
+    native_build: bool,
     copying: bool,
     stopping: Arc<AtomicBool>,
     problems: Vec<String>,
@@ -216,6 +219,7 @@ impl Builder {
             started: None,
             job: None,
             running: Running::Build,
+            native_build: false,
             copying: false,
             stopping: Arc::new(AtomicBool::new(false)),
             problems: Vec::new(),
@@ -676,11 +680,57 @@ impl Builder {
                 .into(),
             ..BuildArgs::default() // Copy to the phone runs after the build, through pnb-devices
         };
-        let cmd = match build_command(&self.packer, &args) {
-            Ok(cmd) => cmd,
-            Err(e) => {
-                self.toast(&e);
-                return false;
+        let mut native_build = false;
+        let native_bin = self.packer.native_binary();
+        // Untagged games (empty app) cannot select a profile so can-build cannot inspect
+        // patches.py / UE3 / .arc / guest_vulkan. Multi-program titles fall back until
+        // peanuts-native resolves per-member dm/games/<tid> profiles with --profile-dir set.
+        let profile_dir = (!self.game.app.is_empty())
+            .then(|| {
+                self.packer
+                    .repo
+                    .join("dm")
+                    .join("games")
+                    .join(&self.game.app)
+            })
+            .filter(|p| p.is_dir());
+        let cmd = if let Some(ref bin) = native_bin
+            && !self.game.app.is_empty()
+            && args.inputs.len() == 1
+            && !args.push
+            && !is_multi_program_game(&self.game, Path::new(&args.inputs[0]))
+        {
+            let env_flags = collect_can_build_env_flags(std::env::vars());
+            let report = query_can_build(
+                &self.packer,
+                Path::new(&args.inputs[0]),
+                profile_dir.as_deref(),
+                &env_flags,
+            );
+            if report
+                .as_ref()
+                .is_some_and(|r| r.mode == CanBuildMode::Native)
+                && let Ok(cmd) =
+                    native_build_command_with_bin(&self.packer, bin, &args, profile_dir.as_deref())
+            {
+                native_build = true;
+                cmd
+            } else {
+                match build_command(&self.packer, &args) {
+                    Ok(cmd) => cmd,
+                    Err(e) => {
+                        self.toast(&e);
+                        return false;
+                    }
+                }
+            }
+        } else {
+            match build_command(&self.packer, &args) {
+                Ok(cmd) => cmd,
+                Err(e) => {
+                    self.toast(&e);
+                    return false;
+                }
             }
         };
         if !self.output.is_empty() && std::fs::create_dir_all(&self.output).is_err() {
@@ -704,11 +754,15 @@ impl Builder {
         self.log.clear();
         self.problems.clear();
         self.result = BuildResult::default();
+        if native_build && self.game.kind != "files" {
+            self.result.game = args.inputs[0].clone();
+        }
         self.problem = Problem::default();
+        self.native_build = native_build;
         let first = self.steps[0];
         self.show_step(first, 0, 0, "");
         self.set_state("building");
-        self.start(&cmd, Running::Build);
+        self.start(&cmd, Running::Build, native_build);
         true
     }
 
@@ -728,6 +782,68 @@ impl Builder {
     }
 
     fn build_line(&mut self, line: &str) {
+        if self.native_build
+            && let Some(ev) = parse_native_event(line)
+        {
+            let hint = hint_from_event(&ev);
+            let counting = match &hint {
+                Some(Hint::Progress { step, .. }) => *step,
+                _ => "",
+            };
+            let display = match &hint {
+                Some(Hint::Problem(msg)) => format!("[RED] {msg}"),
+                Some(Hint::Warning(msg)) => format!("[YELLOW] {msg}"),
+                Some(Hint::PackOut(path)) => format!("pack: {path}"),
+                Some(Hint::GameOut(msg)) => format!("game: {msg}"),
+                Some(Hint::Done { pack_path, .. }) if !pack_path.is_empty() => {
+                    format!("done: {pack_path}")
+                }
+                Some(Hint::Done { .. }) => "done".into(),
+                Some(Hint::Progress { done, total, .. }) => {
+                    format!("{}: {done}/{total}", ev.phase)
+                }
+                _ => ev
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| format!("{}: {}", ev.phase, ev.step)),
+            };
+            self.queue.log_line(&display);
+            self.log.add(&display, counting);
+            if ev.phase == "import"
+                && let Some(nup) = ev.pack_path.filter(|p| !p.is_empty())
+            {
+                self.importing = nup.clone();
+                self.result.game = nup;
+            }
+            match hint {
+                Some(Hint::Progress { step, done, total }) => self.show_step(step, done, total, ""),
+                Some(Hint::Step(step)) => {
+                    if step != self.progress.step {
+                        self.show_step(step, 0, 0, "");
+                    }
+                }
+                Some(Hint::Problem(text)) => self.problems.push(text),
+                Some(Hint::PackOut(path)) => self.result.pack = path,
+                Some(Hint::Done {
+                    pack_path,
+                    title_id,
+                }) => {
+                    if !pack_path.is_empty() {
+                        self.result.pack = pack_path;
+                    }
+                    if !title_id.is_empty()
+                        && let Some(built) = self.built.as_mut()
+                        && built.game.app.is_empty()
+                    {
+                        built.game.app = title_id;
+                    }
+                    self.show_step("finish", 0, 0, "");
+                }
+                Some(Hint::Warning(_)) | Some(Hint::GameOut(_)) | None => {}
+            }
+            self.changed();
+            return;
+        }
         let hint = parse_progress_line(line);
         self.queue.log_line(line);
         let counting = match &hint {
@@ -927,14 +1043,18 @@ impl Builder {
     }
 
     /// Runs a tool; its lines and its end come back through `drain`, in order.
-    fn start(&mut self, cmd: &[String], running: Running) {
+    fn start(&mut self, cmd: &[String], running: Running, native_cancel: bool) {
         self.stopping.store(false, Ordering::SeqCst);
         self.started = Some(Instant::now());
         self.running = running;
         self.log.add(&format!("$ {}", command_line(cmd)), "");
         let base: Vec<(String, String)> = std::env::vars().collect();
         let env = build::tool_env(&self.packer, self.tools.as_deref(), base);
-        self.job = Some(Job::start(cmd, &self.packer.repo, &env));
+        self.job = Some(if native_cancel {
+            Job::start_native(cmd, &self.packer.repo, &env)
+        } else {
+            Job::start(cmd, &self.packer.repo, &env)
+        });
     }
 
     /// Stop: the tool and everything it started end, or the copy stops at its next block.
@@ -956,7 +1076,8 @@ impl Builder {
         self.stopping.store(true, Ordering::SeqCst);
         if let Some(job) = self.job.take() {
             job.stop();
-            let _ = job.events.iter().find(|e| matches!(e, JobEvent::Done(_))); // it ends at once
+            // native stop allows up to NATIVE_CANCEL_GRACE before end_tree
+            let _ = job.events.iter().find(|e| matches!(e, JobEvent::Done(_)));
         }
         if !self.importing.is_empty() {
             build::drop_unfinished_import(Path::new(&self.importing)); // before a build end could clean up
@@ -985,8 +1106,9 @@ impl Builder {
             ..Progress::default()
         };
         self.busy = "check";
+        self.native_build = false;
         self.changed();
-        self.start(&cmd, Running::Check);
+        self.start(&cmd, Running::Check, false);
     }
 
     fn check_line(&mut self, line: &str) {

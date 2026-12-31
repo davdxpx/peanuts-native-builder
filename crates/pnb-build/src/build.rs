@@ -2,17 +2,18 @@
 //! A build: the packer's command, its lines read as steps and progress, its problems in words, and the process it runs as.
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::game::{Packer, RE_TITLE_ID};
-use crate::{no_window, path_name, path_stem};
+use crate::{path_name, path_stem};
 
 static RE_SPLIT: LazyLock<Regex> = re!(r"^progress:\s*(\d+)/(\d+)");
 static RE_BUILD: LazyLock<Regex> = re!(r"^progress\s+(\d+)\s+(\d+)\s*(.*)");
@@ -41,6 +42,332 @@ pub struct BuildArgs {
     pub serial: String,
     /// pack.tsv's made_by row: the inventory tells the PC's packs from the app's.
     pub made_by: String,
+}
+
+/// Timeout for `peanuts-pack can-build --json`.
+const CAN_BUILD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Grace period after sending cooperative `{"cmd":"cancel"}` to `peanuts-pack` before `end_tree`.
+const NATIVE_CANCEL_GRACE: Duration = Duration::from_millis(1500);
+
+/// Environment variables that force Python-only split/rewrite paths in `peanuts-pack can-build`.
+pub const CAN_BUILD_ENV_KEYS: [&str; 8] = [
+    "PN_RUST_SPLIT",
+    "PN_RUST_REWRITE",
+    "DM_GLSLC_CAPTURE",
+    "DM_NVN_SHDUMP_DIR",
+    "DM_SPLIT_FILES",
+    "DM_SPLIT_DIFF_DIR",
+    "DM_NUP_FD",
+    "DM_PATCH_VARIANT",
+];
+
+/// Collects any set Python-only/opt-out env flags to forward to `peanuts-pack can-build --env KEY=VAL`.
+pub fn collect_can_build_env_flags(
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (k, v) in vars {
+        if CAN_BUILD_ENV_KEYS.iter().any(|&key| key == k) {
+            out.push((k, v));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Returns `true` when `game` metadata or a `.nup` container header indicates multiple Base programs.
+///
+/// Until `peanuts-native` resolves per-member `dm/games/<tid>` profiles when `--profile-dir` is set,
+/// multi-program titles fall back cleanly to Python.
+pub fn is_multi_program_game(game: &crate::game::Game, input: &Path) -> bool {
+    for key in ["titles", "programs"] {
+        if let Some(val) = game.extra.get(key)
+            && (val.as_array().is_some_and(|a| a.len() > 1) || val.as_u64().is_some_and(|n| n > 1))
+        {
+            return true;
+        }
+    }
+    if input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("nup"))
+    {
+        return nup_has_multiple_base_titles(input);
+    }
+    false
+}
+
+/// Best-effort scan of a NUP superblock + TOC package records for multiple programs:
+/// more than one distinct Base (`kind == 0`) title ID or more than one distinct program index
+/// (`tid & 0xf`) across Base (`kind == 0`) and Update (`kind == 1`) records.
+fn nup_has_multiple_base_titles(path: &Path) -> bool {
+    use std::collections::HashSet;
+    use std::io::{Seek, SeekFrom};
+
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut sb = [0u8; 0x80];
+    if f.read_exact(&mut sb).is_err() || &sb[0..4] != b"NUP\x01" {
+        return false;
+    }
+    let toc_offset = u64::from_le_bytes(sb[8..16].try_into().unwrap_or([0; 8]));
+    let package_count = u32::from_le_bytes(sb[72..76].try_into().unwrap_or([0; 4]));
+    if toc_offset < 0x80 || package_count <= 1 || package_count > 4096 {
+        return false;
+    }
+    if f.seek(SeekFrom::Start(toc_offset)).is_err() {
+        return false;
+    }
+    let mut toc_hdr = [0u8; 0x30];
+    if f.read_exact(&mut toc_hdr).is_err() || &toc_hdr[0..4] != b"TOC\x01" {
+        return false;
+    }
+    let mut pkg_bytes = vec![0u8; (package_count as usize) * 0x40];
+    if f.read_exact(&mut pkg_bytes).is_err() {
+        return false;
+    }
+    let mut bases = HashSet::new();
+    let mut program_nibbles = HashSet::new();
+    for chunk in pkg_bytes.as_chunks::<0x40>().0 {
+        let kind = chunk[24];
+        if kind == 0 || kind == 1 {
+            let tid = u64::from_le_bytes(chunk[0..8].try_into().unwrap_or([0; 8]));
+            if kind == 0 {
+                bases.insert(tid);
+                if bases.len() > 1 {
+                    return true;
+                }
+            }
+            program_nibbles.insert(tid & 0xf);
+            if program_nibbles.len() > 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Capability mode reported by `peanuts-pack can-build --json`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanBuildMode {
+    Native,
+    HybridPythonSplit,
+    DeviceOnlyGlslc,
+    #[default]
+    Unsupported,
+}
+
+/// Parsed JSON report from `peanuts-pack can-build <input> [--profile-dir <dir>] [--env KEY=VAL]... --json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanBuildReport {
+    pub mode: CanBuildMode,
+    #[serde(default)]
+    pub input_kind: String,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub missing_formats: Vec<String>,
+    #[serde(default)]
+    pub needs_oodle: bool,
+    #[serde(default)]
+    pub needs_runtime_capture: bool,
+    #[serde(default)]
+    pub native_import_available: bool,
+}
+
+/// Parses JSON output from `peanuts-pack can-build --json`.
+pub fn parse_can_build_json(text: &str) -> Result<CanBuildReport, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("empty can-build JSON output".into());
+    }
+    serde_json::from_str::<CanBuildReport>(trimmed)
+        .map_err(|e| format!("invalid can-build JSON: {e}"))
+}
+
+/// Queries `peanuts-pack can-build <input> [--profile-dir <dir>] [--env KEY=VAL]... --json`.
+/// Returns `None` when the binary is absent, fails, times out, or emits invalid JSON.
+pub fn query_can_build(
+    packer: &Packer,
+    input: &Path,
+    profile_dir: Option<&Path>,
+    env_flags: &[(String, String)],
+) -> Option<CanBuildReport> {
+    query_can_build_with_timeout(packer, input, profile_dir, env_flags, CAN_BUILD_TIMEOUT)
+}
+
+/// Same as [`query_can_build`] with an explicit timeout.
+pub fn query_can_build_with_timeout(
+    packer: &Packer,
+    input: &Path,
+    profile_dir: Option<&Path>,
+    env_flags: &[(String, String)],
+    timeout: Duration,
+) -> Option<CanBuildReport> {
+    let bin = packer.native_binary()?;
+    let mut cmd = Command::new(&bin);
+    cmd.arg("can-build").arg(input);
+    if let Some(p) = profile_dir {
+        cmd.arg("--profile-dir").arg(p);
+    }
+    for (k, v) in env_flags {
+        cmd.arg("--env").arg(format!("{k}={v}"));
+    }
+    cmd.arg("--json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let base: Vec<(String, String)> = std::env::vars().collect();
+    let env = tool_env(packer, None, base);
+    cmd.env_clear().envs(&env);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | 0x0000_0200);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        out
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                end_tree(child.id());
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    };
+    let bytes = reader.join().ok()?;
+    if !status.success() {
+        return None;
+    }
+    parse_can_build_json(&String::from_utf8_lossy(&bytes)).ok()
+}
+
+/// Whether this build should run through the native `peanuts-pack` CLI instead of Python.
+pub fn should_use_native(packer: &Packer, a: &BuildArgs, report: Option<&CanBuildReport>) -> bool {
+    packer.native_binary().is_some()
+        && a.inputs.len() == 1
+        && !a.push
+        && report.is_some_and(|r| r.mode == CanBuildMode::Native)
+}
+
+/// Computes `<out>/<TITLE_ID_OR_STEM>-work/android-pack`.
+///
+/// For native package inputs (`.nsp`/`.xci`/`.nsz`/`.xcz`), `peanuts-pack` writes the imported
+/// `<TITLE_ID>.nup` beside `android-pack` inside `<out>/<TITLE_ID>-work/`. Note that
+/// `library::find_old_packs` currently scans `<out>/*.nup` directly (while `library.add` records
+/// the exact `result.game` path emitted by `import` events).
+fn work_pack_out(out: &str, single: &Path) -> PathBuf {
+    let name = path_name(single);
+    let work = match RE_TITLE_ID.captures(&name) {
+        Some(m) => format!("{}-work", m[1].to_uppercase()),
+        None => format!("{}-work", path_stem(single)),
+    };
+    Path::new(out).join(work).join("android-pack")
+}
+
+/// The native packer command line: `peanuts-pack build <input> [options] --events jsonl`.
+pub fn native_build_command(
+    packer: &Packer,
+    a: &BuildArgs,
+    profile_dir: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    let bin = packer
+        .native_binary()
+        .ok_or_else(|| "peanuts-pack binary not found in packer kit.".to_string())?;
+    native_build_command_with_bin(packer, &bin, a, profile_dir)
+}
+
+/// Same as [`native_build_command`] using a pre-resolved `peanuts-pack` binary path.
+pub(crate) fn native_build_command_with_bin(
+    packer: &Packer,
+    bin: &Path,
+    a: &BuildArgs,
+    profile_dir: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    if a.inputs.len() != 1 {
+        return Err("peanuts-pack build requires exactly one input.".into());
+    }
+    if a.push {
+        return Err("peanuts-pack build does not support --push.".into());
+    }
+    let s = |v: &str| v.to_string();
+    let input = &a.inputs[0];
+    let mut cmd = vec![
+        bin.to_string_lossy().into_owned(),
+        s("build"),
+        input.clone(),
+    ];
+    let out = a.output.trim();
+    if !out.is_empty() {
+        cmd.extend([
+            s("--out"),
+            work_pack_out(out, Path::new(input))
+                .to_string_lossy()
+                .into_owned(),
+        ]);
+    }
+    let keys = a.keys.trim();
+    if !keys.is_empty() {
+        cmd.extend([s("--keys"), s(keys)]);
+    }
+    let update = a.update.trim();
+    if !update.is_empty() && update.bytes().all(|b| b.is_ascii_digit()) {
+        cmd.extend([s("--update"), s(update)]);
+    }
+    if let Ok(j) = a.jobs.trim().parse::<u64>()
+        && a.jobs.trim().bytes().all(|b| b.is_ascii_digit())
+        && j > 0
+    {
+        cmd.extend([s("-J"), j.to_string()]);
+    }
+    for (on, flag) in [
+        (a.no_shaders, "--no-shaders"),
+        (a.any_version, "--any-version"),
+        (a.force_nup, "--force-nup"),
+        (a.dry_run, "--dry-run"),
+    ] {
+        if on {
+            cmd.push(s(flag));
+        }
+    }
+    if !a.made_by.is_empty() {
+        cmd.extend([s("--made-by"), a.made_by.clone()]);
+    }
+    if let Some(p) = profile_dir {
+        cmd.extend([s("--profile-dir"), p.to_string_lossy().into_owned()]);
+    }
+    if !packer.repo.as_os_str().is_empty() {
+        cmd.extend([s("--repo-root"), packer.repo.to_string_lossy().into_owned()]);
+    }
+    if !a.no_shaders {
+        if let Some(xlate) = packer.xlate_lib() {
+            cmd.extend([s("--xlate-lib"), xlate.to_string_lossy().into_owned()]);
+        }
+        if let Some(val) = packer.spirv_val_lib() {
+            cmd.extend([s("--spirv-val-lib"), val.to_string_lossy().into_owned()]);
+        }
+    }
+    cmd.extend([s("--events"), s("jsonl")]);
+    Ok(cmd)
 }
 
 /// The packer's command line: `python -u peanuts_build.py <inputs> [options] [-- packer options]`.
@@ -93,18 +420,9 @@ pub fn build_command(packer: &Packer, a: &BuildArgs) -> Result<Vec<String>, Stri
     }
     let mut extra: Vec<String> = Vec::new();
     if let (false, true, Some(single)) = (out.is_empty(), direct, single) {
-        let name = path_name(single);
-        let work = match RE_TITLE_ID.captures(&name) {
-            Some(m) => format!("{}-work", m[1].to_uppercase()),
-            None => format!("{}-work", path_stem(single)),
-        };
         extra.extend([
             s("--out"),
-            Path::new(out)
-                .join(work)
-                .join("android-pack")
-                .to_string_lossy()
-                .into_owned(),
+            work_pack_out(out, single).to_string_lossy().into_owned(),
         ]);
     }
     if let Ok(j) = a.jobs.trim().parse::<u64>()
@@ -171,12 +489,132 @@ pub enum Hint {
     },
     /// A step started.
     Step(&'static str),
-    /// A `[RED]` line: what stopped it.
+    /// A warning line emitted during the build.
+    Warning(String),
+    /// A `[RED]` line or native error event: what stopped it.
     Problem(String),
     /// The pack it made.
     PackOut(String),
-    /// The game file the pack is for.
+    /// The game file the pack is for (or game selection message from native JSONL).
     GameOut(String),
+    /// Native build finished, carrying `(pack_path, title_id)`.
+    Done { pack_path: String, title_id: String },
+}
+
+/// Parsed event matching `pack-pipeline::events::BuildEvent`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct NativeBuildEvent {
+    pub phase: String,
+    #[serde(default)]
+    pub step: String,
+    #[serde(default)]
+    pub done: u64,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub rss_mib: u64,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub pack_path: Option<String>,
+    #[serde(default)]
+    pub title_id: Option<String>,
+}
+
+fn map_native_step(name: &str) -> Option<&'static str> {
+    match name {
+        "probe" | "import" => Some("import"),
+        "rewrite" | "code" => Some("code"),
+        "shader_split" | "find" => Some("find"),
+        "shader_build" | "make" => Some("make"),
+        "done" | "finish" => Some("finish"),
+        "copy" => Some("copy"),
+        _ => None,
+    }
+}
+
+/// Parses a single JSONL line from `peanuts-pack build --events jsonl` into a [`NativeBuildEvent`].
+/// Returns `None` for non-JSON noise or JSON objects missing `phase`.
+pub fn parse_native_event(line: &str) -> Option<NativeBuildEvent> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    serde_json::from_str::<NativeBuildEvent>(trimmed).ok()
+}
+
+/// Maps a parsed [`NativeBuildEvent`] into a [`Hint`].
+pub fn hint_from_event(ev: &NativeBuildEvent) -> Option<Hint> {
+    if ev.error_code.is_some() || ev.phase == "error" {
+        let msg = ev
+            .message
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .or(ev.error_code.as_deref().filter(|c| !c.is_empty()))
+            .unwrap_or("native build failed")
+            .to_string();
+        return Some(Hint::Problem(msg));
+    }
+    if ev.step == "warning" || ev.phase == "warning" {
+        let msg = ev.message.as_deref().unwrap_or_default();
+        return (!msg.is_empty()).then(|| Hint::Warning(msg.to_string()));
+    }
+    match ev.phase.as_str() {
+        "done" => Some(Hint::Done {
+            pack_path: ev
+                .pack_path
+                .clone()
+                .or_else(|| ev.message.clone())
+                .unwrap_or_default(),
+            title_id: ev.title_id.clone().unwrap_or_default(),
+        }),
+        "pack" => ev
+            .pack_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(|p| Hint::PackOut(p.to_string())),
+        "game" => ev
+            .message
+            .as_deref()
+            .or(ev.title_id.as_deref())
+            .filter(|m| !m.is_empty())
+            .map(|m| Hint::GameOut(m.to_string())),
+        "progress" => {
+            let step = map_native_step(&ev.step).unwrap_or("make");
+            if ev.total > 0 {
+                Some(Hint::Progress {
+                    step,
+                    done: ev.done,
+                    total: ev.total,
+                })
+            } else {
+                Some(Hint::Step(step))
+            }
+        }
+        "step" => map_native_step(&ev.step).map(Hint::Step),
+        other => {
+            let step = map_native_step(other)?;
+            if ev.total > 0 {
+                Some(Hint::Progress {
+                    step,
+                    done: ev.done,
+                    total: ev.total,
+                })
+            } else {
+                Some(Hint::Step(step))
+            }
+        }
+    }
+}
+
+/// Maps a JSONL event line from `peanuts-pack build --events jsonl` into a [`Hint`].
+pub fn parse_jsonl_event_line(line: &str) -> Option<Hint> {
+    let ev = parse_native_event(line)?;
+    hint_from_event(&ev)
 }
 
 pub fn parse_progress_line(line: &str) -> Option<Hint> {
@@ -429,6 +867,10 @@ pub fn tool_env(
         "PEANUTS_REPO".into(),
         packer.repo.to_string_lossy().into_owned(),
     );
+    if let Some(unoodle) = packer.unoodle_binary() {
+        env.entry("DM_UNOODLE".into())
+            .or_insert_with(|| unoodle.to_string_lossy().into_owned());
+    }
     let sha = packer.profile_sha();
     if !sha.is_empty() && sha != "latest" && !env.contains_key("DM_PACKER_COMMIT") {
         env.insert("DM_PACKER_COMMIT".into(), sha);
@@ -696,33 +1138,88 @@ pub enum JobEvent {
     Done(i32),
 }
 
+#[derive(Default)]
+struct JobState {
+    pid: Option<u32>,
+    exited: bool,
+    watchdog_started: bool,
+}
+
 /// A tool that runs, with everything it starts. Its lines and its end come through `events`, in order.
 pub struct Job {
-    pid: Arc<Mutex<Option<u32>>>,
+    state: Arc<Mutex<JobState>>,
+    stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
     stopping: Arc<AtomicBool>,
+    native_cancel: bool,
+    cancel_grace: Duration,
     pub events: Receiver<JobEvent>,
 }
 
 impl Job {
     /// Starts `cmd` in `cwd` with exactly `env`; stdout and stderr come as one stream of lines.
     pub fn start(cmd: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Self {
+        Self::spawn_inner(cmd, cwd, env, false, NATIVE_CANCEL_GRACE)
+    }
+
+    /// Starts a native `peanuts-pack` command with piped stdin so [`Job::stop`] can send `{"cmd":"cancel"}`
+    /// before falling back to [`end_tree`].
+    pub fn start_native(cmd: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Self {
+        Self::spawn_inner(cmd, cwd, env, true, NATIVE_CANCEL_GRACE)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_native_with_grace(
+        cmd: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        grace: Duration,
+    ) -> Self {
+        Self::spawn_inner(cmd, cwd, env, true, grace)
+    }
+
+    fn spawn_inner(
+        cmd: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        native_cancel: bool,
+        cancel_grace: Duration,
+    ) -> Self {
         let (tx, events) = channel();
-        let pid = Arc::new(Mutex::new(None));
+        let state = Arc::new(Mutex::new(JobState::default()));
+        let stdin = Arc::new(Mutex::new(None));
         let stopping = Arc::new(AtomicBool::new(false));
         let job = Self {
-            pid: pid.clone(),
+            state: state.clone(),
+            stdin: stdin.clone(),
             stopping: stopping.clone(),
+            native_cancel,
+            cancel_grace,
             events,
         };
         let (cmd, cwd, env) = (cmd.to_vec(), cwd.to_path_buf(), env.clone());
         std::thread::spawn(move || {
-            let code = match run(&cmd, &cwd, &env, &pid, &stopping, &tx) {
+            let code = match run(
+                &cmd,
+                &cwd,
+                &env,
+                &state,
+                &stdin,
+                &stopping,
+                native_cancel,
+                &tx,
+            ) {
                 Ok(code) => code,
                 Err(e) => {
                     let _ = tx.send(JobEvent::Line(format!("[ERROR] {e}")));
                     -1
                 }
             };
+            let _ = stdin.lock().expect("stdin").take();
+            {
+                let mut st = state.lock().expect("job state");
+                st.exited = true;
+                st.pid = None;
+            }
             let _ = tx.send(JobEvent::Done(code));
         });
         job
@@ -731,18 +1228,65 @@ impl Job {
     /// Ends the tool and everything it started; once it ended, its Done comes.
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        if let Some(pid) = *self.pid.lock().expect("pid") {
+        if self.native_cancel {
+            if let Some(mut sin) = self.stdin.lock().expect("stdin").take() {
+                let _ = sin.write_all(b"{\"cmd\":\"cancel\"}\n");
+                let _ = sin.flush();
+                drop(sin);
+            }
+            let should_spawn = {
+                let mut st = self.state.lock().expect("job state");
+                if st.exited || st.pid.is_none() || st.watchdog_started {
+                    false
+                } else {
+                    st.watchdog_started = true;
+                    true
+                }
+            };
+            if should_spawn {
+                let state = self.state.clone();
+                let grace = self.cancel_grace;
+                std::thread::spawn(move || {
+                    let deadline = Instant::now() + grace;
+                    while Instant::now() < deadline {
+                        if state.lock().expect("job state").exited {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    let st = state.lock().expect("job state");
+                    if !st.exited
+                        && let Some(pid) = st.pid
+                    {
+                        end_tree(pid);
+                    }
+                });
+            }
+            return;
+        }
+        let st = self.state.lock().expect("job state");
+        if !st.exited
+            && let Some(pid) = st.pid
+        {
             end_tree(pid);
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn watchdog_started(&self) -> bool {
+        self.state.lock().expect("job state").watchdog_started
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     cmd: &[String],
     cwd: &Path,
     env: &BTreeMap<String, String>,
-    pid: &Mutex<Option<u32>>,
+    state: &Mutex<JobState>,
+    stdin: &Mutex<Option<std::process::ChildStdin>>,
     stopping: &AtomicBool,
+    native_cancel: bool,
     tx: &Sender<JobEvent>,
 ) -> io::Result<i32> {
     let (mut reader, writer) = io::pipe()?;
@@ -752,10 +1296,13 @@ fn run(
             .current_dir(cwd)
             .env_clear()
             .envs(env)
-            .stdin(Stdio::null())
+            .stdin(if native_cancel {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(writer.try_clone()?)
             .stderr(writer);
-        no_window(&mut c);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -768,9 +1315,27 @@ fn run(
         }
         c.spawn()?
     }; // the command's copies of the pipe go here, so the end of the output comes when the tool's last process ends
-    *pid.lock().expect("pid") = Some(child.id());
+    let child_pid = child.id();
+    // Publish stdin BEFORE pid so Job::stop() always sees stdin when it sees pid.
+    if native_cancel {
+        let child_stdin = child.stdin.take();
+        *stdin.lock().expect("stdin") = child_stdin;
+    }
+    {
+        let mut st = state.lock().expect("job state");
+        st.pid = Some(child_pid);
+    }
     if stopping.load(Ordering::SeqCst) {
-        end_tree(child.id());
+        if native_cancel && let Some(mut sin) = stdin.lock().expect("stdin").take() {
+            let _ = sin.write_all(b"{\"cmd\":\"cancel\"}\n");
+            let _ = sin.flush();
+        }
+        let st = state.lock().expect("job state");
+        if !st.exited
+            && let Some(pid) = st.pid
+        {
+            end_tree(pid);
+        }
     }
     let mut buf = [0u8; 8192];
     let mut line: Vec<u8> = Vec::new();
@@ -798,15 +1363,19 @@ fn run(
     }
     send(&mut line);
     let status = child.wait()?;
-    *pid.lock().expect("pid") = None;
+    {
+        let mut st = state.lock().expect("job state");
+        st.exited = true;
+        st.pid = None;
+    }
     Ok(status.code().unwrap_or(-1))
 }
 
 /// Ends a process and everything it started. On Windows at once: a Ctrl+Break never reaches a tool started without a console.
 pub fn end_tree(pid: u32) {
     #[cfg(windows)]
-    let _ =
-        no_window(Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()])).output();
+    let _ = crate::no_window(Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]))
+        .output();
     #[cfg(unix)]
     {
         let ok = Command::new("kill")

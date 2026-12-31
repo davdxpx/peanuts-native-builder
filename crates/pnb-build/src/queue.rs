@@ -554,7 +554,7 @@ impl Queue {
             })
             .sum();
         let done = run.iter().filter(|e| e.finished()).count() as f64 + share + running;
-        (total > 0).then(|| done / total as f64)
+        (total > 0).then_some(done / total as f64)
     }
 
     // -- logs --
