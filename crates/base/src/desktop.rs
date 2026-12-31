@@ -189,21 +189,22 @@ fn exec_arg(path: &str) -> String {
 }
 
 fn matches_exec(raw: &str, path: &str) -> bool {
-    if first_exec_arg(raw).is_some_and(|exe| exe == path) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        let trimmed = raw.trim_start();
-        let token = if let Some(rest) = trimmed.strip_prefix('"') {
-            rest.split('"').next()
-        } else {
-            trimmed.split_whitespace().next()
-        };
-        if token.is_some_and(|exe| exe == path) {
-            return true;
-        }
-    }
+    first_exec_arg(raw).is_some_and(|exe| exe == path) || raw_windows_exec_arg(raw, path)
+}
+
+#[cfg(windows)]
+fn raw_windows_exec_arg(raw: &str, path: &str) -> bool {
+    let trimmed = raw.trim_start();
+    let token = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next()
+    } else {
+        trimmed.split_whitespace().next()
+    };
+    token.is_some_and(|exe| exe == path)
+}
+
+#[cfg(not(windows))]
+fn raw_windows_exec_arg(_raw: &str, _path: &str) -> bool {
     false
 }
 
