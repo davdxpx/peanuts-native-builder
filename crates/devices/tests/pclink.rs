@@ -332,7 +332,7 @@ fn written_whole_then_renamed_in_place() {
     assert_eq!(
         steps[1..],
         [format!(
-            "shell:cp {} {fin}.tmp && chmod 644 {fin}.tmp && mv -f {fin}.tmp {fin}",
+            "shell:cp {0} {fin}.tmp && chmod 644 {fin}.tmp && mv -f {fin}.tmp {fin} && rm -f {0}",
             pclink::STAGE
         )]
     );

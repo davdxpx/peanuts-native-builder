@@ -47,10 +47,25 @@ pub const UNSIGNED: &str =
 pub const NOT_OURS: &str = "The newest release is not signed with the builder's key, so it was not taken. Nothing was changed.";
 pub const DATA_INSIDE: &str = "This copy keeps its data inside its own folder, so the update cannot replace that folder. Nothing was changed. Unpack the new version into a new folder instead.";
 
-/// Whether `inner` is `outer` or inside it, as Windows compares paths: without case.
+/// Whether `inner` is `outer` or inside it, as Windows compares paths: without case, resolving symlinks/junctions when present.
 pub fn within(inner: &Path, outer: &Path) -> bool {
-    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-    low(inner).starts_with(low(outer))
+    let norm = |p: &Path| -> PathBuf {
+        let mut cur = p.to_path_buf();
+        let mut tail = Vec::new();
+        while !cur.exists() {
+            let Some(name) = cur.file_name() else { break };
+            tail.push(name.to_os_string());
+            if !cur.pop() {
+                break;
+            }
+        }
+        let mut resolved = fs::canonicalize(&cur).unwrap_or_else(|_| p.to_path_buf());
+        for part in tail.into_iter().rev() {
+            resolved.push(part);
+        }
+        PathBuf::from(resolved.to_string_lossy().to_lowercase())
+    };
+    norm(inner).starts_with(norm(outer))
 }
 
 /// What went wrong, in words for the window; or the user cancelled.
@@ -576,6 +591,10 @@ const PYTHON_PARTS: [(&str, &str); 3] = [
 /// the data folder `data`, which can sit inside `root`. The paths it removed.
 pub fn tidy(root: &Path, data: &Path, current: &str) -> Vec<PathBuf> {
     let mut gone = Vec::new();
+    let fail_mark = root.join("update-swap-failed.txt");
+    if fail_mark.is_file() && fs::remove_file(&fail_mark).is_ok() {
+        gone.push(fail_mark);
+    }
     let mut remove = |p: PathBuf| {
         if !within(data, &p) && fs::remove_dir_all(&p).is_ok() {
             gone.push(p);

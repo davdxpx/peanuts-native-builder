@@ -427,16 +427,54 @@ impl PnkFeed {
     /// Reads and re-verifies the cached `feed.json` snapshot without network I/O.
     /// Returns `None` if no cache exists or if the cached feed no longer verifies against active trust keys.
     pub fn cached_snapshot(&self) -> Option<FeedSnapshot> {
-        let feed_bytes = fs::read(self.feed_dir.join("feed.json")).ok()?;
-        let sig_bytes = fs::read(self.feed_dir.join("feed.json.sig")).ok()?;
+        let feed_path = self.feed_dir.join("feed.json");
+        let sig_path = self.feed_dir.join("feed.json.sig");
+        let feed_stamp = file_stamp(&feed_path)?;
+        let sig_stamp = file_stamp(&sig_path)?;
+        let trust_dir = &self.trust_dir;
+        let trust_stamps = [
+            file_stamp(&trust_dir.join("state.json")),
+            file_stamp(&trust_dir.join("delegations.toml")),
+            file_stamp(&trust_dir.join("revocations.toml")),
+        ];
+        let state_stamp = file_stamp(&self.feed_dir.join("state.json"));
+        let installed = self.list_installed();
+        let installed_stamp: Vec<(String, String, String)> = installed
+            .iter()
+            .map(|k| {
+                (
+                    k.title_id.clone(),
+                    k.version.clone(),
+                    k.archive_sha256.clone(),
+                )
+            })
+            .collect();
+        let day = today_utc();
+        let cache_key = (self.feed_dir.clone(), self.app_version.clone());
+        let stamp_key = (
+            feed_stamp,
+            sig_stamp,
+            trust_stamps,
+            state_stamp,
+            day,
+            installed_stamp,
+        );
+        if let Ok(cache) = FEED_CACHE.lock()
+            && let Some((prev_stamp, snap)) = cache.get(&cache_key)
+            && *prev_stamp == stamp_key
+        {
+            return Some(snap.clone());
+        }
+
+        let feed_bytes = fs::read(&feed_path).ok()?;
+        let sig_bytes = fs::read(&sig_path).ok()?;
         if feed_bytes.is_empty() || feed_bytes.len() as u64 > MAX_FEED_BYTES {
             return None;
         }
         let sig_hex = normalize_signature_hex(&sig_bytes).ok()?;
         let feed_json = std::str::from_utf8(&feed_bytes).ok()?;
         let (store, _) = self.trust().load_active().ok()?;
-        let active_keys = store.feed_pubkeys_hex(&today_utc());
-        let installed = self.list_installed();
+        let active_keys = store.feed_pubkeys_hex(&stamp_key.4);
         let installed_json = encode_installed_json(&installed);
 
         let verified = verify_with_keys(
@@ -448,10 +486,9 @@ impl PnkFeed {
         )
         .ok()?;
         let state = self.read_state();
-        let serial = extract_feed_serial(feed_json);
-        let raw_impacts = parse_raw_impacts(feed_json);
+        let (serial, raw_impacts) = parse_feed_meta(feed_json);
         let entries = build_entries(&verified.entries, &installed, &raw_impacts);
-        Some(FeedSnapshot {
+        let snap = FeedSnapshot {
             signature_verified: true,
             channel: verified.channel,
             generated_at: verified.generated_at,
@@ -460,7 +497,11 @@ impl PnkFeed {
             entries,
             error: None,
             trust_note: state.last_error,
-        })
+        };
+        if let Ok(mut cache) = FEED_CACHE.lock() {
+            cache.insert(cache_key, (stamp_key, snap.clone()));
+        }
+        Some(snap)
     }
 
     /// Lists all valid installed `.pnk` kits under `self.pnk_dir`, sorted by `title_id`.
@@ -505,26 +546,36 @@ impl PnkFeed {
     /// the compiled profile among them. Unpacked here by the same library call as there.
     pub fn identity(&self, title_id: &str) -> Result<String, Error> {
         let id = canonical_kit_id(title_id)?;
+        let kit_path = self.kit_path(&id);
+        let stamp = file_stamp(&kit_path);
+        if let Some(st) = stamp
+            && let Ok(cache) = IDENTITY_CACHE.lock()
+            && let Some((prev, value)) = cache.get(&kit_path)
+            && *prev == st
+        {
+            return Ok(value.clone());
+        }
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("pnb-kit-{id}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let named = pnk::install_kit_file(
-            &self.kit_path(&id),
-            &dir,
-            &pnk_format::TrustPolicy::default(),
-            true,
-        )
-        .map_err(|e| refused(format!("kit for {id} cannot be unpacked: {e}")))
-        .and_then(|kit| {
-            Ok(format!(
-                "{} {} {}",
-                kit.id,
-                kit.version,
-                folder_digest(&dir)?
-            ))
-        });
+        let named =
+            pnk::install_kit_file(&kit_path, &dir, &pnk_format::TrustPolicy::default(), true)
+                .map_err(|e| refused(format!("kit for {id} cannot be unpacked: {e}")))
+                .and_then(|kit| {
+                    Ok(format!(
+                        "{} {} {}",
+                        kit.id,
+                        kit.version,
+                        folder_digest(&dir)?
+                    ))
+                });
         let _ = fs::remove_dir_all(&dir);
+        if let (Ok(value), Some(st)) = (&named, stamp)
+            && let Ok(mut cache) = IDENTITY_CACHE.lock()
+        {
+            cache.insert(kit_path, (st, value.clone()));
+        }
         named
     }
 
@@ -627,6 +678,11 @@ impl PnkFeed {
     }
 
     /// Whether the user picked the kit on this PC over the newest one.
+    /// Reads `holds.json` once so callers checking many games do not re-read it in a loop.
+    pub fn all_holds(&self) -> BTreeMap<String, String> {
+        self.holds()
+    }
+
     pub fn held(&self, title_id: &str) -> bool {
         let Ok(id) = canonical_kit_id(title_id) else {
             return false;
@@ -735,9 +791,18 @@ impl PnkFeed {
         wanted: &Wanted,
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<InstalledPnk, Error> {
-        // a build and the Games page can want the same kit at once: the second finds it here
-        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // a build and the Games page can want the same kit at once: lock per title ID so unrelated kits fetch concurrently
+        type LockMap = std::sync::Mutex<
+            std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>,
+        >;
+        static LOCKS: std::sync::LazyLock<LockMap> = std::sync::LazyLock::new(Default::default);
+        let gate = {
+            let mut map = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(id.to_ascii_uppercase())
+                .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(())))
+                .clone()
+        };
+        let _one = gate.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(k) = self
             .installed(id)
             .filter(|k| k.archive_sha256 == wanted.sha256)
@@ -1468,28 +1533,69 @@ fn encode_installed_json(installed: &[InstalledPnk]) -> String {
     serde_json::to_string(&states).unwrap_or_else(|_| "[]".to_string())
 }
 
-fn parse_raw_impacts(feed_json: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
+type FileStamp = (u64, u128);
+type FeedCacheKey = (PathBuf, Option<String>);
+type FeedStampKey = (
+    FileStamp,
+    FileStamp,
+    [Option<FileStamp>; 3],
+    Option<FileStamp>,
+    String,
+    Vec<(String, String, String)>,
+);
+
+static FEED_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<FeedCacheKey, (FeedStampKey, FeedSnapshot)>>,
+> = std::sync::LazyLock::new(Default::default);
+static IDENTITY_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<PathBuf, (FileStamp, String)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((meta.len(), mtime))
+}
+
+fn parse_feed_meta(feed_json: &str) -> (u64, HashMap<String, String>) {
     let Ok(v) = serde_json::from_str::<Value>(feed_json) else {
-        return out;
+        return (0, HashMap::new());
     };
-    let Some(arr) = v.get("kits").and_then(Value::as_array) else {
-        return out;
-    };
-    for item in arr {
-        let Some(tid) = item.get("title_id").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Some(imp) = item.get("impact").and_then(Value::as_str) {
-            let key = if tid.eq_ignore_ascii_case(FIXES_KIT_ID) {
-                FIXES_KIT_ID.to_string()
-            } else {
-                tid.to_ascii_uppercase()
-            };
-            out.insert(key, imp.to_string());
+    let mut serial = 0u64;
+    for key in ["serial", "feed_serial"] {
+        if let Some(s) = v.get(key).and_then(Value::as_u64) {
+            serial = s;
+            break;
         }
     }
-    out
+    if serial == 0 {
+        serial = v.get("version").and_then(Value::as_u64).unwrap_or(0);
+    }
+    let mut impacts = HashMap::new();
+    if let Some(arr) = v.get("kits").and_then(Value::as_array) {
+        for item in arr {
+            let Some(tid) = item.get("title_id").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(imp) = item.get("impact").and_then(Value::as_str) {
+                let key = if tid.eq_ignore_ascii_case(FIXES_KIT_ID) {
+                    FIXES_KIT_ID.to_string()
+                } else {
+                    tid.to_ascii_uppercase()
+                };
+                impacts.insert(key, imp.to_string());
+            }
+        }
+    }
+    (serial, impacts)
+}
+
+fn parse_raw_impacts(feed_json: &str) -> HashMap<String, String> {
+    parse_feed_meta(feed_json).1
 }
 
 fn build_entries(
@@ -1662,7 +1768,17 @@ fn parse_rfc3339_epoch(raw: &str) -> Option<i64> {
     let hour: i64 = s[11..13].parse().ok()?;
     let min: i64 = s[14..16].parse().ok()?;
     let sec: i64 = s[17..19].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+    if !(1..=12).contains(&month) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        _ => 28,
+    };
+    if !(1..=max_day).contains(&day) {
         return None;
     }
     let mut i = 19usize;
@@ -1765,6 +1881,14 @@ fn open_checked_get(
     url: &str,
     allow_http: bool,
 ) -> Result<ureq::http::Response<ureq::Body>, Error> {
+    open_checked_get_range(url, allow_http, None)
+}
+
+fn open_checked_get_range(
+    url: &str,
+    allow_http: bool,
+    range_from: Option<u64>,
+) -> Result<ureq::http::Response<ureq::Body>, Error> {
     let agent = pnk_agent();
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
@@ -1775,9 +1899,11 @@ fn open_checked_get(
         } else {
             current.clone()
         };
-        let resp = agent
-            .get(&connect_url)
-            .header("Cache-Control", "no-cache")
+        let mut req = agent.get(&connect_url).header("Cache-Control", "no-cache");
+        if let Some(offset) = range_from {
+            req = req.header("Range", &format!("bytes={offset}-"));
+        }
+        let resp = req
             .call()
             .map_err(|e| Error::Network(format!("{current}: {e}")))?;
         let status = resp.status().as_u16();
@@ -1831,16 +1957,34 @@ fn download_bytes_checked(
     allow_http: bool,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<Vec<u8>, Error> {
-    let resp = open_checked_get(url, allow_http)?;
-    let status = resp.status().as_u16();
-    if status != 200 {
-        return Err(Error::Network(format!("{url}: HTTP {status}")));
-    }
     let limit = if expected_size > 0 {
         expected_size.min(MAX_KIT)
     } else {
         MAX_KIT
     };
+    let mut have = if expected_size > 0 {
+        fs::metadata(part).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    if expected_size > 0 && have > expected_size {
+        have = 0;
+        let _ = fs::remove_file(part);
+    }
+    let resp = if have > 0 && have < expected_size {
+        let got = open_checked_get_range(url, allow_http, Some(have))?;
+        if got.status().as_u16() != 206 {
+            have = 0;
+        }
+        got
+    } else {
+        have = 0;
+        open_checked_get(url, allow_http)?
+    };
+    let status = resp.status().as_u16();
+    if status != 200 && status != 206 {
+        return Err(Error::Network(format!("{url}: HTTP {status}")));
+    }
     let content_len = resp
         .headers()
         .get("content-length")
@@ -1851,12 +1995,16 @@ fn download_bytes_checked(
     } else {
         content_len
     };
-    let mut out = File::create(part)?;
+    let resumed = status == 206 && have > 0;
+    let mut out = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(resumed)
+        .truncate(!resumed)
+        .open(part)?;
     let mut body = resp.into_body().into_with_config().limit(u64::MAX).reader();
     let mut buf = vec![0u8; 1 << 16];
-    let mut have = 0u64;
-    let mut data = Vec::new();
-    let mut hasher = Sha256::new();
+    let mut written = if resumed { have } else { 0 };
     loop {
         let n = body
             .read(&mut buf)
@@ -1864,30 +2012,26 @@ fn download_bytes_checked(
         if n == 0 {
             break;
         }
-        have += n as u64;
-        if have > limit {
+        written += n as u64;
+        if written > limit {
             return Err(refused(format!(
                 "{url} is larger than expected ({limit} bytes)"
             )));
         }
         out.write_all(&buf[..n])?;
-        hasher.update(&buf[..n]);
-        data.extend_from_slice(&buf[..n]);
-        if !progress(have, if total > 0 { total.max(have) } else { 0 }) {
+        if !progress(written, if total > 0 { total.max(written) } else { 0 }) {
             return Err(Error::Network("stopped".into()));
         }
     }
+    out.sync_all()?;
     drop(out);
-    if expected_size > 0 && have != expected_size {
+    if expected_size > 0 && written != expected_size {
         return Err(refused(format!(
-            "{url} size mismatch (got {have} bytes, wanted {expected_size})"
+            "{url} size mismatch (got {written} bytes, wanted {expected_size})"
         )));
     }
-    let got: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let data = fs::read(part)?;
+    let got = sha256_bytes_hex(&data);
     if !got.eq_ignore_ascii_case(expected_sha256) {
         return Err(refused(format!(
             "{url} SHA-256 mismatch (got {got}, wanted {expected_sha256})"
@@ -1911,13 +2055,25 @@ fn folder_digest(dir: &Path) -> io::Result<String> {
     }
     let mut files = BTreeMap::new();
     walk(dir, dir, &mut files)?;
-    let mut all = Vec::new();
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
     for (rel, p) in files {
-        all.extend_from_slice(rel.as_bytes());
-        all.push(0);
-        File::open(p)?.read_to_end(&mut all)?;
+        hasher.update(rel.as_bytes());
+        hasher.update([0]);
+        let mut f = File::open(p)?;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
     }
-    Ok(sha256_bytes_hex(&all))
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn sha256_bytes_hex(bytes: &[u8]) -> String {
@@ -1934,4 +2090,17 @@ pub fn filter_manifest_for_test(
     app_version: Option<&str>,
 ) -> Result<pnk::feed::FeedEvaluationReport, String> {
     filter_and_diff_feed_for_app(manifest, installed, EPOCH_FLOOR, EPOCH_CURRENT, app_version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rfc3339_epoch_validates_calendar_days_and_leap_years() {
+        assert!(parse_rfc3339_epoch("2026-02-31T00:00:00Z").is_none());
+        assert!(parse_rfc3339_epoch("2025-02-29T00:00:00Z").is_none());
+        assert!(parse_rfc3339_epoch("2026-04-31T00:00:00Z").is_none());
+        assert!(parse_rfc3339_epoch("2024-02-29T12:00:00Z").is_some());
+    }
 }

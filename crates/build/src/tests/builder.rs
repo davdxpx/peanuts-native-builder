@@ -1247,3 +1247,27 @@ fn open_entry_clears_previous_progress_steps() {
     assert!(w.b.progress.rows.is_empty());
     assert!(w.b.progress.label.is_empty());
 }
+
+#[test]
+fn game_output_dir_sanitizes_per_game_subfolders() {
+    use crate::builder::{game_output_dir, safe_game_folder};
+    let mut g = crate::game::Game {
+        app: ONE.into(),
+        name: "My: Game*?".into(),
+        ..crate::game::Game::default()
+    };
+    assert_eq!(game_output_dir("/out", false, &g), "/out");
+    assert_eq!(game_output_dir("", true, &g), "");
+    assert_eq!(
+        game_output_dir("/out", true, &g),
+        Path::new("/out")
+            .join("My_ Game__")
+            .to_string_lossy()
+            .into_owned()
+    );
+    assert_eq!(safe_game_folder("CON", ONE), "CON_");
+    assert_eq!(safe_game_folder("nul.txt", ONE), "nul.txt_");
+    assert_eq!(safe_game_folder("Game... ", ONE), "Game");
+    g.name.clear();
+    assert_eq!(safe_game_folder(&g.name, &g.app), ONE);
+}

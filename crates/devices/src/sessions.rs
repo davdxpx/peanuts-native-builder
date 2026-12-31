@@ -43,9 +43,14 @@ pub fn fetch(
 ) -> Result<usize> {
     let here = dir(data, serial);
     let folder = format!("{}/reports", control::app_dir(package));
-    let mut on_device: Vec<_> = adb
-        .listdir(transport, &folder)
-        .unwrap_or_default() // no session yet, or an app before 0.2.3
+    let listed = match adb.listdir(transport, &folder) {
+        Ok(list) => list,
+        Err(adb::Error::Adb(msg)) if msg.contains("No such file") || msg.contains("not found") => {
+            return Ok(0); // no session yet, or an app before 0.2.3
+        }
+        Err(e) => return Err(Error::Adb(e)),
+    };
+    let mut on_device: Vec<_> = listed
         .into_iter()
         .filter(|e| !began(&e.name).is_empty() && e.stat.size <= MOST)
         .collect();
@@ -59,7 +64,7 @@ pub fn fetch(
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
-            m.len() == e.stat.size && mtime == e.stat.mtime
+            m.len() == e.stat.size && mtime.abs_diff(e.stat.mtime) <= 2
         });
         if same {
             continue;

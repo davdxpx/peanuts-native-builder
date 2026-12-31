@@ -203,7 +203,24 @@ pub fn scan(places: &Places) -> Scan {
     };
     let mut imports: Vec<PathBuf> = Vec::new(); // folders a .nup is imported into
     if !places.output.is_empty() && is_dir(Path::new(&places.output)) {
-        imports.push(places.output.clone().into());
+        let out = Path::new(&places.output);
+        imports.push(out.to_path_buf());
+        if !is_link(out)
+            && let Ok(rd) = std::fs::read_dir(out)
+        {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let child = e.path();
+                if !never(&name)
+                    && !name.starts_with('.')
+                    && !is_link(&child)
+                    && !is_work_folder(&child)
+                    && is_dir(&child)
+                {
+                    imports.push(child);
+                }
+            }
+        }
     }
     let (mut nups, mut works): (Vec<PathBuf>, Vec<PathBuf>) = (vec![], vec![]);
     let field = |r: &serde_json::Map<String, Value>, k: &str| match r.get(k) {

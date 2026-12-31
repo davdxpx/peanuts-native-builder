@@ -594,12 +594,14 @@ pub fn write(
     // cp, not a push into ctl/: in a folder adb's shell made, a push fails its fchown. Readable for all before the rename: a file
     // left 0660 by the device's FUSE is one the app cannot read.
     let (stage, tmp_q, fin_q) = (words::quote(STAGE), words::quote(&tmp), words::quote(&fin));
-    let line = format!("cp {stage} {tmp_q} && chmod 644 {tmp_q} && mv -f {tmp_q} {fin_q}");
+    let line = format!(
+        "cp {stage} {tmp_q} && chmod 644 {tmp_q} && mv -f {tmp_q} {fin_q} && rm -f {stage}"
+    );
     let r = adb.shell(transport, &line, crate::SHELL)?;
     if r.ok() {
         return Ok(true);
     }
-    let _ = adb.shell(transport, &format!("rm -f {tmp_q}"), crate::SHELL);
+    let _ = adb.shell(transport, &format!("rm -f {tmp_q} {stage}"), crate::SHELL);
     let folder = adb.shell(
         transport,
         &format!("test -d {}", words::quote(&ctl_dir(package))),
