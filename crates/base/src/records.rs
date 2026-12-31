@@ -51,9 +51,11 @@ pub fn device_dir(serial: &str) -> PathBuf {
     data_dir().join("devices").join(serial_dir(serial))
 }
 
-/// A serial as a folder name: every character but letters, digits, `_`, `.` and `-` becomes `_` (Python's `[^\w.-]`).
+/// A serial as a folder name: every character but letters, digits, `_`, `.` and `-` becomes `_` (Python's `[^\w.-]`),
+/// avoiding empty names, `.`/`..`, trailing dots/spaces, and Windows reserved device names (`CON`, `NUL`, `COM1`..`9`, `LPT1`..`9`).
 pub fn serial_dir(serial: &str) -> String {
-    serial
+    let mut out: String = serial
+        .trim_end_matches(['.', ' '])
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || matches!(c, '_' | '.' | '-') {
@@ -62,7 +64,22 @@ pub fn serial_dir(serial: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    while out.ends_with(['.', ' ']) {
+        out.pop();
+    }
+    if out.is_empty() || out == "." || out == ".." {
+        return "_device".into();
+    }
+    let stem = out.split('.').next().unwrap_or(&out).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if reserved {
+        out.push('_');
+    }
+    out
 }
 
 /// (the file's content, whether the file was there). A file that cannot be read, or fails `ok`, is set aside as `<name>.broken`
@@ -110,7 +127,11 @@ macro_rules! settings {
 
             fn to_map(&self) -> Map<String, Value> {
                 let mut map = self.file.clone();
-                $(map.insert($key.to_string(), Value::String(self.$field.clone()));)*
+                $(
+                    if $key != "gameFolder" || map.contains_key($key) || self.$field != $default {
+                        map.insert($key.to_string(), Value::String(self.$field.clone()));
+                    }
+                )*
                 map
             }
         }
@@ -122,6 +143,7 @@ settings! {
     motion "motion" "System",
     keys "keys" "",
     output "output" "",
+    game_folder "gameFolder" "off",
     jobs "jobs" "",
     window "window" "",
     on_connect "onConnect" "Show what it needs",
@@ -408,5 +430,24 @@ impl SaveRecord {
             .iter()
             .filter_map(|(p, f)| Some((p.clone(), SavedFile::deserialize(f).ok()?)))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serial_dir_blocks_traversal_and_reserved_names() {
+        assert_eq!(serial_dir("THOR123"), "THOR123");
+        assert_eq!(serial_dir("192.168.1.5:5555"), "192.168.1.5_5555");
+        assert_eq!(serial_dir("emulator-5554"), "emulator-5554");
+        assert_eq!(serial_dir(""), "_device");
+        assert_eq!(serial_dir("."), "_device");
+        assert_eq!(serial_dir(".."), "_device");
+        assert_eq!(serial_dir("CON"), "CON_");
+        assert_eq!(serial_dir("nul.txt"), "nul.txt_");
+        assert_eq!(serial_dir("com1"), "com1_");
+        assert_eq!(serial_dir("abc... "), "abc");
     }
 }

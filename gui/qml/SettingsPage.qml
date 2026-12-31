@@ -131,6 +131,15 @@ AppPage {
                 onChosen: page.outputWanted()
                 trailing: Push { visible: backend.prefs.output !== ""; text: "Reset"; kind: "quiet"; implicitHeight: 38; onClicked: backend.setPref("output", "") }
             }
+            Toggle {
+                visible: backend.prefs.output !== ""
+                pic: "folder"
+                title: "Create a subfolder for each game"
+                on: backend.prefs.gameFolder === "on"
+                onText: "Saves each game's .nup, cover image, and work folder in its own folder under Save to."
+                offText: "Saves all builds directly into the Save to folder."
+                onFlipped: to => backend.setPref("gameFolder", to ? "on" : "off")
+            }
         }
 
         KitSettings { width: parent.width }

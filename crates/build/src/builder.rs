@@ -174,6 +174,8 @@ pub struct Builder {
     pub covers: PathBuf,
     pub keys: String,
     pub output: String,
+    /// When true and `output` is set, each game builds into `<output>/<game name>/`.
+    pub game_folder: bool,
     pub jobs: String,
     pub builder_version: String,
     pub peanuts: String,
@@ -233,6 +235,7 @@ impl Builder {
             covers: setup.covers,
             keys: setup.keys,
             output: setup.output,
+            game_folder: false,
             jobs: setup.jobs,
             builder_version: setup.builder_version,
             peanuts: setup.peanuts,
@@ -465,6 +468,10 @@ impl Builder {
     pub fn set_output(&mut self, output: &str) {
         self.output = output.into();
         self.refresh_space();
+    }
+
+    pub fn set_game_folder(&mut self, on: bool) {
+        self.game_folder = on;
     }
 
     /// New options from the page; a picked update is checked against the profile.
@@ -761,10 +768,11 @@ impl Builder {
         let kept_started = continuing.then_some(self.started).flatten();
         self.kits_ready = false;
         let o = self.options.clone();
+        let out_dir = game_output_dir(&self.output, self.game_folder, &self.game);
         let args = BuildArgs {
             inputs: self.inputs.clone(),
             keys: self.keys.clone(),
-            output: self.output.clone(),
+            output: out_dir.clone(),
             importer: self
                 .importer
                 .as_ref()
@@ -789,7 +797,7 @@ impl Builder {
                 return false;
             }
         };
-        if !self.output.is_empty() && std::fs::create_dir_all(&self.output).is_err() {
+        if !out_dir.is_empty() && std::fs::create_dir_all(&out_dir).is_err() {
             self.toast("The folder to save to cannot be made. Choose another one in Files");
             return false;
         }
@@ -1689,4 +1697,54 @@ fn no_files(inputs: &[String]) -> Found {
         problem: Some(("The game files could not be read".into(), String::new())),
         ..Found::default()
     }
+}
+
+/// Sanitizes a game name into a safe single folder name on both Windows and Linux.
+pub fn safe_game_folder(name: &str, fallback_app: &str) -> String {
+    let raw = if name.trim().is_empty() {
+        fallback_app
+    } else {
+        name.trim()
+    };
+    let mut out: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = out.trim_end_matches(['.', ' ']);
+    out = trimmed.to_string();
+    if out.is_empty() || out == "." || out == ".." {
+        let fb = fallback_app.trim();
+        out = if fb.is_empty() {
+            "game".into()
+        } else {
+            fb.into()
+        };
+    }
+    let stem = out.split('.').next().unwrap_or(&out).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if reserved {
+        out.push('_');
+    }
+    out
+}
+
+/// Effective output folder for a build: `<output>/<game name>` when per-game subfolders are enabled and `output` is set.
+pub fn game_output_dir(output: &str, game_folder: bool, game: &Game) -> String {
+    let trimmed = output.trim();
+    if !game_folder || trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    Path::new(trimmed)
+        .join(safe_game_folder(&game.name, &game.app))
+        .to_string_lossy()
+        .into_owned()
 }

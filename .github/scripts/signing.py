@@ -38,16 +38,25 @@ def openssl() -> str:
 
 
 def owner_only(path: Path) -> bool:
-    """Whether only this account may read the file: on Windows its ACL names this account alone, elsewhere no group or other
+    """Whether only this account may read the file: on Windows its ACL names this account's SID alone, elsewhere no group or other
     bits are set."""
     if os.name != "nt":
         return path.stat().st_mode & 0o077 == 0
-    acl = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                          "(Get-Acl -LiteralPath $env:PNB_ACL_PATH).Access | ForEach-Object { $_.IdentityReference.Value }"],
+    ps = (
+        "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+        "$sids = (Get-Acl -LiteralPath $env:PNB_ACL_PATH).Access | ForEach-Object { "
+        "try { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } "
+        "catch { $_.IdentityReference.Value } }; "
+        "Write-Output $me; Write-Output '---'; $sids"
+    )
+    acl = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                          capture_output=True, text=True, env={**os.environ, "PNB_ACL_PATH": str(path)})
-    me = subprocess.run(["whoami"], capture_output=True, text=True).stdout.strip().lower()
-    who = {line.strip().lower() for line in acl.stdout.splitlines() if line.strip()}
-    return acl.returncode == 0 and bool(me) and who == {me}
+    if acl.returncode != 0 or "---" not in acl.stdout:
+        return False
+    me_part, sids_part = acl.stdout.split("---", 1)
+    me = me_part.strip().lower()
+    who = {line.strip().lower() for line in sids_part.splitlines() if line.strip()}
+    return bool(me) and who == {me}
 
 
 def key_file(given: str | None = None) -> Path:

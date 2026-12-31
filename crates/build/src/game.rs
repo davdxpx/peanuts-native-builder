@@ -710,7 +710,27 @@ impl Packer {
 
     /// The upstream commit the game tables come from (`.builder_upstream.json`'s sha); "" when not known.
     pub fn profile_sha(&self) -> String {
-        std::fs::read_to_string(self.repo.join(".builder_upstream.json"))
+        use std::sync::{LazyLock, Mutex};
+        type ShaCache = Mutex<std::collections::HashMap<PathBuf, (u64, u128, String)>>;
+        static CACHE: LazyLock<ShaCache> = LazyLock::new(Default::default);
+        let path = self.repo.join(".builder_upstream.json");
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return String::new();
+        };
+        let len = meta.len();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        if let Ok(cache) = CACHE.lock()
+            && let Some((clen, cmtime, sha)) = cache.get(&path)
+            && *clen == len
+            && *cmtime == mtime
+        {
+            return sha.clone();
+        }
+        let sha = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())
             .and_then(|v| {
@@ -720,7 +740,11 @@ impl Packer {
                         .unwrap_or_else(|| s.to_string())
                 })
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(mut cache) = CACHE.lock() {
+            cache.insert(path, (len, mtime, sha.clone()));
+        }
+        sha
     }
 
     /// What the window says about the chosen files: the game, its versions, and whether it can be built here.

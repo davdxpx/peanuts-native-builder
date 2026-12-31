@@ -292,9 +292,29 @@ pub(crate) fn tree(sync: &mut Sync, top: &str) -> Result<Option<BTreeMap<String,
 
 // -- the PC -------------------------------------------------------------------------------------------------------------------
 
-/// {relative path: file} of a PC folder, without macOS's ._ files.
-fn local_tree(folder: &Path) -> BTreeMap<String, PathBuf> {
-    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, PathBuf>) {
+#[derive(Clone, Debug)]
+struct LocalFile {
+    path: PathBuf,
+    size: u64,
+    mtime: u64,
+}
+
+impl LocalFile {
+    fn of(path: PathBuf) -> Self {
+        let meta = std::fs::metadata(&path).ok();
+        let size = meta.as_ref().map_or(0, |m| m.len());
+        let mtime = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        Self { path, size, mtime }
+    }
+}
+
+/// {relative path: file with cached size/mtime} of a PC folder, without macOS's ._ files.
+fn local_tree(folder: &Path) -> BTreeMap<String, LocalFile> {
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, LocalFile>) {
         let Ok(read) = std::fs::read_dir(dir) else {
             return;
         };
@@ -308,7 +328,7 @@ fn local_tree(folder: &Path) -> BTreeMap<String, PathBuf> {
                     .components()
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .collect();
-                out.insert(rel.join("/"), p);
+                out.insert(rel.join("/"), LocalFile::of(p));
             }
         }
     }
@@ -323,10 +343,6 @@ fn never() -> bool {
 
 fn size_of(p: &Path) -> u64 {
     std::fs::metadata(p).map_or(0, |m| m.len())
-}
-
-fn secs(p: &Path) -> u64 {
-    crate::mtime(p).floor() as u64
 }
 
 /// Where a copy is.
@@ -518,7 +534,7 @@ struct Plan {
     tmp: String,
     /// The device folder or file it starts from: the .tmp a stopped copy left, or what is there.
     base: String,
-    mine: BTreeMap<String, PathBuf>,
+    mine: BTreeMap<String, LocalFile>,
     send: Vec<String>,
     drop: Vec<String>,
     shas: HashMap<String, String>,
@@ -550,7 +566,7 @@ fn plan(
     let mine = if *folder {
         local_tree(local)
     } else {
-        BTreeMap::from([(String::new(), local.clone())])
+        BTreeMap::from([(String::new(), LocalFile::of(local.clone()))])
     };
     let (base, there) = if *folder {
         match tree(sync, &tmp)? {
@@ -559,8 +575,9 @@ fn plan(
         }
     } else {
         let (s_tmp, s_old) = (sync.stat(&tmp)?, sync.stat(remote)?);
+        let local_size = mine[""].size;
         match s_tmp {
-            Some(t) if t.size == size_of(local) => (
+            Some(t) if t.size == local_size => (
                 tmp.clone(),
                 BTreeMap::from([(String::new(), (t.size, t.mtime))]),
             ),
@@ -588,8 +605,8 @@ fn plan(
     };
     let (mut same, mut send, mut ask, mut shas) =
         (Vec::new(), Vec::new(), Vec::new(), HashMap::new());
-    for (rel, p) in &mine {
-        let (size, mtime) = (size_of(p), secs(p));
+    for (rel, lf) in &mine {
+        let (size, mtime) = (lf.size, lf.mtime);
         let d = there.get(rel);
         let r = known.get(&fin(rel)).and_then(Value::as_object);
         match d {
@@ -607,7 +624,7 @@ fn plan(
                         .or_else(|| r.get("time"))
                         .and_then(Value::as_u64)
                         == Some(mtime)
-                        || sha256_file(p, Some(stop))? == theirs
+                        || sha256_file(&lf.path, Some(stop))? == theirs
                     {
                         same.push(rel.clone());
                         shas.insert(rel.clone(), theirs);
@@ -628,7 +645,7 @@ fn plan(
             &ask.iter().map(|rel| at(rel)).collect::<Vec<_>>(),
         )?;
         for rel in ask {
-            let sha = sha256_file(&mine[&rel], Some(stop))?;
+            let sha = sha256_file(&mine[&rel].path, Some(stop))?;
             if theirs.get(&at(&rel)) == Some(&sha) {
                 same.push(rel.clone());
             } else {
@@ -651,8 +668,8 @@ fn plan(
     Ok(Plan {
         remote: remote.clone(),
         folder: *folder,
-        bytes: send.iter().map(|rel| size_of(&mine[rel])).sum(),
-        whole: mine.values().map(|p| size_of(p)).sum(),
+        bytes: send.iter().map(|rel| mine[rel].size).sum(),
+        whole: mine.values().map(|f| f.size).sum(),
         tmp,
         base,
         mine,
@@ -883,7 +900,8 @@ pub fn copy_game(
                 }
             }
             for rel in p.send.clone() {
-                let local = p.mine[&rel].clone();
+                let lf = &p.mine[&rel];
+                let local = lf.path.clone();
                 let shown = if rel.is_empty() {
                     local
                         .file_name()
@@ -896,7 +914,7 @@ pub fn copy_game(
                 let mut step = |n: u64| meter.step(n);
                 sync.push(&local, &p.at(&rel), 0o644, Some(&mut step))?;
                 p.shas.insert(rel.clone(), sha256_file(&local, Some(stop))?);
-                p.times.insert(rel, secs(&local));
+                p.times.insert(rel, lf.mtime);
                 sent_files += 1;
             }
             if let Err(e) = check(adb, serial, &mut sync, p) {
@@ -983,7 +1001,7 @@ fn check(adb: &Adb, serial: &str, sync: &mut Sync, p: &mut Plan) -> Result<()> {
     let mut wrong: BTreeSet<String> = p
         .mine
         .iter()
-        .filter(|(rel, local)| there.get(*rel).map(|t| t.0) != Some(size_of(local)))
+        .filter(|(rel, local)| there.get(*rel).map(|t| t.0) != Some(local.size))
         .map(|(rel, _)| rel.clone())
         .collect();
     if p.folder {
@@ -1050,9 +1068,9 @@ fn remember(records: &mut Copies, title: &str, p: &Plan) {
         files.insert(
             key,
             json!({
-                "size": size_of(local),
+                "size": local.size,
                 "time": p.times.get(rel).copied().unwrap_or(0),
-                "local_time": secs(local),
+                "local_time": local.mtime,
                 "sha256": p.shas.get(rel).cloned().unwrap_or_default(),
             }),
         );

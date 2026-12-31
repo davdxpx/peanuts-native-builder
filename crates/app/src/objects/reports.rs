@@ -37,6 +37,7 @@ pub mod qobject {
         #[qproperty(*mut QObject, live)]
         #[qproperty(QMap_QString_QVariant, live_state)]
         #[qproperty(QString, watching)]
+        #[qproperty(QString, making)]
         type Reports = super::ReportsRust;
 
         #[qinvokable]

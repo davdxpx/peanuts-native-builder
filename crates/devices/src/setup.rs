@@ -296,7 +296,7 @@ pub fn first_start(
 ) -> Result<String> {
     let mut status = control::read_status(adb, transport, package)?.unwrap_or_default();
     if game_folder(&status).is_empty() {
-        adb.shell(
+        let launched = adb.shell(
             transport,
             &format!(
                 "monkey -p {} -c android.intent.category.LAUNCHER 1",
@@ -304,6 +304,14 @@ pub fn first_start(
             ),
             crate::SHELL,
         )?;
+        if !launched.ok()
+            || launched.out.contains("No activities found")
+            || launched.err.contains("No activities found")
+        {
+            return Err(setup(
+                "Could not launch Peanuts Native automatically. Open it on the device to finish setup.",
+            ));
+        }
     }
     while game_folder(&status).is_empty() {
         if stop() {

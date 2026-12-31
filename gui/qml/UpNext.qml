@@ -171,9 +171,11 @@ Column {
                                 enabled: modelData[0] === "Remove" || modelData[0] === "Stop" || list.canMove(row.index, modelData[0] === "Move up" ? -1 : 1, list.modelRev)
                                 opacity: enabled ? 1 : 0.35
                                 onClicked: modelData[0] === "Stop" ? queue.stopTask(row.entry.id) : modelData[0] === "Remove" ? queue.remove(row.entry.id) : modelData[0] === "Move up" ? queue.moveUp(row.entry.id) : queue.moveDown(row.entry.id)
-                                ToolTip.visible: hovered
-                                ToolTip.delay: 500
-                                ToolTip.text: modelData[0] === "Remove" || modelData[0] === "Stop" ? text : text + " (Alt+" + (modelData[0] === "Move up" ? "Up" : "Down") + ")"
+                                Tip {
+                                    visible: parent.hovered
+                                    delay: 500
+                                    text: modelData[0] === "Remove" || modelData[0] === "Stop" ? parent.text : parent.text + " (Alt+" + (modelData[0] === "Move up" ? "Up" : "Down") + ")"
+                                }
                                 contentItem: Item { Pic { anchors.centerIn: parent; name: modelData[1]; size: 18; rotation: modelData[2]; ink: Look.text2 } }
                             }
                         }

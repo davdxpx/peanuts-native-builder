@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 // The kit-download question (docs/plan/rust.md, Asking first): nothing is fetched before the user allows it. Shown while
 // backend.kitsQuestion has words; the answer goes to backend.answerKits. The window adds it over its pages.
@@ -14,6 +15,10 @@ Item {
         width: Math.min(460, parent.width - 48)
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         closePolicy: Popup.NoAutoClose
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }

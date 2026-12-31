@@ -294,36 +294,46 @@ pub struct Space {
 }
 
 pub fn space(data: &Path) -> Space {
-    fn size(p: &Path) -> u64 {
-        std::fs::read_dir(p)
-            .map(|r| {
-                r.flatten()
-                    .map(|e| {
-                        let p = e.path();
-                        if p.is_dir() {
-                            size(&p)
-                        } else {
-                            std::fs::metadata(&p).map_or(0, |m| m.len())
-                        }
-                    })
-                    .sum()
-            })
-            .unwrap_or(0)
-    }
-    let mut out = Space {
-        size: size(&store(data)),
-        ..Space::default()
-    };
-    let mut games = HashSet::new();
-    for game in dirs(&store(data)) {
-        for device in dirs(&game) {
-            let n = jsons(&device).len();
-            out.backups += n;
-            if n > 0 {
-                games.insert(file_name(&game));
+    fn walk(
+        p: &Path,
+        depth: usize,
+        game: Option<&str>,
+        out: &mut Space,
+        games: &mut HashSet<String>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(p) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            let name = e.file_name().to_string_lossy().into_owned();
+            if ft.is_dir() {
+                if depth == 0 {
+                    let g = (name != "objects").then_some(name.as_str());
+                    walk(&path, 1, g, out, games);
+                } else if depth == 1 && game.is_some() {
+                    walk(&path, 2, game, out, games);
+                } else {
+                    walk(&path, depth + 1, None, out, games);
+                }
+            } else {
+                out.size += e.metadata().map_or(0, |m| m.len());
+                if depth == 2
+                    && name.ends_with(".json")
+                    && let Some(g) = game
+                {
+                    out.backups += 1;
+                    games.insert(g.to_string());
+                }
             }
         }
     }
+    let mut out = Space::default();
+    let mut games = HashSet::new();
+    walk(&store(data), 0, None, &mut out, &mut games);
     out.games = games.len();
     out
 }

@@ -41,19 +41,60 @@ pub struct DeviceWork {
 }
 
 pub fn to_task(e: &Entry) -> Option<base::Task> {
-    let mut v = serde_json::to_value(e).ok()?;
+    let mut extra = e.extra.clone();
+    if !e.reason.is_empty() {
+        extra.insert("reason".into(), Value::String(e.reason.clone()));
+    } else {
+        extra.entry("reason").or_insert_with(|| json!(""));
+    }
+    if !e.note.is_empty() {
+        extra.insert("note".into(), Value::String(e.note.clone()));
+    } else {
+        extra.entry("note").or_insert_with(|| json!(""));
+    }
+    if !e.picture.is_empty() {
+        extra.insert("picture".into(), Value::String(e.picture.clone()));
+    } else {
+        extra.entry("picture").or_insert_with(|| json!(""));
+    }
+    extra.insert("name".into(), Value::String(e.name.clone()));
+    extra.insert("version".into(), Value::String(e.version.clone()));
+    extra.insert("state".into(), Value::String(e.state.clone()));
+    if let Some(inputs) = &e.inputs {
+        extra.insert(
+            "inputs".into(),
+            Value::Array(inputs.iter().cloned().map(Value::String).collect()),
+        );
+    }
+    if let Some(options) = &e.options
+        && let Ok(v) = serde_json::to_value(options)
+    {
+        extra.insert("options".into(), v);
+    }
+    if let Some(game) = &e.game
+        && let Ok(v) = serde_json::to_value(game)
+    {
+        extra.insert("game".into(), v);
+    }
     // queue.json keeps no result; a copy that waits for this build asks it for the pack
     if !e.result.pack.is_empty() {
-        let packs: HashMap<&str, &str> = e
-            .result
-            .packs
-            .iter()
-            .filter(|(of, _)| !of.is_empty())
-            .map(|(of, p)| (of.as_str(), p.as_str()))
-            .collect();
-        v["result"] = json!({ "pack": e.result.pack, "packs": packs, "game": e.result.game });
+        let mut packs = Map::new();
+        for (of, p) in &e.result.packs {
+            if !of.is_empty() {
+                packs.insert(of.clone(), Value::String(p.clone()));
+            }
+        }
+        let mut res = Map::new();
+        res.insert("pack".into(), Value::String(e.result.pack.clone()));
+        res.insert("packs".into(), Value::Object(packs));
+        res.insert("game".into(), Value::String(e.result.game.clone()));
+        extra.insert("result".into(), Value::Object(res));
     }
-    serde_json::from_value(v).ok()
+    Some(base::Task {
+        id: e.id.clone(),
+        kind: e.kind.clone(),
+        extra,
+    })
 }
 
 fn set(e: &mut Entry, key: &str, value: Value) {
@@ -652,5 +693,42 @@ mod tests {
             rows[0].extra.get("progress"),
             Some(&json!({ "fraction": 0.5, "words": "31 MB/s · 30 s left" }))
         );
+    }
+
+    #[test]
+    fn to_task_matches_json_round_trip() {
+        let mut build_entry = Entry::build(
+            "Sample",
+            vec!["game.nsp".into()],
+            build::queue::Options::default(),
+            Some(build::game::Game {
+                app: "0100000000010000".into(),
+                name: "Sample".into(),
+                ..Default::default()
+            }),
+            "ready",
+            "",
+        );
+        build_entry.note = "ok".into();
+        build_entry.result.pack = "/out/pack".into();
+        build_entry.result.game = "/out/game.nup".into();
+        build_entry.result.packs = vec![("0100000000010000".into(), "/out/pack".into())];
+        let device_entry = entry("dev-1", "copy", "waiting", json!({ "serial": "THOR" }));
+        for e in [&build_entry, &device_entry] {
+            let mut v = serde_json::to_value(e).unwrap();
+            if !e.result.pack.is_empty() {
+                let packs: HashMap<&str, &str> = e
+                    .result
+                    .packs
+                    .iter()
+                    .filter(|(of, _)| !of.is_empty())
+                    .map(|(of, p)| (of.as_str(), p.as_str()))
+                    .collect();
+                v["result"] =
+                    json!({ "pack": e.result.pack, "packs": packs, "game": e.result.game });
+            }
+            let expected: base::Task = serde_json::from_value(v).unwrap();
+            assert_eq!(to_task(e).unwrap(), expected);
+        }
     }
 }

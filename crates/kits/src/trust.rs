@@ -251,6 +251,11 @@ impl TrustManager {
         let mut status = self.read_status();
         let del = self.read_cached_toml("delegations.toml");
         let rev = self.read_cached_toml("revocations.toml");
+        if status.revocations_serial > 0 && rev.is_none() {
+            return Err(refused(
+                "cached revocation list is missing; connect online to refresh trust before trusting delegated keys",
+            ));
+        }
         match TrustStore::load(
             &self.root_keys,
             del.as_deref(),
@@ -268,6 +273,11 @@ impl TrustManager {
                 Ok((store, status))
             }
             Err(err) => {
+                if status.revocations_serial > 0 {
+                    return Err(refused(format!(
+                        "cached revocation list is missing or invalid ({err}); connect online to refresh trust before trusting delegated keys"
+                    )));
+                }
                 let fallback = TrustStore::load(&self.root_keys, None, None, 0, 0)
                     .map_err(|e| refused(format!("bundled root keys are invalid: {e}")))?;
                 status.root_key_id = fallback
@@ -423,6 +433,22 @@ mod tests {
         write_atomic(&path, br#"{"v":1}"#).unwrap();
         write_atomic(&path, br#"{"v":2}"#).unwrap();
         assert_eq!(fs::read(&path).unwrap(), br#"{"v":2}"#);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_active_fails_closed_when_revocations_missing_or_corrupt() {
+        let dir = std::env::temp_dir().join(format!("pnb-trust-failclosed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mgr = TrustManager::new(dir.clone(), Vec::new());
+        let state = TrustStatus {
+            revocations_serial: 2,
+            ..TrustStatus::default()
+        };
+        mgr.write_status(&state).unwrap();
+        assert!(matches!(mgr.load_active(), Err(Error::Refused(_))));
+        fs::write(dir.join("revocations.toml"), b"not valid toml {{{").unwrap();
+        assert!(matches!(mgr.load_active(), Err(Error::Refused(_))));
         let _ = fs::remove_dir_all(&dir);
     }
 }

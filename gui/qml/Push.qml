@@ -20,9 +20,10 @@ Tap {
     implicitHeight: big ? 54 : 44
     implicitWidth: Math.max(64, row.implicitWidth + (kind === "quiet" ? 24 : big ? 44 : 36))
 
-    ToolTip.visible: tip !== "" && hovered
-    ToolTip.delay: 600
-    ToolTip.text: tip
+    Tip {
+        visible: button.tip !== "" && button.hovered
+        text: button.tip
+    }
 
     contentItem: Item {
         Row {
