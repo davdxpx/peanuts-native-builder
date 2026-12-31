@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 // Set up a device in one go: six steps in one sheet, each with a tick once it is done. The current step shows what it needs; steps 1 to 3
 // run by themselves, the games and the saves wait for Next and Start, and then run as tasks on the list.
@@ -17,11 +18,18 @@ Popup {
     height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 600) - 60)
     padding: 28
     modal: true
+    focus: true
+    property Item returnFocus: null
     closePolicy: Popup.CloseOnEscape
     Overlay.modal: Rectangle { color: "#8C000000" }
     background: Rectangle { radius: 28; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
-    onClosed: if (s.serial) su.close()
+    onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+    onClosed: {
+        if (s.serial) su.close()
+        if (returnFocus && returnFocus.visible && returnFocus.enabled)
+            returnFocus.forceActiveFocus()
+    }
     onOpened: closer.forceActiveFocus()
 
     Connections {

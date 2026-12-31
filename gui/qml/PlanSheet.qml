@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 // Bring it up to date: the plan over the window. The top line sums up what is ticked; each game, the leftovers and the game files
 // to move have a line with a tick. What removes anything names the device, the files and their size here, and is never asked again.
@@ -20,11 +21,18 @@ Popup {
     height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 600) - 60)
     padding: 28
     modal: true
+    focus: true
+    property Item returnFocus: null
     closePolicy: Popup.CloseOnEscape
     Overlay.modal: Rectangle { color: "#8C000000" }
     background: Rectangle { radius: 28; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
-    onClosed: if (p.busy !== undefined) q.closePlan()
+    onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+    onClosed: {
+        if (p.busy !== undefined) q.closePlan()
+        if (returnFocus && returnFocus.visible && returnFocus.enabled)
+            returnFocus.forceActiveFocus()
+    }
     onOpened: cancel.forceActiveFocus()
 
     Connections {

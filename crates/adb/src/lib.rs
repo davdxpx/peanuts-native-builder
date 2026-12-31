@@ -562,7 +562,14 @@ pub(crate) fn exact(s: &mut impl Read, buf: &mut [u8]) -> Result<()> {
     s.read_exact(buf).map_err(broke)
 }
 
+const MAX_FRAME: usize = 64 * 1024 * 1024;
+
 pub(crate) fn exact_vec(s: &mut impl Read, n: usize) -> Result<Vec<u8>> {
+    if n > MAX_FRAME {
+        return Err(Error::Adb(format!(
+            "adb sent an oversized frame ({n} bytes)."
+        )));
+    }
     let mut buf = vec![0u8; n];
     exact(s, &mut buf)?;
     Ok(buf)

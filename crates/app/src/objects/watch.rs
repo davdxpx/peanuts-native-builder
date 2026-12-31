@@ -22,9 +22,15 @@ pub mod qobject {
         type QAbstractListModel;
     }
 
+    extern "Rust" {
+        /// The object was made: the Rust side keeps where it is.
+        fn register_watch(object: Pin<&mut Watch>);
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
+        #[qproperty(QStringList, reading)]
         type Watch = super::WatchRust;
 
         #[qinvokable]
@@ -36,4 +42,4 @@ pub mod qobject {
     }
 }
 
-use crate::window::WatchRust;
+use crate::window::{WatchRust, register_watch};

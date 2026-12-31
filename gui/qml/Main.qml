@@ -196,6 +196,10 @@ Window {
         width: 420
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
@@ -281,6 +285,10 @@ Window {
         width: Math.min(500, window.width - 48)
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         closePolicy: Popup.NoAutoClose
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }

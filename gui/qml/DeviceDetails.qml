@@ -108,13 +108,24 @@ Column {
                 style: "heading"
                 Accessible.role: Accessible.Heading
             }
-            Push {
-                id: again
-                text: "Look again"
-                kind: "soft"
-                pic: "search"
-                enabled: details.c.connected === true && details.c.state === "ready"
-                onClicked: backend.watch.lookAgain(details.c.serial)
+            Row {
+                spacing: 8
+                anchors.verticalCenter: parent.verticalCenter
+                Mark {
+                    visible: backend.watch.reading.indexOf(details.c.serial) >= 0
+                    size: 20
+                    state_: "now"
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Push {
+                    id: again
+                    readonly property bool looking: backend.watch.reading.indexOf(details.c.serial) >= 0
+                    text: looking ? "Looking" : "Look again"
+                    kind: "soft"
+                    pic: "search"
+                    enabled: !looking && details.c.connected === true && details.c.state === "ready"
+                    onClicked: backend.watch.lookAgain(details.c.serial)
+                }
             }
         }
         Words { visible: !!details.c.stale; x: 10; width: parent.width - 20; text: details.c.stale || ""; style: "small"; color: Look.danger }
@@ -132,12 +143,20 @@ Column {
                        + (modelData.action && modelData.state !== "copying" ? (/\.$/.test(modelData.line) ? " " : ". ") + modelData.action : "")
                 trailing: Row {
                     spacing: 8
+                    Mark {
+                        visible: !!gameRow.stop && backend.reports.making === gameRow.stop.run
+                        size: 20
+                        state_: "now"
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                     Push {
                         visible: !!gameRow.stop
-                        text: "Make a report"
+                        readonly property bool making: !!gameRow.stop && backend.reports.making === gameRow.stop.run
+                        text: making ? "Making report" : "Make a report"
                         kind: "tonal"
                         pic: "log"
                         implicitHeight: 38
+                        enabled: backend.reports.making === ""
                         Accessible.name: "Make a report about " + (modelData.name || "")
                         onClicked: backend.reports.make(details.c.serial, gameRow.stop.run)
                     }
@@ -172,9 +191,10 @@ Column {
                 width: cleanUpBtn.implicitWidth
                 height: cleanUpBtn.implicitHeight
                 HoverHandler { id: cleanUpTip }
-                ToolTip.visible: !cleanUpBtn.enabled && cleanUpBtn.tip !== "" && cleanUpTip.hovered
-                ToolTip.delay: 600
-                ToolTip.text: cleanUpBtn.tip
+                Tip {
+                    visible: !cleanUpBtn.enabled && cleanUpBtn.tip !== "" && cleanUpTip.hovered
+                    text: cleanUpBtn.tip
+                }
                 Push {
                     id: cleanUpBtn
                     text: details.hub.busy === "clean" ? "Cleaning up" : "Clean up " + (details.c.cleanSize || "")
@@ -203,9 +223,10 @@ Column {
             width: updateAppBtn.implicitWidth
             height: updateAppBtn.implicitHeight
             HoverHandler { id: updateAppTip }
-            ToolTip.visible: !updateAppBtn.enabled && updateAppBtn.tip !== "" && updateAppTip.hovered
-            ToolTip.delay: 600
-            ToolTip.text: updateAppBtn.tip
+            Tip {
+                visible: !updateAppBtn.enabled && updateAppBtn.tip !== "" && updateAppTip.hovered
+                text: updateAppBtn.tip
+            }
             Push {
                 id: updateAppBtn
                 readonly property string words: backend.setup.updating[details.c.serial] || ""
@@ -229,9 +250,10 @@ Column {
             width: openAppBtn.implicitWidth
             height: openAppBtn.implicitHeight
             HoverHandler { id: openAppTip }
-            ToolTip.visible: !openAppBtn.enabled && openAppBtn.tip !== "" && openAppTip.hovered
-            ToolTip.delay: 600
-            ToolTip.text: openAppBtn.tip
+            Tip {
+                visible: !openAppBtn.enabled && openAppBtn.tip !== "" && openAppTip.hovered
+                text: openAppBtn.tip
+            }
             Push {
                 id: openAppBtn
                 text: details.hub.busy === "open" ? "Opening" : "Open Peanuts Native"
@@ -248,9 +270,10 @@ Column {
             width: forgetBtn.implicitWidth
             height: forgetBtn.implicitHeight
             HoverHandler { id: forgetTip }
-            ToolTip.visible: !forgetBtn.enabled && forgetBtn.tip !== "" && forgetTip.hovered
-            ToolTip.delay: 600
-            ToolTip.text: forgetBtn.tip
+            Tip {
+                visible: !forgetBtn.enabled && forgetBtn.tip !== "" && forgetTip.hovered
+                text: forgetBtn.tip
+            }
             Push {
                 id: forgetBtn
                 text: "Forget"

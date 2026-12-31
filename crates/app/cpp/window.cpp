@@ -419,7 +419,9 @@ bool open(Window& w)
     register_hub(*hub);
     w.hub = hub;
     b->setHub(hub);
-    b->setWatch(new Watch(b));
+    auto* watch = new Watch(b);
+    register_watch(*watch);
+    b->setWatch(watch);
     auto* saves = new Saves(b);
     register_saves(*saves);
     b->setSaves(saves);
@@ -509,10 +511,17 @@ bool system_animations()
     SystemParametersInfoW(0x1042, 0, &on, 0);  // SPI_GETCLIENTAREAANIMATION
     return on != FALSE;
 #else
-    // GNOME's enable-animations where the desktop keeps it; elsewhere the peanuts move
-    QProcess gsettings;
-    gsettings.start(QStringLiteral("gsettings"), { QStringLiteral("get"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("enable-animations") });
-    return !(gsettings.waitForFinished(1000) && gsettings.readAllStandardOutput().trimmed() == "false");
+    // Cached once with a short timeout so slow D-Bus/gsettings never stalls the UI thread.
+    static bool checked = false;
+    static bool enabled = true;
+    if (!checked) {
+        checked = true;
+        QProcess gsettings;
+        gsettings.start(QStringLiteral("gsettings"), { QStringLiteral("get"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("enable-animations") });
+        if (gsettings.waitForFinished(200) && gsettings.readAllStandardOutput().trimmed() == "false")
+            enabled = false;
+    }
+    return enabled;
 #endif
 }
 
@@ -546,7 +555,41 @@ void show_run(bool runs, double fraction)
     if (now >= 0)
         bar->SetProgressValue(window, ULONGLONG(now), 100);
 #else
-    Q_UNUSED(runs) Q_UNUSED(fraction)
+    Q_UNUSED(fraction)
+    static QProcess* inhibitor = nullptr;
+    static bool hooked = false;
+    if (!hooked && QCoreApplication::instance()) {
+        hooked = true;
+        QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, [] {
+            if (inhibitor) {
+                inhibitor->closeWriteChannel();
+                if (!inhibitor->waitForFinished(500))
+                    inhibitor->terminate();
+                delete inhibitor;
+                inhibitor = nullptr;
+            }
+        });
+    }
+    if (runs && !inhibitor) {
+        inhibitor = new QProcess();
+        inhibitor->start(QStringLiteral("systemd-inhibit"), {
+            QStringLiteral("--what=idle:sleep"),
+            QStringLiteral("--who=Peanuts Native Builder"),
+            QStringLiteral("--why=Building game pack"),
+            QStringLiteral("--mode=block"),
+            QStringLiteral("cat"),
+        });
+        if (!inhibitor->waitForStarted(300)) {
+            delete inhibitor;
+            inhibitor = nullptr;
+        }
+    } else if (!runs && inhibitor) {
+        inhibitor->closeWriteChannel();
+        if (!inhibitor->waitForFinished(500))
+            inhibitor->terminate();
+        inhibitor->deleteLater();
+        inhibitor = nullptr;
+    }
 #endif
 }
 

@@ -8,6 +8,7 @@ This update fixes the missing Start button in Tasks and cleans up a large batch 
 
 ### Tasks and builds
 
+- **Added an optional "Create a subfolder for each game" setting under Settings › Build › Save to** ([#96](https://github.com/davdxpx/peanuts-native-builder/issues/96)). When turned on, each game's `.nup`, cover image, and `-work` folder are kept together in their own subfolder under **Save to**, while Library and Storage track them automatically. Off by default to keep the existing layout.
 - **The Start and Clear finished buttons show in Tasks again** ([#95](https://github.com/davdxpx/peanuts-native-builder/issues/95)). Before, adding a folder of games left them waiting with no Start button until you restarted.
 - **Move up and Move down update right away** as the list moves on, and removing a restored waiting task no longer leaves the restored banner stuck on later tasks.
 - **Bring it up to date and Library rebuilds stay separate from the Build page.** They no longer add or build an unrelated game sitting on the Build page, and if a single build is already running they wait and start when it ends.
@@ -40,6 +41,9 @@ This update fixes the missing Start button in Tasks and cleans up a large batch 
 - **Windows 10 picks the right dark or light title bar**, non-square game covers center-crop cleanly, and Linux AppImage self-updates relaunch without carrying over old AppImage environment variables.
 - **Device scans reuse cached build rules**, build log updates append incrementally instead of resetting the list, and progress bars, spinners, and FPS lines read more clearly in Light mode.
 - **Report preview popups scroll cleanly**, disabled buttons show why they are unavailable on hover, the stop-build dialog focuses **Keep building** by default, export shows an active progress strip, failed self-update notices display the failure clearly, and search boxes keep text clear of the Clear button.
+- **Themed tooltips match Light and Dark mode**, modal popups trap and restore keyboard focus, **Look again** and **Make a report** show active spinners while running, the **Games** table adapts better on mid-size windows, empty search states include a **Clear search** button, and the empty drop zone opens the file picker on click.
+- **Library refreshes, save counts, session reports, and verified kit feed snapshots are cached and moved off the UI thread**, and kit downloads stream digests and resume interrupted transfers per game instead of blocking unrelated downloads.
+- **Linux builds inhibit system sleep via `systemd-inhibit`** and cache animation checks without blocking startup; Windows silent updates respect your desktop shortcut choice, record swap failures clearly, and harden revocation checks, serial folder names, ADB frame bounds, session timestamps, and setup launch error handling.
 
 Builder 1.5.0 will follow alongside Peanuts Native 0.3.0.
 

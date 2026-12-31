@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 // Every device that plays Peanuts Native: cards on a wide window, a list at its smallest; the picked one beside them or on its own.
 AppPage {
@@ -78,7 +79,7 @@ AppPage {
             text: "Bring all devices up to date"
             kind: "tonal"
             pic: "build"
-            visible: page.hub.cards.filter(c => !c["new"]).length > 1 && page.width - count.implicitWidth - pairButton.width > 330
+            visible: page.hub.cards.filter(c => !c["new"]).length > 1 && parent.width - count.implicitWidth - pairButton.width > 330
             onClicked: backend.upNext.bringAll()
         }
     }
@@ -218,6 +219,10 @@ AppPage {
         width: 440
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
@@ -245,6 +250,10 @@ AppPage {
         width: 460
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
@@ -274,6 +283,10 @@ AppPage {
         width: Math.min(560, page.width - 40)
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
@@ -331,6 +344,10 @@ AppPage {
         width: Math.min(560, page.width - 40)
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
@@ -382,9 +399,10 @@ AppPage {
                     width: putSaveBtn.implicitWidth
                     height: putSaveBtn.implicitHeight
                     HoverHandler { id: putSaveTip }
-                    ToolTip.visible: !putSaveBtn.enabled && putSaveBtn.tip !== "" && putSaveTip.hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: putSaveBtn.tip
+                    Tip {
+                        visible: !putSaveBtn.enabled && putSaveBtn.tip !== "" && putSaveTip.hovered
+                        text: putSaveBtn.tip
+                    }
                     Push {
                         id: putSaveBtn
                         text: backend.saves.busy === "put" ? "Putting it on" : "Put this save on the " + (saves.card ? saves.card.name : "")
@@ -412,6 +430,10 @@ AppPage {
         width: Math.min(520, page.width - 40)
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
@@ -450,6 +472,9 @@ AppPage {
         width: Math.min(640, page.width - 40)
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
@@ -508,7 +533,11 @@ AppPage {
             }
         }
         onOpened: { preview.contentY = 0; copyText.forceActiveFocus() }
-        onClosed: backend.reports.closeReport()
+        onClosed: {
+            backend.reports.closeReport()
+            if (returnFocus && returnFocus.visible && returnFocus.enabled)
+                returnFocus.forceActiveFocus()
+        }
         Connections {
             target: backend.reports
             function onReportChanged() { if (backend.reports.report.folder) made.open() }
@@ -522,6 +551,10 @@ AppPage {
         width: 500
         padding: 24
         modal: true
+        focus: true
+        property Item returnFocus: null
+        onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+        onClosed: if (returnFocus && returnFocus.visible && returnFocus.enabled) returnFocus.forceActiveFocus()
         Overlay.modal: Rectangle { color: "#8C000000" }
         background: Rectangle { radius: 24; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }

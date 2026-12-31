@@ -649,6 +649,7 @@ impl Kits {
         let prefixes = [format!("dm/games/{id}/"), format!("games/{id}/")];
         let mut z = zip::ZipArchive::new(File::open(&kit.path)?)
             .map_err(|e| refused(format!("{}: {e}", kit.row.file)))?;
+        let mut remaining = MAX_UNPACKED;
         for i in 0..z.len() {
             let mut f = z
                 .by_index(i)
@@ -669,7 +670,16 @@ impl Kits {
             }
             let out = dest.join(&rel);
             fs::create_dir_all(out.parent().unwrap_or(&dest))?;
-            io::copy(&mut (&mut f).take(MAX_UNPACKED), &mut File::create(out)?)?;
+            let wrote = io::copy(&mut (&mut f).take(remaining + 1), &mut File::create(&out)?)?;
+            if wrote > remaining {
+                let _ = fs::remove_file(&out);
+                return Err(refused(format!(
+                    "{}: unpacked kit exceeds {} MB limit",
+                    kit.row.file,
+                    MAX_UNPACKED >> 20
+                )));
+            }
+            remaining -= wrote;
         }
         Ok(())
     }

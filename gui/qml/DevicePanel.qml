@@ -1,6 +1,7 @@
 // Developed by @davdxpx
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 // Over the whole window when a device connects: one row for each device that came, and what it needs.
 Popup {
@@ -13,11 +14,18 @@ Popup {
     width: Math.min(560, (parent ? parent.width : 560) - 80)
     padding: 28
     modal: true
+    focus: true
+    property Item returnFocus: null
     Overlay.modal: Rectangle { color: "#8C000000" }
     background: Rectangle { radius: 28; color: Look.card; border.color: Look.cardStroke; border.width: 1 }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Look.enter } }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Look.snap } }
-    onClosed: backend.hub.closePanel()
+    onAboutToShow: returnFocus = contentItem && contentItem.Window.window ? contentItem.Window.window.activeFocusItem : null
+    onClosed: {
+        backend.hub.closePanel()
+        if (returnFocus && returnFocus.visible && returnFocus.enabled)
+            returnFocus.forceActiveFocus()
+    }
     onOpened: later.forceActiveFocus()
 
     Connections {
