@@ -505,7 +505,10 @@ impl PnkFeed {
     /// the compiled profile among them. Unpacked here by the same library call as there.
     pub fn identity(&self, title_id: &str) -> Result<String, Error> {
         let id = canonical_kit_id(title_id)?;
-        let dir = std::env::temp_dir().join(format!("pnb-kit-{id}-{}", std::process::id()));
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("pnb-kit-{id}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         let named = pnk::install_kit_file(
             &self.kit_path(&id),
             &dir,
@@ -1838,6 +1841,16 @@ fn download_bytes_checked(
     } else {
         MAX_KIT
     };
+    let content_len = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+        .unwrap_or(0);
+    let total = if expected_size > 0 {
+        expected_size
+    } else {
+        content_len
+    };
     let mut out = File::create(part)?;
     let mut body = resp.into_body().into_with_config().limit(u64::MAX).reader();
     let mut buf = vec![0u8; 1 << 16];
@@ -1860,7 +1873,7 @@ fn download_bytes_checked(
         out.write_all(&buf[..n])?;
         hasher.update(&buf[..n]);
         data.extend_from_slice(&buf[..n]);
-        if !progress(have, expected_size.max(have)) {
+        if !progress(have, if total > 0 { total.max(have) } else { 0 }) {
             return Err(Error::Network("stopped".into()));
         }
     }

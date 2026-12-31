@@ -24,9 +24,9 @@ Card {
             width: 42
             height: 42
             radius: 12
-            color: Look.tint
+            color: notice.at === "failed" ? Look.dangerTint : Look.tint
             anchors.verticalCenter: parent.verticalCenter
-            Pic { anchors.centerIn: parent; name: notice.moving ? "download" : "update"; size: 22; kernel: Look.accent }
+            Pic { anchors.centerIn: parent; name: notice.moving ? "download" : notice.at === "failed" ? "warning" : "update"; size: 22; ink: notice.at === "failed" ? Look.danger : Look.text; kernel: notice.at === "failed" ? Look.danger : Look.accent }
         }
         Column {
             id: words
@@ -44,6 +44,7 @@ Card {
                 text: notice.at === "downloading" ? "Downloading builder " + notice.builder
                     : notice.at === "unpacking" ? "Getting builder " + notice.builder + " ready"
                     : notice.at === "starting" ? "Starting builder " + notice.builder
+                    : notice.at === "failed" ? "Updating to builder " + notice.builder + " did not finish"
                     : "Builder " + notice.builder + " is ready, based on Peanuts Native " + (notice.up.release.peanuts || "")
             }
             Strip {
@@ -77,7 +78,7 @@ Card {
                 text: notice.at === "failed" ? "Try again" : notice.up.building ? "Update when the builds are done" : "Update"
                 onClicked: notice.up.update()
             }
-            Push { visible: !notice.moving; kind: "quiet"; text: "What's new"; onClicked: notice.up.whatsNew() }
+            Push { visible: !notice.moving; kind: "quiet"; text: "What is new"; onClicked: notice.up.whatsNew() }
             Push { visible: notice.at === "downloading" || notice.at === "waiting"; kind: "soft"; text: "Cancel"; onClicked: notice.up.cancel() }
             Push {
                 visible: notice.at === "ready" || notice.at === "failed"

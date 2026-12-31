@@ -16,8 +16,8 @@ Popup {
 
     objectName: "planSheet"
     anchors.centerIn: Overlay.overlay
-    width: Math.min(720, (parent ? parent.width : 720) - 80)
-    height: Math.min(implicitHeight, (parent ? parent.height : 700) - 60)
+    width: Math.min(720, (Overlay.overlay ? Overlay.overlay.width : 720) - 80)
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 600) - 60)
     padding: 28
     modal: true
     closePolicy: Popup.CloseOnEscape
@@ -35,28 +35,33 @@ Popup {
     contentItem: Column {
         spacing: 14
 
-        Words { width: parent.width; text: sheet.p.title || ""; style: "title"; Accessible.role: Accessible.Heading }
-        Row {
+        Column {
+            id: planHeader
             width: parent.width
-            spacing: 10
-            Mark { visible: !!sheet.p.busy; state_: "now"; size: 22; anchors.verticalCenter: parent.verticalCenter }
-            Words { objectName: "planTop"; width: parent.width - (sheet.p.busy ? 32 : 0); text: sheet.p.top || ""; style: "heading"; color: Look.accent }
-        }
-        Repeater {
-            model: sheet.p.notes || []
-            Words { required property string modelData; width: parent.width; text: modelData; style: "small"; color: Look.danger }
-        }
-        Words {
-            width: parent.width
-            visible: !sheet.p.busy && sheet.lines.length === 0
-            text: "Nothing to bring. Every game on it is ready."
-            color: Look.text2
+            spacing: 14
+            Words { width: parent.width; text: sheet.p.title || ""; style: "title"; Accessible.role: Accessible.Heading }
+            Row {
+                width: parent.width
+                spacing: 10
+                Mark { visible: !!sheet.p.busy; state_: "now"; size: 22; anchors.verticalCenter: parent.verticalCenter }
+                Words { objectName: "planTop"; width: parent.width - (sheet.p.busy ? 32 : 0); text: sheet.p.top || ""; style: "heading"; color: Look.accent }
+            }
+            Repeater {
+                model: sheet.p.notes || []
+                Words { required property string modelData; width: parent.width; text: modelData; style: "small"; color: Look.danger }
+            }
+            Words {
+                width: parent.width
+                visible: !sheet.p.busy && sheet.lines.length === 0
+                text: "Nothing to bring. Every game on it is ready."
+                color: Look.text2
+            }
         }
 
         Flickable {
             id: flick
             width: parent.width
-            height: Math.min(contentHeight, Math.max(160, (sheet.parent ? sheet.parent.height : 700) - 300))
+            height: Math.min(contentHeight, Math.max(140, (Overlay.overlay ? Overlay.overlay.height : 600) - 60 - 2 * sheet.padding - planHeader.height - planFooter.height - 28))
             contentHeight: rows.implicitHeight
             clip: true
             visible: sheet.lines.length > 0
@@ -143,6 +148,7 @@ Popup {
         }
 
         Flow {
+            id: planFooter
             width: parent.width
             topPadding: 6
             spacing: 10

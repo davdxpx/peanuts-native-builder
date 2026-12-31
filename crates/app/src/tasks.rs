@@ -36,7 +36,7 @@ pub struct DeviceWork {
     pub adb: Adb,
     pub data: PathBuf,
     /// Where Move to the PC puts the files.
-    pub folder: PathBuf,
+    pub folder: Arc<Mutex<PathBuf>>,
     pub shared: Arc<Shared>,
 }
 
@@ -80,6 +80,7 @@ impl DeviceTasks for DeviceWork {
                 Ending::Takes { pack, nup } => {
                     set(e, "pack", json!(pack));
                     set(e, "nup", json!(nup));
+                    set(e, "after", json!([]));
                 }
                 Ending::End(state, reason) => {
                     run.push(id.clone());
@@ -120,7 +121,10 @@ impl DeviceTasks for DeviceWork {
             let (adb, data, folder, shared, id) = (
                 self.adb.clone(),
                 self.data.clone(),
-                self.folder.clone(),
+                self.folder
+                    .lock()
+                    .map(|f| f.clone())
+                    .unwrap_or_else(|e| e.into_inner().clone()),
                 self.shared.clone(),
                 id.clone(),
             );
@@ -332,7 +336,7 @@ pub fn plan_device(
             .unwrap_or_else(|| serial.into()),
         picture: devices::devices::picture(&format!("{} {}", s("maker"), s("model"))).into(),
         package: s("app"),
-        free: record.get("free").and_then(Value::as_u64).unwrap_or(0),
+        free: devices::devices::game_storage_free(record),
         speed,
         connected,
         games: arr("games"),
@@ -361,7 +365,8 @@ pub fn judged(
         .map(|r| {
             let app = build::library::text(r, "app").to_uppercase();
             let by_label = numbers.entry(app.clone()).or_insert_with(|| {
-                devices::inventory::profile_builds(&packer.repo, &app)
+                packer
+                    .builds(&app)
                     .into_iter()
                     .map(|(n, v)| (v, n))
                     .collect()

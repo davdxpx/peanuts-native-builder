@@ -21,6 +21,8 @@ class PackerKitTests(unittest.TestCase):
         bundle = Path(tempfile.mkdtemp())
         for rel in ("env/python.exe", "env/Lib/site-packages/numpy/core.py", "env/Lib/site-packages/PySide6/QtCore.pyd",
                     "env/Lib/site-packages/shiboken6/x.pyd", "env/Lib/site-packages/PySide6_Essentials-6.12.1.dist-info/LICENSE",
+                    "env/lib/python3.12/site-packages/PySide6/QtCore.so",
+                    "env/lib/python3.12/site-packages/shiboken6/libshiboken.so",
                     "gui/builder_app.py", "tools/nximport_cli.exe", "upstream/scripts/peanuts_build.py",
                     "upstream/dm/games/game.py", "upstream/dm/games/settings.tsv",
                     "upstream/dm/games/0100000011D90000/game.tsv", "upstream/dm/games/0100000011D90000/patches.py",

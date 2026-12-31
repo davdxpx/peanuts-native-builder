@@ -32,4 +32,5 @@ Item {
         }
         onOpened: allow.forceActiveFocus()
     }
+    Shortcut { sequence: "Escape"; enabled: ask.opened; onActivated: backend.answerKits(false) }
 }

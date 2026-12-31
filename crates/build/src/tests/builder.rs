@@ -100,7 +100,7 @@ impl Bench {
     fn wait(&mut self, done: impl Fn(&Builder) -> bool) {
         let end = Instant::now() + Duration::from_secs(30);
         while Instant::now() < end && !done(&self.b) {
-            self.events.extend(self.b.drain());
+            self.events.extend(self.b.drain(&[]));
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
@@ -115,7 +115,7 @@ impl Bench {
     fn settle(&mut self) {
         let end = Instant::now() + Duration::from_millis(600);
         while Instant::now() < end {
-            self.events.extend(self.b.drain());
+            self.events.extend(self.b.drain(&[]));
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -734,7 +734,7 @@ fn add_update_or_dlc_reads_on_the_card_and_never_leaves_it() {
     let mut seen = Vec::new();
     let end = Instant::now() + Duration::from_secs(30);
     while Instant::now() < end && (w.b.more.checking || w.b.game.support.support != "ready") {
-        w.events.extend(w.b.drain());
+        w.events.extend(w.b.drain(&[]));
         seen.push((w.b.state, w.b.game.name.clone()));
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -945,7 +945,7 @@ fn a_queue_entry_stuck_on_its_version_gets_add_update_or_dlc() {
     assert_eq!(stuck.reason, "This version is not supported yet");
     w.b.add_to(&stuck.id);
     assert_eq!((w.b.state, w.b.game.name.as_str()), ("ready", "First Game"));
-    assert!(w.b.drain().contains(&Event::MoreWanted));
+    assert!(w.b.drain(&[]).contains(&Event::MoreWanted));
     assert_eq!(
         w.b.queue
             .entries
@@ -1171,4 +1171,79 @@ fn a_list_build_that_cannot_start_after_its_kits_lets_the_list_go_on() {
     assert_ne!(e.state, "building");
     assert_eq!(e.problem.title, "The build did not start");
     assert_eq!(w.b.queue.current, "");
+}
+
+#[test]
+fn removing_a_restored_waiting_entry_caps_restored_count() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let nup = w.nup("First Game", ONE, 393216);
+    w.drop(&[&nup]);
+    w.b.add_current();
+    let id = w.b.queue.entries[0].id.clone();
+    w.b.queue.restored = 1;
+    assert!(w.b.queue.remove(&id));
+    assert_eq!(w.b.queue.restored, 0);
+}
+
+#[test]
+fn queue_is_not_idle_while_an_entry_is_reading() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let e = crate::queue::Entry::build("Reading", vec![], Options::default(), None, "reading", "");
+    w.b.queue.push(e);
+    assert!(!w.b.queue.idle());
+}
+
+#[test]
+fn run_queued_keeps_the_ready_game_on_the_build_page() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let first = w.nup("First Game", ONE, 393216);
+    let second = w.nup("Second Game", TWO, 393216);
+    w.drop(&[&first]);
+    assert_eq!((w.b.state, w.b.game.name.as_str()), ("ready", "First Game"));
+    let second_entry = crate::queue::Entry::build(
+        "Second Game",
+        vec![s(&second)],
+        Options::default(),
+        Some(crate::game::Game {
+            name: "Second Game".into(),
+            app: TWO.into(),
+            kind: "nup".into(),
+            support: crate::game::Support {
+                support: "ready".into(),
+                ..crate::game::Support::default()
+            },
+            ..crate::game::Game::default()
+        }),
+        "waiting",
+        "",
+    );
+    w.b.queue.push(second_entry);
+    w.b.run_queued();
+    w.wait(|b| !b.queue.running);
+    assert_eq!(w.b.queue.entries.len(), 1);
+    assert_eq!(w.b.queue.entries[0].name, "Second Game");
+    assert_eq!(w.b.queue.entries[0].state, "ready");
+}
+
+#[test]
+fn open_entry_clears_previous_progress_steps() {
+    let mut w = Bench::new(QUEUE_PROFILE, 393216);
+    let first = w.nup("First Game", ONE, 393216);
+    w.drop(&[&first]);
+    w.b.add_current();
+    let id = w.b.queue.entries[0].id.clone();
+    w.b.queue.entries[0].state = "failed".into();
+    w.b.progress = crate::build::Progress {
+        label: "Finishing up".into(),
+        rows: vec![crate::build::StepRow {
+            label: "Finishing up".into(),
+            state: "now",
+            took: String::new(),
+        }],
+        ..crate::build::Progress::default()
+    };
+    w.b.open_entry(&id);
+    assert_eq!(w.b.state, "failed");
+    assert!(w.b.progress.rows.is_empty());
+    assert!(w.b.progress.label.is_empty());
 }

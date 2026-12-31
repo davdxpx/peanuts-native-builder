@@ -658,7 +658,7 @@ jobs:
 
       - name: The download holds no Python, PySide6 or game tables
         run: |
-          if find AppDir \( -name 'python3*' -o -name '*.py' -o -iname 'pyside6' -o -name 'games' \) | grep .; then
+          if find AppDir \( -name 'python3*' -o -name 'libpython3*.so*' -o -name '*.py' -o -iname 'pyside6' -o -name 'games' \) | grep .; then
             echo "the AppImage carries the packer's or 1.2's files" >&2
             exit 1
           fi

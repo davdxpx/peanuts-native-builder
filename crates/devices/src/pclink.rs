@@ -518,7 +518,7 @@ pub fn read(adb: &Adb, transport: &str, package: &str, first: bool) -> Result<Se
     } else {
         None
     };
-    let missing = !r.ok() && r.err.contains("No such file");
+    let missing = !r.ok() && (r.err.contains("No such file") || r.out.contains("No such file"));
     if status.is_none() && !missing {
         return Ok(Seen::default()); // it cannot be read: requests would never reach the PC
     }
@@ -599,6 +599,7 @@ pub fn write(
     if r.ok() {
         return Ok(true);
     }
+    let _ = adb.shell(transport, &format!("rm -f {tmp_q}"), crate::SHELL);
     let folder = adb.shell(
         transport,
         &format!("test -d {}", words::quote(&ctl_dir(package))),

@@ -34,7 +34,7 @@ AppPage {
 
     onAtChanged: flick.contentY = 0
 
-    Shortcut { sequences: ["Ctrl+B"]; enabled: page.shown && page.at === "ready" && page.buildable && !page.checking && !page.queueing && !page.rereading; onActivated: backend.build() }
+    Shortcut { sequences: ["Ctrl+B"]; enabled: page.shown && page.at === "ready" && page.buildable && !page.checking && !page.queueing && !page.rereading; onActivated: if (!window.hasModal()) backend.build() }
 
     UpdateNotice { id: updateNotice; width: parent.width }
     MenuNotice { id: menuNotice; width: parent.width }
@@ -722,10 +722,10 @@ AppPage {
                 spacing: 10
                 Push { id: stopOne; text: "Stop this game"; kind: "danger"; onClicked: { stopChoice.close(); backend.stop() } }
                 Push { text: "Stop this game and the rest of the list"; kind: "danger"; onClicked: { stopChoice.close(); backend.upNext.stopAll() } }
-                Push { text: "Keep building"; kind: "soft"; onClicked: stopChoice.close() }
+                Push { id: keepBuilding; text: "Keep building"; kind: "soft"; onClicked: stopChoice.close() }
             }
         }
-        onOpened: stopOne.forceActiveFocus()
+        onOpened: keepBuilding.forceActiveFocus()
     }
 
     // ---- Words ----
@@ -749,7 +749,7 @@ AppPage {
         if (game.support === "newer")
             return ["The build kit of this game needs Peanuts Native " + game.needs, "The builder takes it as soon as its packer is of that version. Look for updates now and then."]
         if (game.support === "phone")
-            return ["This game has to be built on the device", "A step of it only works in the Peanuts app. Copy the game files there and use Build."]
+            return ["This game has to be built on the device", "A step of it only works in Peanuts Native. Copy the game files there and use Build."]
         if (game.support === "version" && !forced) {
             const wanted = game.wanted && game.wanted.version !== undefined
             const how = !wanted ? "" : game.kind === "files" ? " Add it with Add update or DLC." : " Build it from the game files with that update."

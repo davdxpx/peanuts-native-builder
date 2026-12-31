@@ -140,18 +140,37 @@ fn obj(v: Value) -> QMap_QString_QVariant {
 
 /// What a dialog or a drop names, as a local path: a file:// URL, or the path itself.
 pub fn local_path(v: &QVariant) -> String {
-    let text = v
-        .value::<QUrl>()
-        .and_then(|u| u.to_local_file())
-        .map(|f| f.to_string())
-        .filter(|s| !s.is_empty());
-    text.or_else(|| v.value::<QString>().map(|s| s.to_string()))
-        .map(|s| {
-            s.strip_prefix("file:///")
-                .map(|p| p.replace('/', std::path::MAIN_SEPARATOR_STR))
-                .unwrap_or(s)
-        })
-        .unwrap_or_default()
+    if v.type_name() == "QUrl"
+        && let Some(u) = v.value::<QUrl>()
+        && let Some(f) = u.to_local_file()
+    {
+        let text = f.to_string();
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    let Some(s) = v.value::<QString>().map(|s| s.to_string()) else {
+        return String::new();
+    };
+    if s.starts_with("file://") {
+        if let Some(u) = QVariant::from(&qs(&s)).value::<QUrl>()
+            && let Some(f) = u.to_local_file()
+        {
+            let text = f.to_string();
+            if !text.is_empty() {
+                return text;
+            }
+        }
+        #[cfg(windows)]
+        if let Some(p) = s.strip_prefix("file:///") {
+            return p.replace('/', std::path::MAIN_SEPARATOR_STR);
+        }
+        #[cfg(not(windows))]
+        if let Some(p) = s.strip_prefix("file://") {
+            return p.to_string();
+        }
+    }
+    s
 }
 
 // ---- The state the objects share ----
@@ -163,6 +182,12 @@ struct State {
     builder: Builder,
     /// A new number for each game picture, so the QML asks for it again (1.2's _cover_number).
     cover_number: u64,
+    /// Separate counter for library shelf covers so Build-page cover changes do not invalidate shelf textures.
+    shelf_cover_number: u64,
+    /// Last picture path shown on the Build page so `cover_number` increments whenever it changes.
+    last_cover: String,
+    /// Last page state pushed to QML to skip redundant map/list conversions and signal storms.
+    shown_cache: ShownCache,
     /// When the page's clock last moved.
     clock: Option<std::time::Instant>,
     devices: crate::hub::Devices,
@@ -178,6 +203,8 @@ struct State {
     busy: Arc<std::sync::atomic::AtomicBool>,
     /// Stops the Library's Copy to the phone when asked or when the window closes.
     library_copy_stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Destination folder for Move to the PC (shared with `DeviceWork` so Settings › Files updates it live).
+    move_folder: Arc<std::sync::Mutex<PathBuf>>,
     pclink: devices::pclink::PcLink,
     /// This PC's name in pc.json.
     pc_name: String,
@@ -197,6 +224,36 @@ struct State {
     /// The build kits and the packer that are fetched, one after another.
     downloads: crate::games::Jobs,
     download_stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone, PartialEq)]
+struct StorageView {
+    state: String,
+    summary: Map<String, Value>,
+    progress: Map<String, Value>,
+    result: Map<String, Value>,
+    blocked: bool,
+}
+
+/// Cached values last emitted to QML so unchanged properties do not re-trigger bindings.
+#[derive(Default)]
+struct ShownCache {
+    game: Option<Map<String, Value>>,
+    progress: Option<Map<String, Value>>,
+    problem: Option<Map<String, Value>>,
+    result: Option<Map<String, Value>>,
+    more: Option<Map<String, Value>>,
+    options: Option<Map<String, Value>>,
+    summary: Option<Map<String, Value>>,
+    waiting: Option<i32>,
+    finished: Option<i32>,
+    running: Option<bool>,
+    restored: Option<i32>,
+    building: Option<String>,
+    packs: Option<Vec<Value>>,
+    watched_folders: Option<Vec<Value>>,
+    watched_notice: Option<Value>,
+    storage: Option<StorageView>,
 }
 
 /// Tools › Storage.
@@ -531,6 +588,9 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             backend: backend_ptr,
             builder,
             cover_number: 0,
+            shelf_cover_number: 0,
+            last_cover: String::new(),
+            shown_cache: ShownCache::default(),
             clock: None,
             devices,
             saves: Default::default(),
@@ -542,6 +602,7 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             updates: None,
             busy: Default::default(),
             library_copy_stop: Default::default(),
+            move_folder: Default::default(),
             pclink: Default::default(),
             pc_name: std::env::var("COMPUTERNAME")
                 .or_else(|_| std::env::var("HOSTNAME"))
@@ -614,10 +675,14 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
         } else {
             PathBuf::from(&s.settings.output)
         };
+        let folder = output.join("Moved from devices");
+        if let Ok(mut f) = s.move_folder.lock() {
+            *f = folder.clone();
+        }
         s.builder.queue.devices = Some(Box::new(crate::tasks::DeviceWork {
             adb: s.devices.adb.clone(),
             data: base::data_dir(),
-            folder: output.join("Moved from devices"),
+            folder: s.move_folder.clone(),
             shared: s.tasks.clone(),
         }));
         // Copy to the phone after a build, through the devices' copy
@@ -626,7 +691,11 @@ pub fn window_ready(backend: Pin<&mut Backend>) {
             data: base::data_dir(),
             adb_exe: devices::devices::bundled_adb(&base::app_root()),
         }));
+        if !s.builder.watched.folders.is_empty() {
+            s.builder.read_watched();
+        }
     });
+    show_pages();
 }
 
 pub fn window_closed(_backend: Pin<&mut Backend>) {
@@ -638,6 +707,13 @@ pub fn window_closed(_backend: Pin<&mut Backend>) {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         s.download_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        s.storage
+            .stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(u) = &s.updates {
+            u.cancel();
+        }
+        s.builder.stop_now();
         (s.devices.adb.clone(), s.devices.thread.take())
     });
     STATE.with(|s| *s.borrow_mut() = None);
@@ -650,7 +726,11 @@ pub fn window_closed(_backend: Pin<&mut Backend>) {
 }
 
 pub fn drain(_backend: Pin<&mut Backend>) {
-    let events = with(|s| s.builder.drain()).unwrap_or_default();
+    let events = with(|s| {
+        let d = &s.devices;
+        s.builder.drain_with(|| device_games_from(d))
+    })
+    .unwrap_or_default();
     let mut changed = !events.is_empty();
     for e in events {
         match e {
@@ -660,12 +740,21 @@ pub fn drain(_backend: Pin<&mut Backend>) {
                     b.more_wanted();
                 }
             }
+            build::builder::Event::BuildWanted => {
+                let app = with(|s| s.builder.game.app.clone()).unwrap_or_default();
+                ask_kits(vec![app], AfterKits::Build);
+            }
+            build::builder::Event::StartListWanted => {
+                let games = with(|s| waiting_games(&s.builder, false)).unwrap_or_default();
+                ask_kits(games, AfterKits::List);
+            }
             build::builder::Event::Finished => {
                 if let Some(b) = backend() {
                     b.finished();
                 }
             }
             build::builder::Event::PackBuilt(built) => {
+                with(|s| s.shelf_cover_number += 1);
                 let game = serde_json::json!({ "app": built.app, "name": built.name, "version": built.version });
                 if let Some(b) = backend() {
                     b.pack_built(obj(game));
@@ -1359,6 +1448,8 @@ enum AfterKits {
     Build,
     /// The Tasks list's Start.
     List,
+    /// Plan / rebuild / PC link tasks added without touching the Build page's loaded game.
+    Plan,
 }
 
 /// The kit-download question when a build of these games needs kits that are not on this PC and the user has not allowed kit
@@ -1393,18 +1484,25 @@ fn go_on(then: AfterKits) {
             b.build("");
         }),
         AfterKits::List => on_builder(|b| b.start_list()),
+        AfterKits::Plan => on_builder(|b| b.run_queued()),
     }
 }
 
-/// The games of the builds that wait on the list.
-fn waiting_games(b: &Builder) -> Vec<String> {
-    b.queue
+/// The games of the builds that wait on the list (plus the Build page's ready game when `with_current`).
+fn waiting_games(b: &Builder, with_current: bool) -> Vec<String> {
+    let mut games: Vec<String> = b
+        .queue
         .entries
         .iter()
         .filter(|e| e.is_build() && e.state == "waiting")
         .filter_map(|e| e.game.as_ref().map(|g| g.app.clone()))
         .filter(|a| !a.is_empty())
-        .collect()
+        .collect();
+    if with_current && b.state == "ready" && !b.game.app.is_empty() && !games.contains(&b.game.app)
+    {
+        games.push(b.game.app.clone());
+    }
+    games
 }
 
 /// The Games page's words after it looked for new kits: its state, the notice, a toast. `Ok((updates, needed))`: how many kits on
@@ -1879,8 +1977,6 @@ fn show_kits() {
                 k.as_mut().set_size(qs(&view.size));
                 k.changed();
             }
-            // keep the Games page and build tables in sync with any refreshed feed snapshot
-            tables_changed();
         });
     });
 }
@@ -1895,6 +1991,10 @@ impl KitList {
     }
     /// Removes a game's build kit from this PC; a pack built with it stays as it is.
     pub fn remove(self: Pin<&mut Self>, title_id: QString) {
+        if with(|s| s.builder.state == "building").unwrap_or(false) {
+            toast("Wait until the build is done before removing a kit");
+            return;
+        }
         let app = active_app();
         match kits::PnkFeed::new(&app).remove(&title_id.to_string()) {
             Ok(_) => toast("Kit removed"),
@@ -1905,6 +2005,10 @@ impl KitList {
     }
     /// Import kits: signed `.pnk` kit files the user picked, verified offline against bundled root keys.
     pub fn import_kits(self: Pin<&mut Self>, urls: QList_QVariant) {
+        if with(|s| s.builder.state == "building").unwrap_or(false) {
+            toast("Wait until the build is done before importing kits");
+            return;
+        }
         let files: Vec<String> = urls
             .iter()
             .map(local_path)
@@ -2316,24 +2420,30 @@ fn storage_summary(got: &build::storage::Scan) -> Map<String, Value> {
 }
 
 fn show_storage() {
-    let Some((state, summary, progress, result, blocked)) = with(|s| {
+    let Some(next) = with(|s| {
         let c = &s.storage;
-        (
-            c.state.clone(),
-            c.summary.clone(),
-            c.progress.clone(),
-            c.result.clone(),
-            s.builder.building(),
-        )
-    }) else {
+        let next = StorageView {
+            state: c.state.clone(),
+            summary: c.summary.clone(),
+            progress: c.progress.clone(),
+            result: c.result.clone(),
+            blocked: s.builder.building(),
+        };
+        if s.shown_cache.storage.as_ref() == Some(&next) {
+            return None;
+        }
+        s.shown_cache.storage = Some(next.clone());
+        Some(next)
+    })
+    .flatten() else {
         return;
     };
     if let Some(mut st) = object!(storage) {
-        st.as_mut().set_state(qs(&state));
-        st.as_mut().set_summary(qmap(&summary));
-        st.as_mut().set_progress(qmap(&progress));
-        st.as_mut().set_result(qmap(&result));
-        st.as_mut().set_blocked(blocked);
+        st.as_mut().set_state(qs(&next.state));
+        st.as_mut().set_summary(qmap(&next.summary));
+        st.as_mut().set_progress(qmap(&next.progress));
+        st.as_mut().set_result(qmap(&next.result));
+        st.as_mut().set_blocked(next.blocked);
         st.changed();
     }
 }
@@ -2521,8 +2631,8 @@ fn run_entries(made: Vec<build::queue::Entry>) -> Vec<String> {
     .unwrap_or_default();
     // an idle list starts once, after the kit-download question when it needs one
     if !ids.is_empty() && with(|s| !s.builder.queue.running).unwrap_or(false) {
-        let games = with(|s| waiting_games(&s.builder)).unwrap_or_default();
-        ask_kits(games, AfterKits::List);
+        let games = with(|s| waiting_games(&s.builder, false)).unwrap_or_default();
+        ask_kits(games, AfterKits::Plan);
     }
     ids
 }
@@ -2546,14 +2656,19 @@ pub fn show_pages() {
         summary: Map<String, Value>,
         building: String,
         lines: Vec<(String, String)>,
+        overall: Option<f64>,
         packs: Vec<Value>,
     }
     let Some(got) = with(|s| {
         let b = &s.builder;
-        if b.game.picture_file.is_some() && s.cover_number == 0 {
-            s.cover_number = 1;
+        let pic = b.game.picture_file.as_deref().unwrap_or_default();
+        if !pic.is_empty() && pic != s.last_cover {
+            s.last_cover = pic.to_string();
+            s.cover_number += 1;
+        } else if pic.is_empty() && !s.last_cover.is_empty() {
+            s.last_cover.clear();
         }
-        let shelf = s.cover_number;
+        let shelf = s.shelf_cover_number;
         Shown {
             state: b.state.into(),
             busy: b.busy.into(),
@@ -2580,6 +2695,9 @@ pub fn show_pages() {
                 .iter()
                 .map(|l| (l.clone(), build::build::Log::tone(l).to_string()))
                 .collect(),
+            overall: b
+                .fraction()
+                .or_else(|| (b.state == "building").then_some(b.progress.overall)),
             packs: b
                 .library
                 .rows()
@@ -2590,6 +2708,60 @@ pub fn show_pages() {
     }) else {
         return;
     };
+    let mut emit_game = None;
+    let mut emit_progress = None;
+    let mut emit_problem = None;
+    let mut emit_result = None;
+    let mut emit_more = None;
+    let mut emit_options = None;
+    let mut emit_queue = false;
+    let mut emit_packs = false;
+    with(|s| {
+        let c = &mut s.shown_cache;
+        if c.game.as_ref() != Some(&got.game) {
+            c.game = Some(got.game.clone());
+            emit_game = Some(&got.game);
+        }
+        if c.progress.as_ref() != Some(&got.progress) {
+            c.progress = Some(got.progress.clone());
+            emit_progress = Some(&got.progress);
+        }
+        if c.problem.as_ref() != Some(&got.problem) {
+            c.problem = Some(got.problem.clone());
+            emit_problem = Some(&got.problem);
+        }
+        if c.result.as_ref() != Some(&got.result) {
+            c.result = Some(got.result.clone());
+            emit_result = Some(&got.result);
+        }
+        if c.more.as_ref() != Some(&got.more) {
+            c.more = Some(got.more.clone());
+            emit_more = Some(&got.more);
+        }
+        if c.options.as_ref() != Some(&got.options) {
+            c.options = Some(got.options.clone());
+            emit_options = Some(&got.options);
+        }
+        if c.waiting != Some(got.waiting)
+            || c.finished != Some(got.finished)
+            || c.running != Some(got.running)
+            || c.restored != Some(got.restored)
+            || c.summary.as_ref() != Some(&got.summary)
+            || c.building.as_deref() != Some(got.building.as_str())
+        {
+            c.waiting = Some(got.waiting);
+            c.finished = Some(got.finished);
+            c.running = Some(got.running);
+            c.restored = Some(got.restored);
+            c.summary = Some(got.summary.clone());
+            c.building = Some(got.building.clone());
+            emit_queue = true;
+        }
+        if c.packs.as_ref() != Some(&got.packs) {
+            c.packs = Some(got.packs.clone());
+            emit_packs = true;
+        }
+    });
     if let Some(mut b) = backend() {
         if b.state().to_string() != got.state {
             b.as_mut().set_state(qs(&got.state));
@@ -2597,21 +2769,24 @@ pub fn show_pages() {
         if b.busy().to_string() != got.busy {
             b.as_mut().set_busy(qs(&got.busy));
         }
-        b.as_mut().set_game(qmap(&got.game));
-        b.as_mut().set_progress(qmap(&got.progress));
-        b.as_mut().set_problem(qmap(&got.problem));
-        b.as_mut().set_result(qmap(&got.result));
-        b.as_mut().set_more(qmap(&got.more));
-        b.as_mut().set_options(qmap(&got.options));
-    }
-    if let Some(mut q) = object!(up_next) {
-        q.as_mut().set_waiting(got.waiting);
-        q.as_mut().set_finished_count(got.finished);
-        q.as_mut().set_is_running(got.running);
-        q.as_mut().set_restored_count(got.restored);
-        q.as_mut().set_summary_card(qmap(&got.summary));
-        q.as_mut().set_building(qs(&got.building));
-        q.changed();
+        if let Some(v) = emit_game {
+            b.as_mut().set_game(qmap(v));
+        }
+        if let Some(v) = emit_progress {
+            b.as_mut().set_progress(qmap(v));
+        }
+        if let Some(v) = emit_problem {
+            b.as_mut().set_problem(qmap(v));
+        }
+        if let Some(v) = emit_result {
+            b.as_mut().set_result(qmap(v));
+        }
+        if let Some(v) = emit_more {
+            b.as_mut().set_more(qmap(v));
+        }
+        if let Some(v) = emit_options {
+            b.as_mut().set_options(qmap(v));
+        }
     }
     if let Some(mut e) = object!(entries)
         && e.entries != got.entries
@@ -2647,37 +2822,74 @@ pub fn show_pages() {
             e.as_mut().set_count(n);
         }
     }
+    if emit_queue && let Some(mut q) = object!(up_next) {
+        q.as_mut().set_waiting(got.waiting);
+        q.as_mut().set_finished_count(got.finished);
+        q.as_mut().set_is_running(got.running);
+        q.as_mut().set_restored_count(got.restored);
+        q.as_mut().set_summary_card(qmap(&got.summary));
+        q.as_mut().set_building(qs(&got.building));
+        q.changed();
+    }
     if let Some(mut l) = object!(log)
         && l.lines != got.lines
     {
-        // SAFETY: as above
-        unsafe { l.as_mut().begin_reset_model() };
-        l.as_mut().rust_mut().lines = got.lines;
-        unsafe { l.as_mut().end_reset_model() };
-        let n = l.lines.len() as i32;
-        l.as_mut().set_count(n);
+        let old_len = l.lines.len();
+        let new_len = got.lines.len();
+        let can_append = (old_len == 0 && new_len > 0)
+            || (old_len > 0
+                && new_len >= old_len
+                && l.lines[..old_len - 1] == got.lines[..old_len - 1]);
+        if can_append {
+            let last_changed = old_len > 0 && l.lines[old_len - 1] != got.lines[old_len - 1];
+            let parent = QModelIndex::default();
+            if new_len > old_len {
+                // SAFETY: indices are in bounds and parent is invalid (flat list model)
+                unsafe {
+                    l.as_mut()
+                        .begin_insert_rows(&parent, old_len as i32, (new_len - 1) as i32)
+                };
+                l.as_mut().rust_mut().lines = got.lines;
+                unsafe { l.as_mut().end_insert_rows() };
+                l.as_mut().set_count(new_len as i32);
+            } else {
+                l.as_mut().rust_mut().lines = got.lines;
+            }
+            if last_changed {
+                let mut roles = QList::<i32>::default();
+                roles.append(USER_ROLE + 1);
+                roles.append(USER_ROLE + 2);
+                let row = (old_len - 1) as i32;
+                // SAFETY: row is in bounds of lines and parent is invalid (flat list model)
+                let idx = unsafe { l.index(row, 0, &parent) };
+                unsafe { l.as_mut().data_changed(&idx, &idx, &roles) };
+            }
+        } else {
+            // SAFETY: the reset brackets the change of the rows, as Qt's models want
+            unsafe { l.as_mut().begin_reset_model() };
+            l.as_mut().rust_mut().lines = got.lines;
+            unsafe { l.as_mut().end_reset_model() };
+            l.as_mut().set_count(new_len as i32);
+        }
     }
-    if let Some(mut lib) = object!(library) {
+    if emit_packs && let Some(mut lib) = object!(library) {
         lib.as_mut().set_packs(qlist(&got.packs));
     }
     show_watched();
     show_storage();
     pc_link_moved();
     setup_tasks_changed();
-    let now = got.state == "building" || got.running;
-    let overall = got
-        .progress
-        .get("overall")
-        .and_then(Value::as_f64)
-        .filter(|_| got.state == "building");
-    qobject::show_run(now, overall.unwrap_or(-1.0));
+    let library_busy = object!(library).is_some_and(|l| !l.busy().is_empty());
+    let now = got.state == "building" || got.running || !got.busy.is_empty() || library_busy;
+    qobject::show_run(now, got.overall.unwrap_or(-1.0));
     let flipped =
         with(|s| s.busy.swap(now, std::sync::atomic::Ordering::SeqCst) != now).unwrap_or(false);
     if flipped {
         with_updates(|u| u.builds_changed());
-        // a build may have fetched the packer or a kit
-        show_kits();
         if !now {
+            // a build may have fetched the packer or a kit
+            tables_changed();
+            show_kits();
             remove_old_packers();
         }
         // and made a pack a device can be offered
@@ -2722,6 +2934,7 @@ pub fn hub_probed(
 fn context(s: &State) -> devices::inventory::Context {
     let b = &s.builder;
     let packer = b.packer.clone();
+    let packer_batch = packer.clone();
     devices::inventory::Context {
         peanuts: b.peanuts.clone(),
         packer: packer.profile_sha(),
@@ -2735,15 +2948,18 @@ fn context(s: &State) -> devices::inventory::Context {
             .collect(),
         downloaded: b.watched.versions().into_iter().collect(),
         phone_only: Arc::new(move |app: &str| packer.phone_only_reason(app)),
+        phone_only_batch: Some(Arc::new(move |apps: &[&str]| packer_batch.phone_only(apps))),
     }
 }
 
 fn read_device(look: devices::inventory::Look) {
-    let Some((adb, ctx)) = with(|s| (s.devices.adb.clone(), context(s))) else {
+    let Some((adb, ctx, cache)) =
+        with(|s| (s.devices.adb.clone(), context(s), s.devices.watch.cache()))
+    else {
         return;
     };
     if let Some(qt) = qt() {
-        crate::hub::read(qt, adb, base::data_dir(), look, ctx);
+        crate::hub::read(qt, adb, base::data_dir(), look, ctx, cache);
     }
 }
 
@@ -2816,6 +3032,18 @@ fn after_hub() {
                 transport,
                 package,
             } => {
+                let job = with(|s| {
+                    let (on, carry) = (
+                        s.settings.backup_saves != "off",
+                        s.settings.continue_saves != "off",
+                    );
+                    s.saves.settled(&serial, &transport, &package, on, carry)
+                })
+                .flatten();
+                if let Some(job) = job {
+                    back_up(job);
+                }
+                fetch_logs(serial.clone(), transport.clone(), package.clone());
                 if let Some(h) = object!(hub) {
                     h.settled(qs(&serial), qs(&transport), qs(&package));
                 }
@@ -2824,6 +3052,9 @@ fn after_hub() {
                 if with(|s| s.plan.auto.remove(&serial)).unwrap_or(false) {
                     make_plan(vec![serial.clone()], true);
                 }
+                let devices = device_games();
+                with(|s| s.builder.watched.show(&devices));
+                show_watched();
                 let job = with(|s| {
                     let carry = s.settings.continue_saves != "off";
                     s.saves.found(&s.devices.hub, &serial, carry)
@@ -3142,23 +3373,38 @@ fn on_builder(f: impl FnOnce(&mut Builder)) {
 
 /// Settings › Library › Watched folders, and the notice of game files that landed in one.
 fn show_watched() {
-    let Some((rows, notice)) = with(|s| {
-        (
-            s.builder.watched.folder_rows(),
-            s.builder.watched.notice.clone(),
-        )
-    }) else {
+    let Some(changed) = with(|s| {
+        let rows = s.builder.watched.folder_rows();
+        let folders: Vec<Value> = rows
+            .iter()
+            .map(|r| serde_json::json!({ "path": r.path, "words": r.words }))
+            .collect();
+        let notice = s
+            .builder
+            .watched
+            .notice
+            .as_ref()
+            .map(|n| serde_json::json!({ "title": n.title, "detail": n.detail, "copy": n.copy, "count": n.count }))
+            .unwrap_or(Value::Null);
+        let c = &mut s.shown_cache;
+        if c.watched_folders.as_ref() == Some(&folders)
+            && c.watched_notice.as_ref() == Some(&notice)
+        {
+            return None;
+        }
+        c.watched_folders = Some(folders.clone());
+        c.watched_notice = Some(notice.clone());
+        Some((folders, notice))
+    })
+    .flatten() else {
         return;
     };
+    let (folders, notice) = changed;
     let Some(mut w) = object!(watched) else {
         return;
     };
-    let folders: Vec<Value> = rows
-        .iter()
-        .map(|r| serde_json::json!({ "path": r.path, "words": r.words }))
-        .collect();
     w.as_mut().set_folders(qlist(&folders));
-    w.as_mut().set_notice(obj(notice.map(|n| serde_json::json!({ "title": n.title, "detail": n.detail, "copy": n.copy, "count": n.count })).unwrap_or(Value::Null)));
+    w.as_mut().set_notice(obj(notice));
     w.changed();
 }
 
@@ -3371,7 +3617,17 @@ impl qobject::Backend {
             let _ = save_settings(&mut s.settings, &s.settings_file);
             match name.as_str() {
                 "keys" => s.builder.set_keys(&keys_file(&s.settings.keys)),
-                "output" => s.builder.set_output(&s.settings.output),
+                "output" => {
+                    s.builder.set_output(&s.settings.output);
+                    let output = if s.settings.output.is_empty() {
+                        base::data_dir()
+                    } else {
+                        PathBuf::from(&s.settings.output)
+                    };
+                    if let Ok(mut f) = s.move_folder.lock() {
+                        *f = output.join("Moved from devices");
+                    }
+                }
                 "jobs" => s.builder.jobs = s.settings.jobs.clone(),
                 "onConnect" => s.devices.hub.on_connect = s.settings.on_connect.clone(),
                 _ => {}
@@ -3433,13 +3689,22 @@ impl qobject::Backend {
         qobject::copy_text(&qs(&text));
         toast("Log copied");
     }
-    pub fn add_files(self: Pin<&mut Self>, urls: QList_QVariant) {
+    pub fn add_files(mut self: Pin<&mut Self>, urls: QList_QVariant) {
         let paths: Vec<String> = urls
             .iter()
             .map(local_path)
             .filter(|p| !p.is_empty())
             .collect();
-        on_builder(|b| b.add_files(paths));
+        let (keys, rest): (Vec<String>, Vec<String>) = paths
+            .into_iter()
+            .partition(|p| p.to_lowercase().ends_with(".keys"));
+        if let Some(k) = keys.first() {
+            self.as_mut().set_pref(qs("keys"), QVariant::from(&qs(k)));
+            toast("prod.keys chosen");
+        }
+        if !rest.is_empty() {
+            on_builder(|b| b.add_files(rest));
+        }
     }
     pub fn add_more(self: Pin<&mut Self>, urls: QList_QVariant) {
         let paths: Vec<String> = urls
@@ -3470,6 +3735,14 @@ impl qobject::Backend {
         with(|s| {
             s.library_copy_stop
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            s.download_stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            s.storage
+                .stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(u) = &s.updates {
+                u.cancel();
+            }
         });
         on_builder(|b| b.stop_now());
     }
@@ -3511,7 +3784,10 @@ impl qobject::Backend {
         self.as_mut().set_kits_question(QString::default());
         let then = with(|s| s.after_kits.take()).flatten();
         if !allow {
-            if matches!(then, Some(AfterKits::Build | AfterKits::List)) {
+            if matches!(
+                then,
+                Some(AfterKits::Build | AfterKits::List | AfterKits::Plan)
+            ) {
                 // Not now: the build stops, with a line that says why
                 on_builder(|b| {
                     b.problem = build::queue::Problem {
@@ -3745,13 +4021,12 @@ impl BuildQueue {
     }
     pub fn open_entry(self: Pin<&mut Self>, id: QString) {
         on_builder(|b| b.open_entry(&id.to_string()));
-        with(|s| s.cover_number += 1);
     }
     pub fn add_to(self: Pin<&mut Self>, id: QString) {
         on_builder(|b| b.add_to(&id.to_string()));
     }
     pub fn start(self: Pin<&mut Self>) {
-        let games = with(|s| waiting_games(&s.builder)).unwrap_or_default();
+        let games = with(|s| waiting_games(&s.builder, true)).unwrap_or_default();
         ask_kits(games, AfterKits::List);
     }
     pub fn stop_all(self: Pin<&mut Self>) {
@@ -3850,6 +4125,7 @@ impl Library {
             return;
         }
         self.as_mut().set_busy(qs("copy"));
+        show_pages();
         std::thread::spawn(move || {
             let qt2 = qt.clone();
             let progress = move |c: build::builder::Copying| {
@@ -3893,6 +4169,7 @@ impl Library {
                 };
                 with(|s| s.builder.log.add(&line, ""));
                 toast(&words);
+                show_pages();
             });
         });
     }
@@ -3904,6 +4181,9 @@ impl Library {
         });
     }
     pub fn export_to(mut self: Pin<&mut Self>, id: QString, url: QVariant) {
+        if !self.busy().is_empty() {
+            return;
+        }
         let target = local_path(&url);
         let Some((pack, game)) = with(|s| {
             s.builder
@@ -3921,23 +4201,30 @@ impl Library {
             return;
         };
         self.as_mut().set_busy(qs("export"));
+        show_pages();
         // a pack is large: it is copied on a thread, and the window hears back on its own
         std::thread::spawn(move || {
-            let ok = build::build::export_for_phone(
+            let got = build::build::export_for_phone(
                 &game,
                 std::path::Path::new(&pack),
                 std::path::Path::new(&target),
-            )
-            .is_ok();
+            );
             let _ = qt.queue(move |_| {
                 if let Some(lib) = object!(library) {
                     lib.set_busy(QString::default());
                 }
-                toast(if ok {
-                    "Exported"
-                } else {
-                    "The export did not finish"
-                });
+                match got {
+                    Ok(_) => toast("Exported"),
+                    Err(e) => {
+                        with(|s| {
+                            s.builder
+                                .log
+                                .add(&format!("[ERROR] Export failed: {e}"), "")
+                        });
+                        toast("The export did not finish");
+                    }
+                }
+                show_pages();
             });
         });
     }
@@ -3954,7 +4241,11 @@ impl Library {
                 .parent()
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| pack.clone().into());
-            qobject::open_url(&qs(&folder.to_string_lossy()));
+            if folder.is_dir() {
+                qobject::open_url(&qs(&folder.to_string_lossy()));
+            } else {
+                toast("The pack folder is gone");
+            }
         }
     }
     /// Build again: the files are read on the Build page, or the ones that are gone are given back.
@@ -4009,6 +4300,10 @@ impl Library {
         show_pages();
     }
     pub fn remove(self: Pin<&mut Self>, id: QString, delete_pack: bool) {
+        if delete_pack && with(|s| s.builder.building()).unwrap_or(false) {
+            toast("Wait until the build finishes before deleting a pack");
+            return;
+        }
         let got = with(|s| s.builder.library.remove(&id.to_string(), delete_pack));
         if let Some(Err(e)) = got {
             toast(&e);
@@ -4552,7 +4847,12 @@ impl Saves {
     }
     /// The answer to the Continue question: the other device's save is put, or not offered there again until it changes.
     pub fn carry_on(self: Pin<&mut Self>, ident: QString) {
-        match with(|s| s.saves.carry_on(&ident.to_string())).flatten() {
+        let ident_str = ident.to_string();
+        if let Some(Err(msg)) = with(|s| s.saves.can_put(&s.devices.hub, &ident_str)) {
+            toast(msg);
+            return;
+        }
+        match with(|s| s.saves.carry_on(&ident_str)).flatten() {
             Some(devices::saves::CarryOn::Put {
                 serial,
                 title_id,
@@ -4677,10 +4977,8 @@ impl Reports {
     pub fn make(self: Pin<&mut Self>, serial: QString, run: QString) {
         let (serial, run) = (serial.to_string(), run.to_string());
         let data = base::data_dir();
-        let runs = devices::reports::read_runs(&data, &serial);
         let Some(job) = with(|s| {
             let record = s.devices.hub.record(&serial)?.clone();
-            runs.get(&run)?;
             let pc = vec![
                 base::home().to_string_lossy().into_owned(),
                 s.settings.output.clone(),
@@ -4697,6 +4995,10 @@ impl Reports {
         };
         let Some(qt) = qt() else { return };
         std::thread::spawn(move || {
+            let runs = devices::reports::read_runs(&data, &serial);
+            if !runs.contains_key(&run) {
+                return;
+            }
             let (device, pc, repo) = job;
             let tid = run.get(..16).unwrap_or(&run).to_uppercase();
             let version = runs
@@ -4704,11 +5006,7 @@ impl Reports {
                 .and_then(|r| r.get("version"))
                 .and_then(Value::as_u64);
             let label = version
-                .and_then(|v| {
-                    devices::inventory::profile_builds(&repo.repo, &tid)
-                        .get(&v)
-                        .cloned()
-                })
+                .and_then(|v| repo.builds(&tid).get(&v).cloned())
                 .unwrap_or_default();
             let got = devices::reports::make(&data, &serial, &run, &device, &pc, &label).map(|folder| {
                 let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
@@ -4905,7 +5203,8 @@ impl Watched {
         add_watched(&qobject::downloads_folder().to_string());
     }
     pub fn remove_folder(self: Pin<&mut Self>, path: QString) {
-        with(|s| s.builder.watched.remove_folder(&path.to_string(), &[]));
+        let devices = device_games();
+        with(|s| s.builder.watched.remove_folder(&path.to_string(), &devices));
         show_watched();
     }
     /// Not now: these files are not offered again.
@@ -4954,42 +5253,43 @@ impl Watched {
 
 /// What each device has, for the watched folders' notice: its games and their versions, from the hub's findings.
 fn device_games() -> Vec<build::watched::DeviceGames> {
-    with(|s| {
-        let h = &s.devices.hub;
-        h.records
-            .iter()
-            .filter_map(|(serial, record)| {
-                let findings = h
-                    .extra
-                    .get(serial)
-                    .and_then(|x| x.findings.clone())
-                    .or_else(|| record.get("inventory").and_then(Value::as_object).cloned())?;
-                let games = findings
-                    .get("games")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|g| {
-                        Some((
-                            g.get("title_id")?.as_str()?.to_uppercase(),
-                            g.get("version").and_then(Value::as_u64),
-                        ))
-                    })
-                    .collect();
-                let name = record
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(serial)
-                    .to_string();
-                Some(build::watched::DeviceGames {
-                    serial: serial.clone(),
-                    name,
-                    games,
+    with(|s| device_games_from(&s.devices)).unwrap_or_default()
+}
+
+fn device_games_from(d: &crate::hub::Devices) -> Vec<build::watched::DeviceGames> {
+    let h = &d.hub;
+    h.records
+        .iter()
+        .filter_map(|(serial, record)| {
+            let findings = h
+                .extra
+                .get(serial)
+                .and_then(|x| x.findings.clone())
+                .or_else(|| record.get("inventory").and_then(Value::as_object).cloned())?;
+            let games = findings
+                .get("games")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|g| {
+                    Some((
+                        g.get("title_id")?.as_str()?.to_uppercase(),
+                        g.get("version").and_then(Value::as_u64),
+                    ))
                 })
+                .collect();
+            let name = record
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(serial)
+                .to_string();
+            Some(build::watched::DeviceGames {
+                serial: serial.clone(),
+                name,
+                games,
             })
-            .collect()
-    })
-    .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// A folder to watch: it is read at once (watched.addFolder).

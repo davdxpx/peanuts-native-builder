@@ -52,7 +52,7 @@ Rectangle {
     Row {
         id: tabs
         anchors.left: brand.right
-        anchors.leftMargin: 40
+        anchors.leftMargin: bar.width < 1100 ? 16 : 40
         height: parent.height
         Repeater {
             model: [["build", "Build"], ["library", "Library"], ["devices", "Devices"], ["games", "Games"], ["tools", "Tools"], ["settings", "Settings"]]
@@ -69,7 +69,7 @@ Rectangle {
                 Accessible.role: Accessible.PageTab
                 Accessible.selected: on
                 onClicked: bar.pick(modelData[0])
-                Shortcut { sequence: "Ctrl+" + (tab.index + 1); onActivated: bar.pick(tab.modelData[0]) }
+                Shortcut { sequence: "Ctrl+" + (tab.index + 1); onActivated: if (!window.hasModal()) bar.pick(tab.modelData[0]) }
                 background: Item {
                     Rectangle {
                         anchors.fill: parent
@@ -117,12 +117,14 @@ Rectangle {
 
     // The running build, from any other page
     Tap {
+        id: buildPill
+        readonly property bool compact: bar.width < tabs.x + tabs.width + 290
         visible: backend.state === "building" && bar.page !== "build"
         anchors.right: parent.right
         anchors.rightMargin: Look.gutter
         anchors.verticalCenter: parent.verticalCenter
         implicitHeight: 44
-        implicitWidth: running.implicitWidth + 28
+        implicitWidth: running.implicitWidth + (compact ? 20 : 28)
         radius: 22
         fill: Look.card
         edge: Look.cardStroke
@@ -132,10 +134,10 @@ Rectangle {
             Row {
                 id: running
                 anchors.centerIn: parent
-                spacing: 10
-                Nut { width: 30; height: 30; border.width: 2; open: backend.progress.overall || 0; knocks: true; anchors.verticalCenter: parent.verticalCenter }
-                Words { text: "Building"; style: "label"; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter; Accessible.ignored: true }
-                Strip { width: 90; fraction: backend.progress.overall || 0; anchors.verticalCenter: parent.verticalCenter }
+                spacing: buildPill.compact ? 8 : 10
+                Nut { width: 30; height: 30; border.width: 2; open: backend.progress.overall || 0; knocks: !backend.progress.stopping; anchors.verticalCenter: parent.verticalCenter }
+                Words { visible: !buildPill.compact; text: "Building"; style: "label"; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter; Accessible.ignored: true }
+                Strip { visible: !buildPill.compact; width: 90; fraction: backend.progress.overall || 0; anchors.verticalCenter: parent.verticalCenter }
                 Words { text: (backend.progress.percent || 0) + " %"; style: "label"; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter; Accessible.ignored: true }
             }
         }

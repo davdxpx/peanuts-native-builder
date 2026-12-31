@@ -11,6 +11,7 @@ Column {
     property alias text: input.text
     property alias inputMethodHints: input.inputMethodHints
     property alias maximumLength: input.maximumLength
+    property alias validator: input.validator
 
     signal accepted()
 
@@ -25,6 +26,7 @@ Column {
         width: parent.width
         height: 46
         leftPadding: 14
+        rightPadding: 14
         placeholderTextColor: Look.text2
         color: Look.text
         selectionColor: Look.banana
